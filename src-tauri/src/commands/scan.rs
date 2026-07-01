@@ -374,52 +374,131 @@ fn collect_priority_roots() -> Vec<PathBuf> {
         }
     };
 
-    // Steam libraries：默认安装位置 + 各盘符根下 \Steam
-    push(
-        &mut roots,
-        PathBuf::from(r"C:\Program Files (x86)\Steam")
-            .join("steamapps")
-            .join("common"),
-    );
-    push(
-        &mut roots,
-        PathBuf::from(r"C:\Program Files\Steam")
-            .join("steamapps")
-            .join("common"),
-    );
-    for letter in b'C'..=b'Z' {
+    // ===== Steam libraries =====
+    #[cfg(windows)]
+    {
+        // Windows Steam 默认安装位置 + 各盘符根下 \Steam
         push(
             &mut roots,
-            PathBuf::from(format!("{}:\\Steam", letter as char))
+            PathBuf::from(r"C:\Program Files (x86)\Steam")
                 .join("steamapps")
                 .join("common"),
         );
-    }
-
-    // Program Files
-    for env in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(p) = std::env::var_os(env) {
-            push(&mut roots, PathBuf::from(p));
-        }
-    }
-
-    // User dirs
-    if let Some(p) = std::env::var_os("USERPROFILE") {
-        let user = PathBuf::from(p);
-        for sub in ["Downloads", "Desktop", "Documents", "Games"] {
-            push(&mut roots, user.join(sub));
-        }
-    }
-    if let Some(p) = std::env::var_os("LOCALAPPDATA") {
-        push(&mut roots, PathBuf::from(p));
-    }
-
-    // 各盘 \Games 子目录（玩家常用）
-    for letter in b'C'..=b'Z' {
         push(
             &mut roots,
-            PathBuf::from(format!("{}:\\Games", letter as char)),
+            PathBuf::from(r"C:\Program Files\Steam")
+                .join("steamapps")
+                .join("common"),
         );
+        for letter in b'C'..=b'Z' {
+            push(
+                &mut roots,
+                PathBuf::from(format!("{}:\\Steam", letter as char))
+                    .join("steamapps")
+                    .join("common"),
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Linux Steam 默认安装位置
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            // ~/.steam/steam/steamapps/common (Steam 官方新版路径)
+            push(
+                &mut roots,
+                home.join(".steam")
+                    .join("steam")
+                    .join("steamapps")
+                    .join("common"),
+            );
+            // ~/.local/share/Steam/steamapps/common (Flatpak/Snap 安装路径)
+            push(
+                &mut roots,
+                home.join(".local")
+                    .join("share")
+                    .join("Steam")
+                    .join("steamapps")
+                    .join("common"),
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // macOS Steam 默认安装位置
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            push(
+                &mut roots,
+                home.join("Library")
+                    .join("Application Support")
+                    .join("Steam")
+                    .join("steamapps")
+                    .join("common"),
+            );
+        }
+    }
+
+    // ===== Program Files / System dirs =====
+    #[cfg(windows)]
+    {
+        for env in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(p) = std::env::var_os(env) {
+                push(&mut roots, PathBuf::from(p));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        // Linux 常用游戏安装目录
+        push(&mut roots, PathBuf::from("/usr/share"));
+        push(&mut roots, PathBuf::from("/usr/local/share"));
+        push(&mut roots, PathBuf::from("/opt"));
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            push(&mut roots, home.join(".local").join("share"));
+            push(&mut roots, home.join("Games"));
+            push(&mut roots, home.join("Downloads"));
+            push(&mut roots, home.join("Desktop"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // macOS 常用游戏安装目录
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            push(&mut roots, home.join("Applications"));
+            push(&mut roots, home.join("Games"));
+            push(&mut roots, home.join("Downloads"));
+            push(&mut roots, home.join("Desktop"));
+        }
+        // 全局 Applications 目录
+        push(&mut roots, PathBuf::from("/Applications"));
+    }
+
+    // ===== User dirs =====
+    #[cfg(windows)]
+    {
+        if let Some(p) = std::env::var_os("USERPROFILE") {
+            let user = PathBuf::from(p);
+            for sub in ["Downloads", "Desktop", "Documents", "Games"] {
+                push(&mut roots, user.join(sub));
+            }
+        }
+        if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+            push(&mut roots, PathBuf::from(p));
+        }
+        // 各盘 \Games 子目录（玩家常用）
+        for letter in b'C'..=b'Z' {
+            push(
+                &mut roots,
+                PathBuf::from(format!("{}:\\Games", letter as char)),
+            );
+        }
     }
 
     roots

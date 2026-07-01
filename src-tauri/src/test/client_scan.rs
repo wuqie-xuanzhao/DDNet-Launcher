@@ -429,3 +429,145 @@ fn detect_client_compatibility_returns_supported_for_valid_directory() {
     assert!(!installation.compatibility.launch_verified);
     assert!(installation.compatibility.reasons.is_empty());
 }
+
+// ===== ELF 架构解析测试 =====
+
+/// 构造一个最小有效 ELF 文件，仅包含 e_ident magic + EI_CLASS。
+fn make_test_elf(class: u8) -> Vec<u8> {
+    let mut data = vec![0u8; 16];
+    // ELF magic: 0x7f 'E' 'L' 'F'
+    data[0] = 0x7f;
+    data[1] = b'E';
+    data[2] = b'L';
+    data[3] = b'F';
+    // EI_CLASS at offset 4
+    data[4] = class;
+    data
+}
+
+#[test]
+fn elf_architecture_parses_32bit_elf() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("test_32");
+    std::fs::write(&path, make_test_elf(1)).expect("测试 ELF 应写入成功");
+    // ELF 解析仅在 Linux/macOS 编译时启用；Windows 上返回 None
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert_eq!(scan::elf_architecture(&path), Some("x86"));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    assert_eq!(scan::elf_architecture(&path), None);
+}
+
+#[test]
+fn elf_architecture_parses_64bit_elf() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("test_64");
+    std::fs::write(&path, make_test_elf(2)).expect("测试 ELF 应写入成功");
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert_eq!(scan::elf_architecture(&path), Some("x86_64"));
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    assert_eq!(scan::elf_architecture(&path), None);
+}
+
+#[test]
+fn elf_architecture_returns_none_for_non_elf() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("not_elf.txt");
+    std::fs::write(&path, b"hello world").expect("测试文件应写入成功");
+    assert_eq!(scan::elf_architecture(&path), None);
+}
+
+// ===== Mach-O 架构解析测试 =====
+
+/// 构造一个最小有效 Mach-O 文件，仅包含 magic + cputype。
+fn make_test_macho(magic: u32, cputype: u32) -> Vec<u8> {
+    let mut data = vec![0u8; 8];
+    // magic (big-endian)
+    data[0..4].copy_from_slice(&magic.to_be_bytes());
+    // cputype (big-endian)
+    data[4..8].copy_from_slice(&cputype.to_be_bytes());
+    data
+}
+
+#[test]
+fn macho_architecture_parses_32bit_macho() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("test_32_macho");
+    // 0xFEEDFACE = 32-bit Mach-O magic, cputype=7 = CPU_TYPE_X86
+    std::fs::write(&path, make_test_macho(0xFEED_FACE, 7)).expect("测试 Mach-O 应写入成功");
+    #[cfg(target_os = "macos")]
+    assert_eq!(scan::macho_architecture(&path), Some("x86"));
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(scan::macho_architecture(&path), None);
+}
+
+#[test]
+fn macho_architecture_parses_64bit_macho() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("test_64_macho");
+    // 0xFEEDFACF = 64-bit Mach-O magic, cputype=0x01000007 = CPU_TYPE_X86_64
+    std::fs::write(&path, make_test_macho(0xFEED_FACF, 0x01000007))
+        .expect("测试 Mach-O 应写入成功");
+    #[cfg(target_os = "macos")]
+    assert_eq!(scan::macho_architecture(&path), Some("x86_64"));
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(scan::macho_architecture(&path), None);
+}
+
+#[test]
+fn macho_architecture_returns_none_for_non_macho() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("not_macho.txt");
+    std::fs::write(&path, b"hello world").expect("测试文件应写入成功");
+    assert_eq!(scan::macho_architecture(&path), None);
+}
+
+// ===== executable_architecture 跨平台测试 =====
+
+#[test]
+fn executable_architecture_falls_through_to_elf_when_pe_fails() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("test_binary");
+
+    // 写入 ELF 文件（非 PE）
+    std::fs::write(&path, make_test_elf(2)).expect("测试文件应写入成功");
+
+    // executable_architecture 应尝试 PE 失败后，再尝试 ELF
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert_eq!(scan::executable_architecture(&path), Some("x86_64"));
+    // Windows 上 ELF 解析返回 None
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    assert_eq!(scan::executable_architecture(&path), None);
+}
+
+#[test]
+fn executable_architecture_detects_pe_on_any_platform() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let path = temp_dir.path().join("test.exe");
+
+    // 写入 PE 文件
+    std::fs::write(&path, make_test_pe(0x8664)).expect("测试 PE 应写入成功");
+
+    // PE 解析在所有平台都可用（Windows 客户端可能跨平台分发）
+    assert_eq!(scan::executable_architecture(&path), Some("x86_64"));
+}
+
+// ===== is_64bit_system / platform_name 测试 =====
+
+#[test]
+fn is_64bit_system_matches_pointer_width() {
+    // 编译目标决定结果
+    #[cfg(target_pointer_width = "64")]
+    assert!(scan::is_64bit_system());
+    #[cfg(target_pointer_width = "32")]
+    assert!(!scan::is_64bit_system());
+}
+
+#[test]
+fn platform_name_returns_correct_value() {
+    #[cfg(windows)]
+    assert_eq!(scan::platform_name(), "Windows");
+    #[cfg(target_os = "linux")]
+    assert_eq!(scan::platform_name(), "Linux");
+    #[cfg(target_os = "macos")]
+    assert_eq!(scan::platform_name(), "macOS");
+}

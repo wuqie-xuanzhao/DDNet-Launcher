@@ -93,10 +93,14 @@ pub async fn fetch_latest_github_release(
         .send()
         .await
         .and_then(|response| response.error_for_status())
-        .map_err(|error| ManagerError::ManifestUnreachable(format!("failed to fetch GitHub release: {error}")))?
+        .map_err(|error| {
+            ManagerError::ManifestUnreachable(format!("failed to fetch GitHub release: {error}"))
+        })?
         .json::<GitHubReleaseResponse>()
         .await
-        .map_err(|error| ManagerError::Internal(format!("failed to parse GitHub release: {error}")))?;
+        .map_err(|error| {
+            ManagerError::Internal(format!("failed to parse GitHub release: {error}"))
+        })?;
 
     Ok(response)
 }
@@ -124,10 +128,16 @@ pub async fn fetch_github_release_by_tag(
         .send()
         .await
         .and_then(|response| response.error_for_status())
-        .map_err(|error| ManagerError::ManifestUnreachable(format!("failed to fetch GitHub release by tag: {error}")))?
+        .map_err(|error| {
+            ManagerError::ManifestUnreachable(format!(
+                "failed to fetch GitHub release by tag: {error}"
+            ))
+        })?
         .json::<GitHubReleaseResponse>()
         .await
-        .map_err(|error| ManagerError::Internal(format!("failed to parse GitHub release: {error}")))?;
+        .map_err(|error| {
+            ManagerError::Internal(format!("failed to parse GitHub release: {error}"))
+        })?;
 
     Ok(response)
 }
@@ -374,10 +384,14 @@ async fn fetch_expanded_assets_digests(
         .send()
         .await
         .and_then(|response| response.error_for_status())
-        .map_err(|error| ManagerError::ManifestUnreachable(format!("failed to fetch expanded-assets: {error}")))?
+        .map_err(|error| {
+            ManagerError::ManifestUnreachable(format!("failed to fetch expanded-assets: {error}"))
+        })?
         .text()
         .await
-        .map_err(|error| ManagerError::Internal(format!("failed to read expanded-assets body: {error}")))?;
+        .map_err(|error| {
+            ManagerError::Internal(format!("failed to read expanded-assets body: {error}"))
+        })?;
 
     Ok(parse_expanded_assets_digests(&html))
 }

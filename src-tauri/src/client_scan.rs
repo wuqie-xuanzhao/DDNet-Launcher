@@ -121,8 +121,12 @@ fn detect_client_health(
 /// 检测客户端在当前机器上的启动兼容性。
 ///
 /// 执行以下静态检查（不实际启动进程，避免扫描时弹出游戏窗口）：
-/// 1. Windows 系统版本（需 Windows 7+，即 major >= 6）。
-/// 2. 可执行文件架构与当前系统是否匹配（64 位 exe 不能在 32 位 Windows 运行）。
+/// 1. 系统版本检查：
+///    - Windows: 需 Windows 7+（major >= 6）
+///    - Linux/macOS: 无最低版本限制
+/// 2. 可执行文件架构与当前系统是否匹配：
+///    - 64 位客户端无法在 32 位系统运行
+///    - 跨平台检测 PE/ELF/Mach-O 三种格式
 ///
 /// 动态验证（`launch_verified`）不在扫描时执行，由 `process.rs` 的受控启动
 /// 探测在需要时填充。
@@ -130,7 +134,7 @@ fn detect_client_compatibility(executable_path: &Path) -> ClientCompatibility {
     let mut reasons = Vec::new();
     let mut can_launch = true;
 
-    // 1. 系统版本检查（Windows only）
+    // 1. 系统版本检查
     #[cfg(windows)]
     if let Some((major, minor)) = windows_version() {
         if major < 6 {
@@ -144,16 +148,21 @@ fn detect_client_compatibility(executable_path: &Path) -> ClientCompatibility {
         }
     }
 
-    // 2. PE 架构检查
-    if let Some(arch) = pe_architecture(executable_path) {
-        #[cfg(windows)]
-        if arch == "x86_64" && !is_64bit_windows() {
+    // Linux/macOS 无最低版本限制，现代发行版都满足 DDNet 运行要求
+    // （glibc 2.17+ / macOS 10.12+，大部分 2017+ 的系统都已满足）
+
+    // 2. 架构兼容性检查（跨平台：PE/ELF/Mach-O）
+    if let Some(arch) = executable_architecture(executable_path) {
+        let is_64bit_system = is_64bit_system();
+        if arch == "x86_64" && !is_64bit_system {
             can_launch = false;
+            let platform_name = platform_name();
             reasons.push(CompatibilityReason {
                 code: "architecture_mismatch".to_string(),
-                message: "64 位客户端无法在 32 位 Windows 上运行。".to_string(),
+                message: format!("64 位客户端无法在 32 位 {} 上运行。", platform_name),
             });
         }
+        // 32 位客户端可以在 64 位系统运行（Windows/Linux/macOS 都支持）
     }
 
     let status = if can_launch {
@@ -189,6 +198,38 @@ fn windows_version() -> Option<(u32, u32)> {
 #[cfg(not(windows))]
 fn windows_version() -> Option<(u32, u32)> {
     None
+}
+
+/// 判断当前系统是否为 64 位。跨平台统一入口。
+fn is_64bit_system() -> bool {
+    #[cfg(windows)]
+    {
+        is_64bit_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        cfg!(target_pointer_width = "64")
+    }
+}
+
+/// 获取当前平台名称，用于兼容性提示文案。
+fn platform_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Windows"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "Linux"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macOS"
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        "系统"
+    }
 }
 
 /// 判断当前系统是否为 64 位 Windows。非 Windows 平台按编译目标指针宽度判断。
@@ -251,6 +292,138 @@ fn pe_architecture(path: &Path) -> Option<&'static str> {
         0x8664 => Some("x86_64"),
         _ => None,
     }
+}
+
+/// 解析 ELF 文件的 e_ident[EI_CLASS] 字段，返回架构标识。
+///
+/// ELF header 结构（前 16 字节为 e_ident）：
+/// - `EI_CLASS` (offset 4): `1` = 32-bit (ELFCLASS32), `2` = 64-bit (ELFCLASS64)
+///
+/// 非 ELF 文件或解析失败返回 `None`。
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn elf_architecture(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+
+    // ELF magic: 0x7f 'E' 'L' 'F'
+    let mut magic = [0u8; 4];
+    reader.read_exact(&mut magic).ok()?;
+    if magic != [0x7f, b'E', b'L', b'F'] {
+        return None;
+    }
+
+    // EI_CLASS at offset 4
+    let mut class = [0u8; 1];
+    reader.read_exact(&mut class).ok()?;
+    match class[0] {
+        1 => Some("x86"),    // ELFCLASS32
+        2 => Some("x86_64"), // ELFCLASS64
+        _ => None,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn elf_architecture(_path: &Path) -> Option<&'static str> {
+    None
+}
+
+/// 解析 Mach-O 文件的 mh_header.cputype 字段，返回架构标识。
+///
+/// Mach-O header 结构：
+/// - magic: 0xFEEDFACE (32-bit) 或 0xFEEDFACF (64-bit)
+/// - cputype: CPU_TYPE_X86 (7) 或 CPU_TYPE_X86_64 (0x01000007)
+///
+/// Fat binary (universal) 的 magic 为 0xCAFEBABE，需要遍历架构列表。
+/// 非 Mach-O 文件或解析失败返回 `None`。
+#[cfg(target_os = "macos")]
+fn macho_architecture(path: &Path) -> Option<&'static str> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+
+    // Mach-O magic
+    let mut magic = [0u8; 4];
+    reader.read_exact(&mut magic).ok()?;
+    let magic = u32::from_be_bytes(magic);
+
+    match magic {
+        // 32-bit Mach-O
+        0xFEED_FACE => {
+            // cputype at offset 4 (after magic)
+            let mut cputype = [0u8; 4];
+            reader.read_exact(&mut cputype).ok()?;
+            let cputype = u32::from_be_bytes(cputype);
+            match cputype {
+                7 => Some("x86"), // CPU_TYPE_X86
+                _ => None,
+            }
+        }
+        // 64-bit Mach-O
+        0xFEED_FACF => {
+            let mut cputype = [0u8; 4];
+            reader.read_exact(&mut cputype).ok()?;
+            let cputype = u32::from_be_bytes(cputype);
+            match cputype {
+                0x01000007 => Some("x86_64"), // CPU_TYPE_X86_64
+                _ => None,
+            }
+        }
+        // Fat binary (universal): 需要解析 fat_header
+        0xCAFE_BABE => {
+            // nfat_arch at offset 4
+            let mut nfat = [0u8; 4];
+            reader.read_exact(&mut nfat).ok()?;
+            let nfat = u32::from_be_bytes(nfat);
+            // fat_arch 结构：cputype (4 bytes) + cpusubtype (4) + offset (4) + size (4) + align (4) = 20 bytes
+            // 遍历每个架构的 cputype
+            for _ in 0..nfat.min(8) {
+                // 最多检查 8 个架构
+                let mut cputype = [0u8; 4];
+                reader.read_exact(&mut cputype).ok()?;
+                let cputype = u32::from_be_bytes(cputype);
+                // 跳过 fat_arch 结构剩余 16 字节（cpusubtype + offset + size + align）
+                let mut skip = [0u8; 4];
+                reader.read_exact(&mut skip).ok()?;
+                reader.read_exact(&mut skip).ok()?;
+                reader.read_exact(&mut skip).ok()?;
+                reader.read_exact(&mut skip).ok()?;
+                match cputype {
+                    7 => return Some("x86"),
+                    0x01000007 => return Some("x86_64"),
+                    _ => continue,
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macho_architecture(_path: &Path) -> Option<&'static str> {
+    None
+}
+
+/// 统一的架构检测入口：根据平台选择 PE/ELF/Mach-O 解析器。
+///
+/// 返回 `Some("x86")` 或 `Some("x86_64")`，无法识别返回 `None`。
+fn executable_architecture(path: &Path) -> Option<&'static str> {
+    // 尝试 PE（Windows 可执行文件，跨平台文件可能是 Windows 客户端）
+    if let Some(arch) = pe_architecture(path) {
+        return Some(arch);
+    }
+    // 尝试 ELF（Linux 可执行文件）
+    if let Some(arch) = elf_architecture(path) {
+        return Some(arch);
+    }
+    // 尝试 Mach-O（macOS 可执行文件）
+    if let Some(arch) = macho_architecture(path) {
+        return Some(arch);
+    }
+    None
 }
 
 fn missing_items_for_health(health: &ClientHealth) -> Vec<String> {

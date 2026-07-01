@@ -54,6 +54,12 @@ mod walkdir;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+mod locate;
+
+#[cfg(target_os = "macos")]
+mod mdfind;
+
 /// 扫描某个 root 的 backend 契约。
 #[async_trait]
 pub(super) trait Backend: Send + Sync {
@@ -72,23 +78,43 @@ pub(super) trait Backend: Send + Sync {
 ///
 /// - Windows 上：elevated 进程走 Mft，普通进程跳过 Mft/Usn 直接 Walkdir
 ///   （per-drive cache 命中时进一步跳过 probe）
+/// - Linux 上：尝试 locate/mlocate/plocate，不可用则 Walkdir
+/// - macOS 上：尝试 mdfind (Spotlight)，不可用则 Walkdir
 /// - 其他平台：直接 Walkdir。
 pub(super) fn select_backend_for_root(root: &Path) -> SelectedBackend {
     // 优先查 per-drive 缓存：上次扫描发现该盘走 Walkdir 的，直接命中跳过探测。
-    // 注意：必须用 `#[cfg(windows)]` 属性而非 `cfg!()` runtime 宏 —— 后者两个分支
-    // 都会被 type-check，导致 macOS 编译时 `windows::volume::xxx` 解析失败。
     #[cfg(windows)]
     let requested = {
         let cached = windows::volume::path_to_drive_letter(root).and_then(lookup_cached_backend);
         cached.unwrap_or_else(|| probe_windows_backend_kind(root))
     };
-    #[cfg(not(windows))]
+
+    #[cfg(target_os = "linux")]
+    let requested = {
+        // Linux：尝试 locate，不可用则 Walkdir
+        if locate::LocateBackend::is_available() {
+            BackendKind::Locate
+        } else {
+            BackendKind::Walkdir
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    let requested = {
+        // macOS：尝试 mdfind，不可用则 Walkdir
+        if mdfind::MdfindBackend::is_available() {
+            BackendKind::Mdfind
+        } else {
+            BackendKind::Walkdir
+        }
+    };
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let requested = BackendKind::Walkdir;
 
     let backend: Box<dyn Backend> = match requested {
         #[cfg(windows)]
         BackendKind::Mft => {
-            // admin 路径：$MFT raw record backend。失败自动 fallback USN → Walkdir。
             let drive = windows::volume::path_to_drive_letter(root).unwrap_or('C');
             Box::new(windows::mft::MftBackend::new(drive))
         }
@@ -97,6 +123,16 @@ pub(super) fn select_backend_for_root(root: &Path) -> SelectedBackend {
             let drive = windows::volume::path_to_drive_letter(root).unwrap_or('C');
             Box::new(windows::UsnBackend::new(drive))
         }
+        #[cfg(target_os = "linux")]
+        BackendKind::Locate => Box::new(locate::LocateBackend),
+        #[cfg(target_os = "macos")]
+        BackendKind::Mdfind => Box::new(mdfind::MdfindBackend),
+        // 非 Linux/macOS 平台的 Locate/Mdfind 映射到 Walkdir
+        #[cfg(not(target_os = "linux"))]
+        BackendKind::Locate => Box::new(walkdir::WalkdirBackend),
+        #[cfg(not(target_os = "macos"))]
+        BackendKind::Mdfind => Box::new(walkdir::WalkdirBackend),
+        // 非 Windows 平台的 Mft/Usn 映射到 Walkdir
         #[cfg(not(windows))]
         BackendKind::Mft | BackendKind::Usn => Box::new(walkdir::WalkdirBackend),
         BackendKind::Walkdir => Box::new(walkdir::WalkdirBackend),

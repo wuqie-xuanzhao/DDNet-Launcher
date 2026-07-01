@@ -187,6 +187,10 @@ pub enum BackendKind {
     Mft,
     /// Windows 普通用户：FSCTL_ENUM_USN_DATA 枚举 USN journal。
     Usn,
+    /// Linux 可选加速：调用 locate/mlocate/plocate 命令查询索引数据库。
+    Locate,
+    /// macOS 可选加速：调用 mdfind (Spotlight) 查询文件索引。
+    Mdfind,
     /// 跨平台 fallback：walkdir 递归。
     Walkdir,
 }
