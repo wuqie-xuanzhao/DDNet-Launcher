@@ -265,3 +265,8 @@ fn app_data_dir_for_main() -> std::path::PathBuf {
         }
     }
 }
+
+/// E2E 测试模块：覆盖完整业务流程。
+#[cfg(test)]
+#[path = "test/e2e/mod.rs"]
+mod e2e;
