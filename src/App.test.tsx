@@ -11,6 +11,7 @@ const handleValidate = vi.fn();
 const minimizeWindow = vi.fn();
 const closeWindow = vi.fn();
 const hideWindow = vi.fn();
+const showWindow = vi.fn(async () => undefined);
 const saveSettings = vi.fn();
 const selectClientType = vi.fn();
 
@@ -18,8 +19,17 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     close: closeWindow,
     minimize: minimizeWindow,
-    hide: hideWindow
+    hide: hideWindow,
+    show: showWindow
   })
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async () => vi.fn())
+}));
+
+vi.mock("@tauri-apps/plugin-process", () => ({
+  exit: vi.fn(async () => undefined)
 }));
 
 vi.mock("./lib/tauri", () => ({
@@ -97,13 +107,14 @@ describe("App launcher shell", () => {
     expect(screen.getByRole("link", { name: "打开 Steam 商店页" })).toHaveAttribute("href", "https://store.steampowered.com/app/412220/DDNet/");
   });
 
-  it("opens the integrated settings panel with section navigation", () => {
+  it("opens the integrated settings panel with section navigation", async () => {
     render(<App />);
 
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
 
-    expect(screen.getByRole("dialog", { name: "设置" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "客户端" })).toBeInTheDocument();
+    // SettingsDialog 是 React.lazy 加载，需用 findBy 等待异步挂载
+    expect(await screen.findByRole("dialog", { name: "设置" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "客户端" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "下载" })).toBeInTheDocument();
   });
 
@@ -116,24 +127,27 @@ describe("App launcher shell", () => {
     expect(screen.getByText("官方发行版")).toBeInTheDocument();
   });
 
-  it("keeps the exit confirmation dialog above its backdrop", () => {
+  it("keeps the exit confirmation dialog above its backdrop", async () => {
     render(<App />);
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
 
+    // ConfirmExitModal 是 React.lazy 加载，需用 findBy 等待异步挂载
+    expect(await screen.findByText("关闭启动器")).toBeInTheDocument();
     const backdrop = document.querySelector("#exit-modal-backdrop");
     const content = document.querySelector("#exit-modal-content");
 
-    expect(screen.getByText("关闭启动器")).toBeInTheDocument();
     expect(backdrop).toHaveClass("z-0");
     expect(content).toHaveClass("z-10");
   });
 
-  it("minimizes the window when confirming the default close action", () => {
+  it("minimizes the window when confirming the default close action", async () => {
     render(<App />);
 
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
-    fireEvent.click(screen.getByRole("button", { name: "确 认" }));
+    // ConfirmExitModal 是 React.lazy 加载，需用 findBy 等待"确 认"按钮出现
+    const confirmButton = await screen.findByRole("button", { name: "确 认" });
+    fireEvent.click(confirmButton);
 
     expect(hideWindow).toHaveBeenCalledTimes(1);
     expect(closeWindow).not.toHaveBeenCalled();

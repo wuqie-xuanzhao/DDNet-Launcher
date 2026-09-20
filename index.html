@@ -8,6 +8,18 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      // #region debug-point A:html-script-start
+      window.__dbgHtmlStart = performance.now();
+      try {
+        fetch("http://127.0.0.1:7777/event", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: "tauri-transparent-stall", runId: "pre", hypothesisId: "A", location: "index.html", msg: "[DEBUG] HTML script start", data: {}, ts: Date.now() })
+        }).catch(() => {});
+      } catch { /* noop */ }
+      // #endregion
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

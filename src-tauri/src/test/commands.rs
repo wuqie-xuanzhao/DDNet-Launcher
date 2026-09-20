@@ -4,6 +4,7 @@ use crate::commands::download::{
     local_smoke_result_temp_path, request_requires_manifest_url, required_local_smoke_result_path,
     required_manifest_url, write_local_smoke_result_report, DownloadThrottle,
 };
+use crate::commands::reg_delete_indicates_value_missing;
 use crate::download::{sha256_hex, DownloadManager};
 use crate::models::{
     CheckClientUpdateRequest, DownloadJob, DownloadJobStatus, LocalSmokeResultReport,
@@ -408,5 +409,39 @@ fn download_throttle_handles_zero_total_gracefully() {
     assert!(
         !throttle.should_emit(100),
         "total=0 且时间窗未满，即使字节增长也不应 emit"
+    );
+}
+
+#[test]
+fn reg_delete_missing_value_output_is_recognized_as_success() {
+    // reg delete 在值不存在时的英文输出（实测退出码 1）。
+    // 回归测试：旧版把退出码 1 当致命错误，导致 save_app_settings 整体失败。
+    let en = "ERROR: The system was unable to find the specified registry key or value.";
+    assert!(
+        reg_delete_indicates_value_missing(en),
+        "值不存在的英文输出应被识别为期望状态"
+    );
+}
+
+#[test]
+fn reg_delete_other_errors_are_not_treated_as_missing() {
+    // 权限拒绝、键路径错误等其他 reg 失败不应被误判为"值不存在"。
+    assert!(
+        !reg_delete_indicates_value_missing("ERROR: Access is denied."),
+        "权限拒绝不应被识别为值不存在"
+    );
+    assert!(
+        !reg_delete_indicates_value_missing(""),
+        "空输出不应被识别为值不存在"
+    );
+}
+
+#[test]
+fn reg_delete_missing_value_localized_chinese_is_recognized() {
+    // 中文本地化 reg.exe 输出兜底匹配（含"找不到"）。
+    let zh = "错误: 系统找不到指定的注册表项或值。";
+    assert!(
+        reg_delete_indicates_value_missing(zh),
+        "中文本地化的值不存在输出应被识别"
     );
 }

@@ -50,7 +50,34 @@ pub mod tray;
 
 mod commands;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+
+// #region debug-point C:rust-debug-logger
+fn _dbg(h: &str, m: &str) {
+    let body = serde_json::json!({
+        "sessionId": "tauri-transparent-stall",
+        "runId": "pre",
+        "hypothesisId": h,
+        "location": "main.rs",
+        "msg": format!("[DEBUG] {m}"),
+        "data": serde_json::json!({}),
+        "ts": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    });
+    tauri::async_runtime::spawn(async move {
+        let client = reqwest::Client::new();
+        let _ = client
+            .post("http://127.0.0.1:7777/event")
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .timeout(std::time::Duration::from_millis(500))
+            .send()
+            .await;
+    });
+}
+// #endregion
 
 fn main() {
     let db_path = app_data_dir_for_main().join("ddnet-manager.sqlite");
@@ -114,20 +141,51 @@ fn main() {
     }
 }
 
-/// 主窗口事件处理：仅在用户主动关闭主窗口时退出 app 并清理托盘图标。
+/// 主窗口关闭事件处理：按 `close_behavior` 设置分流。
 ///
 /// 用 `CloseRequested` 而非 `Destroyed`：`Destroyed` 在 transparent + decorations:false
 /// 窗口上可能被 spawn 子进程（启动游戏）/ 焦点切换 / DWM 合成异常误触发，导致启动
-/// 游戏后启动器意外退出。`CloseRequested` 只在用户主动点 X 或调 `close()` 时触发。
+/// 游戏后启动器意外退出。`CloseRequested` 只在用户主动点 X、Alt+F4 或调 `close()` 时触发。
 /// minimize / hide / unminimize / focus 切换都不影响。
+///
+/// 三种 close_behavior：
+/// - `exit_launcher`：移除托盘 + exit(0)
+/// - `minimize_to_tray`：prevent_close + hide（Alt+F4 也最小化而不是退出）
+/// - `ask`（默认）：prevent_close + emit 事件让前端弹确认框
+///
+/// 前端自定义关闭按钮已自行按 close_behavior 分流（hide / close / 弹框），
+/// 此处理器主要拦截 Alt+F4 等系统级关闭，使其与前端口径一致。
 fn handle_main_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    if window.label() == "main" {
-        if let tauri::WindowEvent::CloseRequested { .. } = event {
+    if window.label() != "main" {
+        return;
+    }
+    let tauri::WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+
+    let app = window.app_handle();
+    // 读 close_behavior；读失败时默认 "ask"（最安全的非退出行为）。
+    let close_behavior = app
+        .state::<registry::ClientRegistry>()
+        .load_app_settings()
+        .map(|s| s.close_behavior)
+        .unwrap_or_else(|_| "ask".to_string());
+
+    match close_behavior.as_str() {
+        "exit_launcher" => {
             // 显式销毁托盘图标（review issue #5），不依赖 OS 进程退出回收。
-            let _ = window
-                .app_handle()
-                .remove_tray_by_id(crate::tray::MAIN_TRAY_ID);
-            window.app_handle().exit(0);
+            let _ = app.remove_tray_by_id(crate::tray::MAIN_TRAY_ID);
+            app.exit(0);
+        }
+        "minimize_to_tray" => {
+            // Alt+F4 等系统级关闭也最小化到托盘，与前端口径一致。
+            api.prevent_close();
+            let _ = window.hide();
+        }
+        _ => {
+            // "ask" 或未知值：阻止关闭，发事件让前端弹确认框。
+            api.prevent_close();
+            let _ = app.emit("main-window-close-requested", ());
         }
     }
 }
@@ -155,11 +213,31 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     cleanup_stale_install_artifacts_for_registered_clients(app);
 
     if let Some(window) = app.get_webview_window("main") {
+        _dbg("C", "main window created, setting shadow");
         let _ = window.set_shadow(true);
+    } else {
+        _dbg("C", "main window not yet created in setup_app");
     }
 
     tray::setup_tray(app)?;
+    _dbg("C", "setup_app tray ready");
 
+    // 安全网：主窗口 visible:false，由前端 React 挂载后调 window.show() 显示。
+    // 若前端因异常未在 15s 内触发 show，这里强制显示，避免无窗口假死。
+    let app_handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        _dbg("C", "safety net spawned, waiting 15s");
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        _dbg("C", "safety net fired");
+        if let Some(window) = app_handle.get_webview_window("main") {
+            _dbg("C", "safety net calling window.show()");
+            let _ = window.show();
+        } else {
+            _dbg("C", "safety net no main window");
+        }
+    });
+
+    _dbg("C", "DDNet Manager shell initialized");
     println!("DDNet Manager shell initialized.");
     Ok(())
 }

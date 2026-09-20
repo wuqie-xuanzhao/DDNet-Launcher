@@ -168,7 +168,10 @@ fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> {
         .map_err(|e| ManagerError::Internal(format!("Failed to get current exe path: {e}")))?;
     let exe_str = exe_path.to_string_lossy().to_string();
 
-    let status = if enabled {
+    // 用 .output() 捕获 stderr，以便区分"值不存在"（期望状态）与"真正失败"。
+    // 仅 .status() 拿不到输出，会导致 reg delete 在自启项本就不存在时返回非零
+    // 退出码，被误判为致命错误，连累整个 save_app_settings 失败。
+    let output = if enabled {
         std::process::Command::new("reg")
             .args([
                 "add",
@@ -181,7 +184,7 @@ fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> {
                 &exe_str,
                 "/f",
             ])
-            .status()
+            .output()
     } else {
         std::process::Command::new("reg")
             .args([
@@ -191,18 +194,58 @@ fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> {
                 "DDNetManager",
                 "/f",
             ])
-            .status()
+            .output()
     };
 
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err(ManagerError::Internal(
-            "reg command returned non-zero status".to_string(),
-        )),
+    match output {
+        Ok(o) if o.status.success() => Ok(()),
+        // reg delete 在自启项不存在时返回非零退出码，但此时目标状态已达成，
+        // 不应视为失败。用输出特征判断是否为"值不存在"。
+        Ok(o) if !enabled => {
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stderr),
+                String::from_utf8_lossy(&o.stdout)
+            );
+            if reg_delete_indicates_value_missing(&combined) {
+                Ok(())
+            } else {
+                Err(ManagerError::Internal(format!(
+                    "reg delete failed (exit {:?}): {combined}",
+                    o.status.code()
+                )))
+            }
+        }
+        Ok(o) => {
+            // reg add 失败：与 reg delete 分支保持对称，把 stderr/stdout 拼进错误信息，
+            // 便于诊断权限拒绝、路径错误等真实失败原因。
+            let combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stderr),
+                String::from_utf8_lossy(&o.stdout)
+            );
+            Err(ManagerError::Internal(format!(
+                "reg add failed (exit {:?}): {combined}",
+                o.status.code()
+            )))
+        }
         Err(e) => Err(ManagerError::Internal(format!(
             "Failed to run reg command: {e}"
         ))),
     }
+}
+
+/// 判断 `reg delete` 输出是否表示"值不存在"（期望状态，非真正失败）。
+///
+/// `reg delete` 在指定注册表值不存在时返回退出码 1，stderr 输出
+/// "ERROR: The system was unable to find the specified registry key or value."
+/// （英文）或本地化"找不到"消息。此时删除目标已达成，不应视为失败。
+///
+/// 编码限制：调用方用 `String::from_utf8_lossy` 转换 stderr。英文输出为 ASCII，
+/// 任何 Windows locale 下都能命中 `unable to find`；中文本地化输出在 GBK/CP936
+/// 系统上会被替换为 `U+FFFD`，`找不到` 分支可能不命中。核心修复不依赖中文分支。
+pub(crate) fn reg_delete_indicates_value_missing(output: &str) -> bool {
+    output.contains("unable to find") || output.contains("找不到")
 }
 
 /// 在 debug + 显式 env 开关下，把本地 smoke 自动验收结果写回脚本约定路径。

@@ -1,19 +1,31 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { exit } from "@tauri-apps/plugin-process";
 import { AnimatePresence, motion } from "framer-motion";
 import { Gamepad } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type WheelEvent } from "react";
 import logoMark from "./assets/logo.svg";
 import { GAMES_DATA, GAME_ICON_MAP, buildGamesData, type LauncherGameId } from "./components/launcher/data";
-import { ConfirmExitModal, PostDetailModal } from "./components/launcher/Dialogs";
 import DownloadButton from "./components/launcher/DownloadButton";
-import { InstallDialog } from "./components/launcher/InstallDialog";
 import NewsCard from "./components/launcher/NewsCard";
+
+// #region debug-point A:debug-logger
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function _dbg(h: string, m: string, d?: Record<string, any>) {
+  try {
+    void fetch("http://127.0.0.1:7777/event", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: "tauri-transparent-stall", runId: "pre", hypothesisId: h, location: "App.tsx", msg: `[DEBUG] ${m}`, data: d ?? {}, ts: Date.now() })
+    }).catch(() => {});
+  } catch { /* noop */ }
+}
+// #endregion
 import SocialSidebar from "./components/launcher/SocialSidebar";
 import type { GameConfig, GameNewsItem, SocialLink } from "./components/launcher/types";
-import VideoPlayer from "./components/launcher/VideoPlayer";
 import WindowControls from "./components/layout/WindowControls";
 import { soundEngine } from "./components/launcher/audio";
-import { SettingsDialog, type SettingsSectionId } from "./components/settings/SettingsDialog";
+import type { SettingsSectionId } from "./components/settings/SettingsDialog";
 import { useAppSettings } from "./hooks/useAppSettings";
 import { useAutoUpdate } from "./hooks/useAutoUpdate";
 import { useClientLauncher } from "./hooks/useClientLauncher";
@@ -22,6 +34,22 @@ import { useAppUpdater } from "./hooks/useAppUpdater";
 import { useHotkey } from "./hooks/useHotkey";
 import { isTauriRuntime, convertFileSrc, getClientCatalog, scanClientsViaMft, upsertClientInstallation } from "./lib/tauri";
 import type { LocalSmokeAutomationConfig } from "./types";
+
+// 非首屏对话框用 React.lazy 代码分割：首屏不加载这些模块，减少 Vite 按需编译量。
+// 配合 MountOnFirstActive：首次打开才触发 import，之后保持挂载以保留 framer-motion 进出动画。
+const ConfirmExitModal = lazy(() =>
+  import("./components/launcher/Dialogs").then((m) => ({ default: m.ConfirmExitModal }))
+);
+const PostDetailModal = lazy(() =>
+  import("./components/launcher/Dialogs").then((m) => ({ default: m.PostDetailModal }))
+);
+const InstallDialog = lazy(() =>
+  import("./components/launcher/InstallDialog").then((m) => ({ default: m.InstallDialog }))
+);
+const VideoPlayer = lazy(() => import("./components/launcher/VideoPlayer"));
+const SettingsDialog = lazy(() =>
+  import("./components/settings/SettingsDialog").then((m) => ({ default: m.SettingsDialog }))
+);
 
 function localSmokeEnvEnabled(value: string | undefined) {
   return value?.trim() === "1";
@@ -55,6 +83,18 @@ function currentWindow() {
   } catch {
     return null;
   }
+}
+
+/// 仅在 active 首次为 true 后才渲染 children，且之后保持挂载。
+/// 用于配合 React.lazy：对话框首次打开才加载模块，关闭后保持挂载以保留进出动画。
+/// Suspense fallback 为 null：模块加载期间对话框尚未可见，无需占位。
+function MountOnFirstActive({ active, children }: { active: boolean; children: ReactNode }) {
+  const [everActive, setEverActive] = useState(false);
+  useEffect(() => {
+    if (active) setEverActive(true);
+  }, [active]);
+  if (!everActive) return null;
+  return <Suspense fallback={null}>{children}</Suspense>;
 }
 
 function getAccentColor(gameId: string) {
@@ -110,6 +150,36 @@ export default function App() {
   });
 
   const hasAutoScannedRef = useRef(false);
+
+  // 主窗口 visible:false 启动，React 挂载并完成首帧后再 show，避免用户看到透明空框等待期。
+  // 用 rAF 等待浏览器完成首帧绘制；后端 setup_app 有 15s 安全网兜底防 React 崩溃。
+  useEffect(() => {
+    _dbg("C", "window-show effect start", { hasWin: !!currentWindow() });
+    const win = currentWindow();
+    if (!win) {
+      _dbg("C", "window-show effect no win");
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      _dbg("C", "window-show rAF fired, calling win.show()");
+      void win.show().then(() => _dbg("C", "win.show() resolved")).catch((e: unknown) => _dbg("C", "win.show() rejected", { error: String(e) }));
+    });
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  // 后端 handle_main_window_event 在 close_behavior="ask" 时发此事件
+  // （Alt+F4 / 系统级关闭），前端接收后弹确认框，与自定义关闭按钮一致。
+  useEffect(() => {
+    let cleanup: UnlistenFn | undefined;
+    void listen("main-window-close-requested", () => {
+      setIsExitAlertOpen(true);
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    return () => {
+      cleanup?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (themeMode === "light") {
@@ -377,7 +447,10 @@ export default function App() {
 
   const handleConfirmExit = () => {
     setIsExitAlertOpen(false);
-    void currentWindow()?.close();
+    // 用 process.exit(0) 而非 window.close()：后端 handle_main_window_event
+    // 在 close_behavior="ask" 时会 prevent_close + emit 事件，window.close()
+    // 会触发 CloseRequested 形成循环。process.exit 直接调 app.exit(0) 绕过。
+    void exit(0);
   };
 
   const handleMinimizeFromExit = () => {
@@ -392,6 +465,9 @@ export default function App() {
     setIsLibraryOpen(false);
   };
 
+  // #region debug-point B:render-entry
+  _dbg("B", "App render root entry");
+  // #endregion
   return (
     <div id="pc-desktop" className="fixed inset-0 h-screen w-screen overflow-hidden bg-[#111215] select-none font-sans">
       <motion.div id="ddnet-launcher" className="absolute inset-0 h-full w-full bg-[#111215] overflow-hidden flex flex-row select-none">
@@ -704,52 +780,62 @@ export default function App() {
           </div>
         </div>
 
-        <VideoPlayer isOpen={isPlayerOpen} onClose={() => setIsPlayerOpen(false)} title={activeGame.pvTitle} posterImage={activeGame.pvCardImage} />
-        <InstallDialog
-          installer={installer}
-          displayName={activeGame.name}
-          gameId={activeGame.id}
-        />
-        <PostDetailModal
-          isOpen={isPostOpen}
-          onClose={() => {
-            setIsPostOpen(false);
-            setSelectedPost(null);
-          }}
-          post={selectedPost}
-          gameName={activeGame.name}
-        />
-        <ConfirmExitModal
-          isOpen={isExitAlertOpen}
-          onCancel={() => setIsExitAlertOpen(false)}
-          onConfirmExit={handleConfirmExit}
-          onMinimize={handleMinimizeFromExit}
-        />
-        <SettingsDialog
-          open={isSettingsOpen}
-          activeSection={activeSettingsSection}
-          onSectionChange={setActiveSettingsSection}
-          onClose={() => setIsSettingsOpen(false)}
-          tauriRuntime={tauriRuntime}
-          launcherState={launcherState}
-          clientPath={selectedClient?.install_dir ?? ""}
-          selectedClientType={{ name: selectedClient?.display_name ?? "未设置" }}
-          customBgs={customBgs}
-          activeGameId={activeGameId}
-          onCustomBgChange={handleCustomBgChange}
-          themeMode={themeMode}
-          onThemeChange={handleThemeChange}
-          errorMessage={errorMessage}
-          settings={appSettings}
-          settingsState={settingsState}
-          settingsError={settingsError}
-          smokeAutomation={localSmokeAutomation}
-          onUpdateSettings={updateAndSave}
-          appUpdater={appUpdater}
-          onClientPathChange={() => {}}
-          onBrowse={handleBrowse}
-          onValidate={handlePrimaryAction}
-        />
+        <MountOnFirstActive active={isPlayerOpen}>
+          <VideoPlayer isOpen={isPlayerOpen} onClose={() => setIsPlayerOpen(false)} title={activeGame.pvTitle} posterImage={activeGame.pvCardImage} />
+        </MountOnFirstActive>
+        <MountOnFirstActive active={installer.installDialogOpen}>
+          <InstallDialog
+            installer={installer}
+            displayName={activeGame.name}
+            gameId={activeGame.id}
+          />
+        </MountOnFirstActive>
+        <MountOnFirstActive active={isPostOpen}>
+          <PostDetailModal
+            isOpen={isPostOpen}
+            onClose={() => {
+              setIsPostOpen(false);
+              setSelectedPost(null);
+            }}
+            post={selectedPost}
+            gameName={activeGame.name}
+          />
+        </MountOnFirstActive>
+        <MountOnFirstActive active={isExitAlertOpen}>
+          <ConfirmExitModal
+            isOpen={isExitAlertOpen}
+            onCancel={() => setIsExitAlertOpen(false)}
+            onConfirmExit={handleConfirmExit}
+            onMinimize={handleMinimizeFromExit}
+          />
+        </MountOnFirstActive>
+        <MountOnFirstActive active={isSettingsOpen}>
+          <SettingsDialog
+            open={isSettingsOpen}
+            activeSection={activeSettingsSection}
+            onSectionChange={setActiveSettingsSection}
+            onClose={() => setIsSettingsOpen(false)}
+            tauriRuntime={tauriRuntime}
+            launcherState={launcherState}
+            clientPath={selectedClient?.install_dir ?? ""}
+            selectedClientType={{ name: selectedClient?.display_name ?? "未设置" }}
+            customBgs={customBgs}
+            activeGameId={activeGameId}
+            onCustomBgChange={handleCustomBgChange}
+            themeMode={themeMode}
+            onThemeChange={handleThemeChange}
+            errorMessage={errorMessage}
+            settings={appSettings}
+            settingsState={settingsState}
+            settingsError={settingsError}
+            smokeAutomation={localSmokeAutomation}
+            onUpdateSettings={updateAndSave}
+            appUpdater={appUpdater}
+            onClientPathChange={() => {}}
+            onBrowse={handleBrowse}
+            onValidate={handlePrimaryAction}
+          />
+        </MountOnFirstActive>
       </motion.div>
     </div>
   );

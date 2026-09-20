@@ -264,7 +264,7 @@ fn pe_architecture(path: &Path) -> Option<&'static str> {
     // DOS header magic
     let mut dos_magic = [0u8; 2];
     reader.read_exact(&mut dos_magic).ok()?;
-    if dos_magic != [b'M', b'Z'] {
+    if dos_magic != *b"MZ" {
         return None;
     }
 

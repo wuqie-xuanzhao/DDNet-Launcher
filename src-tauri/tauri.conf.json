@@ -27,7 +27,7 @@
         "transparent": true,
         "shadow": true,
         "fullscreen": false,
-        "visible": true
+        "visible": false
       },
       {
         "label": "tray-menu",
