@@ -1,0 +1,837 @@
+//! 更新与下载页面：客户端更新检查、下载/安装进度、恢复任务与安装历史。
+
+use super::backend_bridge::{AppSnapshot, BackendRequest};
+use super::state::{Page, UiCtx};
+use super::theme::*;
+use crate::models::{
+    CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck, DownloadCacheState,
+    DownloadJob, DownloadJobRecovery, DownloadJobStatus, InstallHistoryRecord,
+    InstallHistoryStatus, StartUpdateDownloadRequest, UpdateAction, UpdateCheckReason,
+    UpdateSourceKind,
+};
+use nsh_core::prelude::*;
+
+/// 更新与下载页面。
+pub(crate) fn updates_page(ctx: &UiCtx) -> View {
+    let ctx_content = ctx.clone();
+    view()
+        .size_full()
+        .flex()
+        .flex_col()
+        .px(px(30.0))
+        .pt(px(24.0))
+        .pb(px(18.0))
+        .gap_4()
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(t_title("更新与下载", 24.0))
+                .child(t_body(
+                    "检查客户端更新、查看下载校验进度、安装更新，必要时回滚到上一版本。",
+                    12.5,
+                )),
+        )
+        .child(
+            scroll()
+                .scrollbar(false)
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .child(dynamic(move || -> Vec<AnyElement> {
+                    vec![updates_content(&ctx_content).into_element()]
+                })),
+        )
+}
+
+fn updates_content(ctx: &UiCtx) -> View {
+    let snapshot = ctx.snapshot.get();
+    view()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .w_full()
+        .pb(px(12.0))
+        .child(update_check_panel(ctx, &snapshot))
+        .child(download_panel(ctx, &snapshot))
+        .child(history_panel(ctx, &snapshot))
+}
+
+fn update_check_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
+    let checking = ctx.update_checking.get();
+    let channel = ctx.channel.get();
+    let result = ctx.update_result.get();
+    let launcher = ctx.launcher.get();
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap_3()
+            .child(t_section("客户端更新"))
+            .child(channel_selector(ctx, &channel))
+            .into_element(),
+    );
+    if launcher.use_manifest_source {
+        let url = if launcher.manifest_url.trim().is_empty() {
+            "未填写 manifest 地址，请先到设置里填写。".to_string()
+        } else {
+            format!(
+                "当前更新源：自维护 manifest（{}）",
+                launcher.manifest_url.trim()
+            )
+        };
+        children.push(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .p(px(10.0))
+                .rounded_lg()
+                .bg(YELLOW_TINT)
+                .child(t_body(url, 11.5).text_color(YELLOW))
+                .child(btn_quiet(text("去设置"), {
+                    let ctx_settings = ctx.clone();
+                    move || ctx_settings.page.set(Page::Settings)
+                }))
+                .into_element(),
+        );
+    }
+    match &snapshot.default_client {
+        None => {
+            let ctx_clients = ctx.clone();
+            children.push(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .gap_3()
+                    .child(t_dim(
+                        "还没有默认客户端，先到「客户端管理」设置一个。",
+                        12.0,
+                    ))
+                    .child(btn_secondary(text("去设置默认客户端"), move || {
+                        ctx_clients.page.set(Page::Clients)
+                    }))
+                    .into_element(),
+            );
+        }
+        Some(client) => {
+            let ctx_check = ctx.clone();
+            let client_for_button = client.clone();
+            let channel_for_check = channel.clone();
+            let check_button = if checking {
+                btn_secondary(text("正在检查更新…"), || {})
+            } else {
+                btn_primary(text("检查更新"), move || {
+                    start_client_update_check(&ctx_check, &client_for_button, &channel_for_check);
+                })
+            };
+            children.push(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .gap_4()
+                    .child(
+                        view()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .flex_1()
+                            .child(
+                                t_body(client.display_name.clone(), 14.0)
+                                    .text_color(TEXT)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(t_dim(
+                                format!(
+                                    "当前版本 {} · 渠道 {} · {}",
+                                    client.version.as_deref().unwrap_or("未知"),
+                                    channel_label(&channel),
+                                    client.install_dir
+                                ),
+                                11.5,
+                            )),
+                    )
+                    .child(check_button)
+                    .into_element(),
+            );
+            if let Some(outcome) = result {
+                children.push(update_result_view(ctx, client, outcome).into_element());
+            }
+        }
+    }
+    panel().w_full().p(px(20.0)).gap_4().children(children)
+}
+
+fn channel_selector(ctx: &UiCtx, current: &str) -> View {
+    let ctx_stable = ctx.clone();
+    let ctx_nightly = ctx.clone();
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(segmented_option(
+            "稳定版",
+            current == "stable",
+            move || {
+                ctx_stable.channel.set("stable".to_string());
+                ctx_stable.update_result.set(None);
+            },
+        ))
+        .child(segmented_option(
+            "夜间构建",
+            current == "nightly",
+            move || {
+                ctx_nightly.channel.set("nightly".to_string());
+                ctx_nightly.update_result.set(None);
+            },
+        ))
+}
+
+fn start_client_update_check(ctx: &UiCtx, client: &ClientInstallation, channel: &str) {
+    let launcher = ctx.launcher.get_untracked();
+    let settings = ctx.snapshot.get_untracked().settings;
+    ctx.update_result.set(None);
+    ctx.update_checking.set(true);
+    ctx.request(BackendRequest::CheckClientUpdate {
+        request: CheckClientUpdateRequest {
+            client_id: client.client_id.clone(),
+            channel: channel.to_string(),
+            manifest_url: if launcher.manifest_url.trim().is_empty() {
+                None
+            } else {
+                Some(launcher.manifest_url.trim().to_string())
+            },
+            platform: None,
+            network_route: settings.network_route.clone(),
+            use_manifest_source: launcher.use_manifest_source,
+        },
+    });
+}
+
+fn update_result_view(
+    ctx: &UiCtx,
+    client: &ClientInstallation,
+    result: Result<ClientUpdateCheck, String>,
+) -> View {
+    match result {
+        Err(error) => notice_box(
+            format!("检查更新失败：{error}"),
+            RED,
+            RED_TINT,
+            rgba(0xff6b7a55),
+        ),
+        Ok(check) => {
+            let latest_text = if check.latest_version.is_empty() {
+                "未知".to_string()
+            } else {
+                check.latest_version.clone()
+            };
+            let mut content: Vec<AnyElement> = Vec::new();
+            content.push(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(t_section(format!("最新版本 {latest_text}")))
+                    .child(badge(source_label(check.source_kind), TEXT_SOFT, PANEL_ALT))
+                    .child(if check.needs_update {
+                        badge("需要更新", YELLOW, YELLOW_TINT).into_element()
+                    } else {
+                        badge("已是最新", GREEN, GREEN_TINT).into_element()
+                    })
+                    .into_element(),
+            );
+            if let Some(message) = &check.message {
+                content.push(t_body(message.clone(), 12.0).into_element());
+            }
+            if check.action == UpdateAction::None && check.reason != UpdateCheckReason::None {
+                content.push(
+                    t_dim(
+                        format!(
+                            "无法自动更新：{}。可以按提示手动处理，或换一个渠道再试。",
+                            reason_label(check.reason)
+                        ),
+                        11.5,
+                    )
+                    .into_element(),
+                );
+            }
+            let mut buttons: Vec<AnyElement> = Vec::new();
+            match check.action {
+                UpdateAction::Download if check.needs_update => {
+                    let ctx_download = ctx.clone();
+                    let client_id = client.id.clone();
+                    let channel = check.channel.clone();
+                    buttons.push(
+                        btn_primary(text("下载更新"), move || {
+                            start_download_request(&ctx_download, &client_id, &channel);
+                        })
+                        .into_element(),
+                    );
+                    content.push(
+                        t_dim(
+                            format!(
+                                "资产大小 {} · 下载完成后会校验 sha256，通过后再允许安装。",
+                                format_bytes(check.asset.size)
+                            ),
+                            11.0,
+                        )
+                        .into_element(),
+                    );
+                }
+                UpdateAction::OpenUrl => {
+                    if let Some(url) = check.action_url.clone() {
+                        buttons.push(
+                            btn_secondary(text("打开下载页"), move || {
+                                drop(open_url(url.clone()));
+                            })
+                            .into_element(),
+                        );
+                    }
+                }
+                UpdateAction::None if !check.needs_update => {
+                    content.push(
+                        notice_box(
+                            "当前已是最新版本，不需要更新。".to_string(),
+                            GREEN,
+                            GREEN_TINT,
+                            rgba(0x58e6aa55),
+                        )
+                        .into_element(),
+                    );
+                }
+                _ => {}
+            }
+            if !buttons.is_empty() {
+                content.push(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .w_full()
+                        .children(buttons)
+                        .into_element(),
+                );
+            }
+            panel()
+                .w_full()
+                .bg(PANEL_ALT)
+                .p(px(16.0))
+                .gap_3()
+                .children(content)
+        }
+    }
+}
+
+fn start_download_request(ctx: &UiCtx, client_installation_id: &str, channel: &str) {
+    let launcher = ctx.launcher.get_untracked();
+    let settings = ctx.snapshot.get_untracked().settings;
+    ctx.download.set(None);
+    ctx.request(BackendRequest::StartUpdateDownload {
+        request: StartUpdateDownloadRequest {
+            client_installation_id: client_installation_id.to_string(),
+            channel: channel.to_string(),
+            manifest_url: if launcher.manifest_url.trim().is_empty() {
+                None
+            } else {
+                Some(launcher.manifest_url.trim().to_string())
+            },
+            platform: None,
+            network_route: settings.network_route.clone(),
+            use_manifest_source: launcher.use_manifest_source,
+        },
+    });
+}
+
+fn download_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
+    let active = ctx.download.get();
+    let active_id = active.as_ref().map(|job| job.id.clone());
+    let recoveries: Vec<&DownloadJobRecovery> = snapshot
+        .recoveries
+        .iter()
+        .filter(|recovery| Some(&recovery.job.id) != active_id.as_ref())
+        .collect();
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(t_section("下载与安装").into_element());
+    match active {
+        Some(job) => children.push(download_job_card(ctx, &job).into_element()),
+        None => children.push(
+            t_dim(
+                "当前没有活动下载任务。检查到新版本后，点击「下载更新」开始。",
+                12.0,
+            )
+            .into_element(),
+        ),
+    }
+    if !recoveries.is_empty() {
+        children.push(t_section("可恢复任务").into_element());
+        for recovery in recoveries.into_iter().take(5) {
+            children.push(recovery_row(ctx, recovery).into_element());
+        }
+    }
+    panel().w_full().p(px(20.0)).gap_3().children(children)
+}
+
+fn download_job_card(ctx: &UiCtx, job: &DownloadJob) -> View {
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap_3()
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        t_body(format!("{} · v{}", job.client_id, job.version), 14.0)
+                            .text_color(TEXT)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(t_dim(
+                        format!("渠道 {} · 任务 {}", job.channel, job.id),
+                        11.0,
+                    )),
+            )
+            .child(job_status_badge(&job.status))
+            .into_element(),
+    );
+    children.push(status_steps(&job.status).into_element());
+    match job.status {
+        DownloadJobStatus::Pending | DownloadJobStatus::Downloading => {
+            let fraction = if job.size > 0 {
+                (job.downloaded_bytes as f32 / job.size as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let value = fraction;
+            let ctx_cancel = ctx.clone();
+            let job_id = job.id.clone();
+            children.push(
+                view()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        view()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .child(t_body(
+                                if job.status == DownloadJobStatus::Pending {
+                                    "正在准备下载…".to_string()
+                                } else {
+                                    "正在下载安装包…".to_string()
+                                },
+                                12.0,
+                            ))
+                            .child(
+                                text(format!("{:.0}%", fraction * 100.0))
+                                    .font_family(FONT_MONO)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(14.0))
+                                    .text_color(CYAN),
+                            ),
+                    )
+                    .child(progress_bar(move || value, CYAN, 7.0))
+                    .child(
+                        view()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .w_full()
+                            .child(t_dim(
+                                format!(
+                                    "{} / {}",
+                                    format_bytes(job.downloaded_bytes),
+                                    format_bytes(job.size)
+                                ),
+                                11.0,
+                            ))
+                            .child(btn_quiet(text("取消下载"), move || {
+                                ctx_cancel.request(BackendRequest::CancelDownload {
+                                    job_id: job_id.clone(),
+                                });
+                            })),
+                    )
+                    .into_element(),
+            );
+        }
+        DownloadJobStatus::Verified => {
+            let ctx_install = ctx.clone();
+            let job_id = job.id.clone();
+            children.push(
+                notice_box(
+                    "下载完成并通过 size 与 sha256 校验，可以安装。".to_string(),
+                    GREEN,
+                    GREEN_TINT,
+                    rgba(0x58e6aa55),
+                )
+                .into_element(),
+            );
+            children.push(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(btn_primary(text("安装更新"), move || {
+                        ctx_install.request(BackendRequest::InstallDownloadedUpdate {
+                            job_id: job_id.clone(),
+                        });
+                    }))
+                    .into_element(),
+            );
+        }
+        DownloadJobStatus::Installing => {
+            children.push(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(view().w(px(8.0)).h(px(8.0)).rounded_full().bg(CYAN))
+                    .child(t_body("正在安装更新，请保持客户端关闭…", 12.0))
+                    .into_element(),
+            );
+        }
+        DownloadJobStatus::Completed => {
+            children.push(
+                notice_box(
+                    format!(
+                        "更新 v{} 已安装完成。现在可以在启动台启动客户端。",
+                        job.version
+                    ),
+                    GREEN,
+                    GREEN_TINT,
+                    rgba(0x58e6aa55),
+                )
+                .into_element(),
+            );
+        }
+        DownloadJobStatus::Canceled => {
+            let ctx_retry = ctx.clone();
+            let target = job.client_installation_id.clone();
+            let channel = job.channel.clone();
+            children.push(
+                notice_box(
+                    "下载已取消，临时文件已清理。".to_string(),
+                    YELLOW,
+                    YELLOW_TINT,
+                    rgba(0xffc26655),
+                )
+                .into_element(),
+            );
+            children.push(
+                btn_secondary(text("重新下载"), move || {
+                    start_download_request(&ctx_retry, &target, &channel);
+                })
+                .into_element(),
+            );
+        }
+        DownloadJobStatus::Failed => {
+            let ctx_retry = ctx.clone();
+            let target = job.client_installation_id.clone();
+            let channel = job.channel.clone();
+            children.push(
+                notice_box(
+                    format!(
+                        "下载或安装失败：{}",
+                        job.error.as_deref().unwrap_or("未知错误")
+                    ),
+                    RED,
+                    RED_TINT,
+                    rgba(0xff6b7a55),
+                )
+                .into_element(),
+            );
+            children.push(
+                btn_secondary(text("重新下载"), move || {
+                    start_download_request(&ctx_retry, &target, &channel);
+                })
+                .into_element(),
+            );
+        }
+    }
+    panel()
+        .w_full()
+        .bg(PANEL_ALT)
+        .p(px(16.0))
+        .gap_3()
+        .children(children)
+}
+
+fn recovery_row(ctx: &UiCtx, recovery: &DownloadJobRecovery) -> View {
+    let job = &recovery.job;
+    let ctx_install = ctx.clone();
+    let ctx_retry = ctx.clone();
+    let job_id = job.id.clone();
+    let target = job.client_installation_id.clone();
+    let channel = job.channel.clone();
+    panel().w_full().bg(PANEL_ALT).p(px(14.0)).gap_2().child(
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap_3()
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .flex_1()
+                    .child(
+                        t_body(format!("{} · v{}", job.client_id, job.version), 12.5)
+                            .text_color(TEXT),
+                    )
+                    .child(t_dim(recovery.user_message.clone(), 11.0))
+                    .child(t_dim(
+                        format!(
+                            "缓存状态：{} · 任务 {}",
+                            cache_state_label(&recovery.cache_state),
+                            job.id
+                        ),
+                        10.5,
+                    )),
+            )
+            .child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(if recovery.can_install {
+                        btn_primary(text("安装缓存"), {
+                            let ctx_install = ctx_install.clone();
+                            let job_id = job_id.clone();
+                            move || {
+                                ctx_install.request(BackendRequest::InstallDownloadedUpdate {
+                                    job_id: job_id.clone(),
+                                });
+                            }
+                        })
+                        .into_element()
+                    } else {
+                        view().into_element()
+                    })
+                    .child(if recovery.can_retry {
+                        btn_secondary(text("重新下载"), {
+                            let ctx_retry = ctx_retry.clone();
+                            let target = target.clone();
+                            let channel = channel.clone();
+                            move || start_download_request(&ctx_retry, &target, &channel)
+                        })
+                        .into_element()
+                    } else {
+                        view().into_element()
+                    }),
+            ),
+    )
+}
+
+fn history_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
+    let mut children: Vec<AnyElement> = Vec::new();
+    children.push(t_section("安装历史").into_element());
+    if snapshot.history.is_empty() {
+        children.push(
+            t_dim(
+                "还没有安装历史。成功安装更新后会在这里保留一条记录，可用于回滚。",
+                12.0,
+            )
+            .into_element(),
+        );
+    } else {
+        for record in snapshot.history.iter().take(8) {
+            children.push(history_row(ctx, record).into_element());
+        }
+    }
+    panel().w_full().p(px(20.0)).gap_3().children(children)
+}
+
+fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
+    let ctx_rollback = ctx.clone();
+    let can_rollback =
+        record.status == InstallHistoryStatus::Completed && record.rollback_path.is_some();
+    panel()
+        .w_full()
+        .bg(PANEL_ALT)
+        .p(px(12.0))
+        .gap_2()
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .gap_3()
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(t_mono(format!("v{}", record.version), 12.0).text_color(TEXT))
+                        .child(t_dim(record.client_id.clone(), 11.0))
+                        .child(t_dim(
+                            record
+                                .completed_at
+                                .clone()
+                                .unwrap_or_else(|| "时间未知".to_string()),
+                            10.5,
+                        )),
+                )
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(history_status_badge(&record.status))
+                        .child(if can_rollback {
+                            let ctx_rollback = ctx_rollback.clone();
+                            let target = record.clone();
+                            btn_quiet(text("回滚"), move || {
+                                ctx_rollback.confirm_rollback.set(Some(target.clone()))
+                            })
+                            .into_element()
+                        } else {
+                            view().into_element()
+                        }),
+                ),
+        )
+        .child(if let Some(error) = &record.error {
+            t_body(format!("错误：{error}"), 11.0)
+                .text_color(RED)
+                .into_element()
+        } else {
+            view().into_element()
+        })
+}
+
+fn status_steps(status: &DownloadJobStatus) -> View {
+    let steps = ["下载", "校验", "安装", "完成"];
+    let current = match status {
+        DownloadJobStatus::Pending | DownloadJobStatus::Downloading => 0,
+        DownloadJobStatus::Verified => 1,
+        DownloadJobStatus::Installing => 2,
+        DownloadJobStatus::Completed => 3,
+        DownloadJobStatus::Canceled | DownloadJobStatus::Failed => 0,
+    };
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .children(steps.iter().enumerate().map(|(index, label)| {
+            let done = index < current || *status == DownloadJobStatus::Completed;
+            let active = index == current && *status != DownloadJobStatus::Completed;
+            let color = if done {
+                GREEN
+            } else if active {
+                CYAN
+            } else {
+                MUTED
+            };
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(view().w(px(7.0)).h(px(7.0)).rounded_full().bg(color))
+                .child(
+                    text(*label)
+                        .font_family(FONT_BODY)
+                        .text_size(px(11.0))
+                        .text_color(color),
+                )
+                .into_element()
+        }))
+}
+
+fn job_status_badge(status: &DownloadJobStatus) -> View {
+    match status {
+        DownloadJobStatus::Completed => badge("已完成", GREEN, GREEN_TINT),
+        DownloadJobStatus::Verified => badge("已校验", GREEN, GREEN_TINT),
+        DownloadJobStatus::Failed => badge("失败", RED, RED_TINT),
+        DownloadJobStatus::Canceled => badge("已取消", YELLOW, YELLOW_TINT),
+        DownloadJobStatus::Installing => badge("安装中", CYAN, CYAN_TINT),
+        DownloadJobStatus::Downloading => badge("下载中", CYAN, CYAN_TINT),
+        DownloadJobStatus::Pending => badge("等待中", MUTED, PANEL_ALT),
+    }
+}
+
+fn notice_box(message: String, fg: Rgba, bg: Rgba, border: Rgba) -> View {
+    view()
+        .w_full()
+        .p(px(12.0))
+        .rounded_lg()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .child(t_body(message, 12.0).text_color(fg))
+}
+
+fn channel_label(channel: &str) -> &'static str {
+    match channel {
+        "nightly" => "夜间构建",
+        _ => "稳定版",
+    }
+}
+
+fn source_label(kind: UpdateSourceKind) -> &'static str {
+    match kind {
+        UpdateSourceKind::GithubRelease => "GitHub Release",
+        UpdateSourceKind::Website => "官方网站",
+        UpdateSourceKind::DdnetOfficial => "DDNet 官方",
+        UpdateSourceKind::Manifest => "自维护 manifest",
+        UpdateSourceKind::None => "无自动来源",
+    }
+}
+
+fn reason_label(reason: UpdateCheckReason) -> &'static str {
+    match reason {
+        UpdateCheckReason::ClientNotInCatalog => "客户端不在内置目录",
+        UpdateCheckReason::NoReleaseForChannel => "该渠道没有可用发布",
+        UpdateCheckReason::NoAssetForPlatform => "没有匹配当前平台的资产",
+        UpdateCheckReason::AutoUpdateDisabled => "该客户端未启用自动更新",
+        UpdateCheckReason::ManifestEntryMissing => "manifest 中没有对应条目",
+        UpdateCheckReason::None => "",
+    }
+}
+
+fn cache_state_label(state: &DownloadCacheState) -> &'static str {
+    match state {
+        DownloadCacheState::Missing => "文件不存在",
+        DownloadCacheState::Present => "文件存在但未校验",
+        DownloadCacheState::Verified => "已校验",
+        DownloadCacheState::Corrupted => "损坏",
+    }
+}

@@ -68,31 +68,37 @@ impl NtfsScanOptions {
         }
     }
 
+    /// 追加一个扫描根目录。
     pub fn with_root(mut self, root: PathBuf) -> Self {
         self.roots.push(root);
         self
     }
 
+    /// 追加多个扫描根目录。
     pub fn with_roots(mut self, roots: Vec<PathBuf>) -> Self {
         self.roots.extend(roots);
         self
     }
 
+    /// 设置最大返回结果数。
     pub fn with_max_results(mut self, n: usize) -> Self {
         self.max_results = Some(n);
         self
     }
 
+    /// 设置最大扫描记录数上限。
     pub fn with_max_records_scanned(mut self, n: usize) -> Self {
         self.max_records_scanned = Some(n);
         self
     }
 
+    /// 设置扫描总超时时间。
     pub fn with_timeout(mut self, d: Duration) -> Self {
         self.timeout = d;
         self
     }
 
+    /// 设置扩展信息查询的最大并发数。
     pub fn with_inspect_concurrency(mut self, n: usize) -> Self {
         self.inspect_concurrency = n;
         self
@@ -197,7 +203,7 @@ pub enum BackendKind {
 
 /// 进度事件聚合。调用方按 `kind` 字段做 discriminated union 处理。
 ///
-/// 派生 `Serialize` 让业务层（如 Tauri command）能直接转 JSON 推到前端。
+/// 派生 `Serialize` 供业务层（如后台任务事件与 JSON 快照）直接序列化。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProgressEvent {

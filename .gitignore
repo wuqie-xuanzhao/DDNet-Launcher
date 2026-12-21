@@ -1,25 +1,13 @@
-node_modules/
-dist/
-tmp/
-src-tauri/target/
-.claude/worktrees/
-.playwright-mcp
-.superpowers/brain/
-.codegraph/
-.DS_Store
-*.log
-src-tauri target
-crates target
-target/
+# Build output
+/target/
+/.nsh/
 
-# Tauri updater 签名密钥（私钥外泄过一次，f51a225c 已轮换；这里防止未来再次误提交）
+# Local scratch space
+/tmp/
+tmp/
+
+# Local environment and tooling
 .env
 .env.*
-*.pem
-*.key
-*.asc
-signing-key-*
-tauri-signer-*
-*.sig.key
-tmp-test.txt
-tmp-test.txt.sig
+.DS_Store
+*.log

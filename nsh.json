@@ -1,0 +1,11 @@
+{
+  "name": "DDNet Manager",
+  "id": "com.ddnet.manager",
+  "version": "0.1.0",
+  "build": 1,
+  "icon": "assets/icon.png",
+  "appearance": "dark",
+  "theme": "theme.json",
+  "rust": ".",
+  "root": "App"
+}

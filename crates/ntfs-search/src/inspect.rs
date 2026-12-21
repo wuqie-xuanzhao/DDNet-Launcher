@@ -86,7 +86,7 @@ pub async fn inspect_many(
 
 /// 单条扩展查询的实际实现。spawn_blocking 内调 pe::read_version_info。
 ///
-/// OWNER_SID / ADS 在 v0.1 暂未实现（NTFS $SDS 解析 + ADS 枚举复杂），
+/// OWNER_SID / ADS 当前版本不采集（NTFS $SDS 解析 + ADS 枚举复杂），
 /// 返回 None / 空 vec；调用方按 fields 检查。
 ///
 /// **目录早返回**：目录无 PE 资源，但 v0.2 实现 ADS 时目录可能含 zone.identifier

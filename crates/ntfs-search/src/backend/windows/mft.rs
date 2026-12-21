@@ -46,6 +46,7 @@ pub(crate) struct MftBackend {
 }
 
 impl MftBackend {
+    /// 创建指定盘符的 `$MFT` backend。
     pub(crate) fn new(drive_letter: char) -> Self {
         Self { drive_letter }
     }
@@ -381,7 +382,7 @@ async fn scan_via_mft(
                     },
                 );
 
-                if scanned % 4096 == 0 && last_emit.elapsed() > Duration::from_millis(100) {
+                if scanned.is_multiple_of(4096) && last_emit.elapsed() > Duration::from_millis(100) {
                     progress.emit(ProgressEvent::EntriesFound {
                         found: matched.len(),
                     });
@@ -535,7 +536,7 @@ mod tests {
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let is_elevated = super::super::super::windows::elevation::is_process_elevated();
+        let is_elevated = crate::backend::windows::elevation::is_process_elevated();
         eprintln!("process elevated = {}", is_elevated);
 
         let downgrades = Arc::new(AtomicUsize::new(0));

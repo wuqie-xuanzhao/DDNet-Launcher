@@ -9,10 +9,15 @@
 //!
 //! 所有 Windows API 调用都在这里；模块外只暴露 safe Rust 接口。
 
+/// 进程提权检测模块。
 pub(crate) mod elevation;
+/// `$MFT` 原始记录扫描 backend。
 pub(crate) mod mft;
+/// `$MFT` FILE record 字节解析。
 pub(crate) mod mft_record;
+/// USN 枚举扫描 backend。
 pub(crate) mod usn;
+/// Windows 卷句柄封装。
 pub(crate) mod volume;
 
 use crate::backend::walkdir::WalkdirBackend;
@@ -52,6 +57,7 @@ pub(crate) struct UsnBackend {
 }
 
 impl UsnBackend {
+    /// 创建指定盘符的 USN backend。
     pub(crate) fn new(drive_letter: char) -> Self {
         Self { drive_letter }
     }

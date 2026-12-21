@@ -1,0 +1,419 @@
+//! 安装事务服务：校验缓存、解压 staging、替换安装目录、写历史与回滚。
+
+use super::download::{
+    complete_download_job_snapshot, enter_installing_snapshot, load_download_job_snapshot,
+};
+use super::events::{AppEvent, EventBus};
+use super::Backend;
+use crate::download::DownloadManager;
+use crate::error::ManagerError;
+use crate::models::{
+    ClientHealth, ClientInstallation, DownloadJob, DownloadJobStatus, InstallHistoryRecord,
+    InstallHistoryStatus,
+};
+use crate::registry::fingerprints::FingerprintRecord;
+use crate::registry::ClientRegistry;
+use std::path::{Path, PathBuf};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+/// 安装事务运行时上下文。
+struct InstallContext {
+    manager: DownloadManager,
+    registry: ClientRegistry,
+    cache_dir: PathBuf,
+    events: EventBus,
+    job_id: String,
+    job: DownloadJob,
+}
+
+/// 安装历史写入参数。
+struct InstallHistoryInput<'a> {
+    job: &'a DownloadJob,
+    client: &'a ClientInstallation,
+    rollback_dir: &'a Path,
+    status: InstallHistoryStatus,
+    error: Option<String>,
+}
+
+/// 回滚上下文。
+struct RollbackContext {
+    client: ClientInstallation,
+    rollback_dir: PathBuf,
+}
+
+impl Backend {
+    /// 校验并安装已下载的更新包。
+    pub async fn install_downloaded_update(
+        &self,
+        job_id: &str,
+    ) -> Result<DownloadJob, ManagerError> {
+        let Some(job) = load_download_job_snapshot(&self.manager, &self.registry, job_id)? else {
+            return Err(ManagerError::NotFound(format!(
+                "download job not found: {job_id}"
+            )));
+        };
+        if !matches!(
+            job.status,
+            DownloadJobStatus::Verified | DownloadJobStatus::Failed
+        ) {
+            return Err(ManagerError::Internal(format!(
+                "download job must be verified before install: {:?}",
+                job.status
+            )));
+        }
+        let recovery = crate::download::build_download_job_recovery(&job)?;
+        if !recovery.can_install {
+            return Err(ManagerError::Internal(format!(
+                "download job cache is not installable: {:?}",
+                recovery.cache_state
+            )));
+        }
+        let mut client = match load_install_target(&self.registry, &job) {
+            Ok(client) => client,
+            Err(error) => {
+                record_install_prepare_failure(&self.registry, &job, &error.to_string());
+                return Err(error);
+            }
+        };
+        let context = InstallContext {
+            manager: self.manager.clone(),
+            registry: self.registry.clone(),
+            cache_dir: self.cache_dir.clone(),
+            events: self.events.clone(),
+            job_id: job_id.to_string(),
+            job,
+        };
+        enter_installing_state(&context)?;
+        let result =
+            tokio::task::spawn_blocking(move || run_install_blocking(context, &mut client))
+                .await
+                .map_err(|error| {
+                    ManagerError::Internal(format!("install blocking task panicked: {error}"))
+                })?;
+        result
+    }
+
+    /// 回滚一次已完成的安装事务。
+    pub async fn rollback_client_installation(
+        &self,
+        history_id: &str,
+    ) -> Result<ClientInstallation, ManagerError> {
+        let rollback_ctx = resolve_rollback_context(&self.registry, history_id)?;
+        if crate::process::is_client_running(Path::new(&rollback_ctx.client.executable_path))? {
+            return Err(ManagerError::ClientRunning(
+                "target client is running; close it before rollback".to_string(),
+            ));
+        }
+        let rollback_dir = rollback_ctx.rollback_dir.clone();
+        let install_dir = PathBuf::from(&rollback_ctx.client.install_dir);
+        tokio::task::spawn_blocking(move || {
+            crate::download::install::restore_rollback(&install_dir, &rollback_dir)
+        })
+        .await
+        .map_err(|error| ManagerError::Internal(format!("rollback task panicked: {error}")))??;
+        apply_rollback_validation(&rollback_ctx.client, &self.registry, history_id)
+    }
+}
+
+/// 切换任务到 Installing 状态并通知 UI。
+fn enter_installing_state(context: &InstallContext) -> Result<(), ManagerError> {
+    enter_installing_snapshot(&context.manager, &context.registry, &context.job_id)?;
+    context
+        .events
+        .emit(AppEvent::InstallProgress(context.job_id.clone()));
+    Ok(())
+}
+
+/// 在 blocking 线程内执行安装主体。
+fn run_install_blocking(
+    context: InstallContext,
+    client: &mut ClientInstallation,
+) -> Result<DownloadJob, ManagerError> {
+    let cache_path = PathBuf::from(&context.job.cache_path);
+    let install_id = format!("install-{}", context.job.id);
+    let staging_dir = context.cache_dir.join("staging").join(&install_id);
+    let rollback_dir =
+        crate::download::install::rollback_dir_for(Path::new(&client.install_dir), &install_id);
+    let package_kind = crate::download::package_kind_for_asset_url(&context.job.asset_url);
+    let install_result: Result<(), ManagerError> =
+        crate::download::auto_install_guard(package_kind)
+            .and_then(|()| {
+                crate::download::verify_downloaded_file(
+                    &cache_path,
+                    &context.job.sha256,
+                    context.job.size,
+                )
+            })
+            .and_then(|()| {
+                crate::download::extract_package_to_staging(&cache_path, &staging_dir, package_kind)
+            })
+            .and_then(|()| crate::download::find_staged_client_dir(&staging_dir))
+            .and_then(|staged_client_dir| {
+                if crate::process::is_client_running(Path::new(&client.executable_path))? {
+                    return Err(ManagerError::ClientRunning(
+                        "target client is running; close it before install".to_string(),
+                    ));
+                }
+                crate::download::install::install_staged_client(
+                    &staged_client_dir,
+                    Path::new(&client.install_dir),
+                    &rollback_dir,
+                )
+            });
+    match install_result {
+        Ok(()) => {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            finish_install_success(context, client, &rollback_dir)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            finish_install_failure(context, error)
+        }
+    }
+}
+
+/// 安装准备阶段失败时记录历史。
+fn record_install_prepare_failure(registry: &ClientRegistry, job: &DownloadJob, error: &str) {
+    let Ok(Some(client)) = registry.client_installation_by_id(&job.client_installation_id) else {
+        return;
+    };
+    let rollback_dir = crate::download::install::rollback_dir_for(
+        Path::new(&client.install_dir),
+        &format!("install-{}", job.id),
+    );
+    let _ = registry.record_install_history(&install_history_record(InstallHistoryInput {
+        job,
+        client: &client,
+        rollback_dir: &rollback_dir,
+        status: InstallHistoryStatus::Failed,
+        error: Some(error.to_string()),
+    }));
+}
+
+/// 安装前读取并复检目标客户端。
+fn load_install_target(
+    registry: &ClientRegistry,
+    job: &DownloadJob,
+) -> Result<ClientInstallation, ManagerError> {
+    let mut client = registry
+        .list_client_installations()?
+        .into_iter()
+        .find(|client| client.id == job.client_installation_id)
+        .ok_or_else(|| {
+            ManagerError::NotFound(format!(
+                "client installation not found: {}",
+                job.client_installation_id
+            ))
+        })?;
+    let target = crate::client_scan::validate_client_dir(Path::new(&client.install_dir))?;
+    if target.health != ClientHealth::Ok {
+        return Err(ManagerError::Internal(format!(
+            "target client is not healthy before install: {:?}",
+            target.health
+        )));
+    }
+    if crate::process::is_client_running(Path::new(&target.executable_path))? {
+        return Err(ManagerError::ClientRunning(
+            "target client is running; close it before install".to_string(),
+        ));
+    }
+    client.install_dir = target.install_dir;
+    client.executable_path = target.executable_path;
+    Ok(client)
+}
+
+/// 文件替换成功后写注册表与历史。
+fn finish_install_success(
+    context: InstallContext,
+    client: &mut ClientInstallation,
+    rollback_dir: &Path,
+) -> Result<DownloadJob, ManagerError> {
+    let previous_version = client.version.clone();
+    let previous_executable_path = client.executable_path.clone();
+    client.version = Some(context.job.version.clone());
+    client.health = ClientHealth::Ok;
+    let _ = record_fingerprint_after_install(&context, client);
+    if let Err(error) = context.registry.upsert_client_installation(client) {
+        let restore_message = match crate::download::install::restore_rollback(
+            Path::new(&client.install_dir),
+            rollback_dir,
+        ) {
+            Ok(()) => {
+                client.version = previous_version;
+                client.executable_path = previous_executable_path;
+                "rollback restored".to_string()
+            }
+            Err(restore_error) => format!("rollback restore failed: {restore_error}"),
+        };
+        return finish_install_failure(
+            context,
+            ManagerError::Internal(format!(
+                "registry update failed after file replacement: {error}; {restore_message}; rollback_dir={}",
+                rollback_dir.display()
+            )),
+        );
+    }
+    let job = complete_download_job_snapshot(&context.manager, &context.registry, &context.job_id)?;
+    let _ = context
+        .registry
+        .record_install_history(&install_history_record(InstallHistoryInput {
+            job: &context.job,
+            client,
+            rollback_dir,
+            status: InstallHistoryStatus::Completed,
+            error: None,
+        }));
+    context.events.emit(AppEvent::InstallCompleted(job.clone()));
+    Ok(job)
+}
+
+/// 从新安装的 exe 记录指纹（失败不阻断安装）。
+fn record_fingerprint_after_install(
+    context: &InstallContext,
+    client: &ClientInstallation,
+) -> Result<(), ManagerError> {
+    let exe_path = Path::new(&client.executable_path);
+    let (company, product) = match ntfs_search::read_version_info(exe_path) {
+        Ok(info) => (info.company_name, info.product_name),
+        Err(_) => (None, None),
+    };
+    context
+        .registry
+        .record_client_fingerprint(FingerprintRecord {
+            sha256: &context.job.sha256,
+            client_id: &client.client_id,
+            display_name: &client.display_name,
+            version: Some(context.job.version.as_str()),
+            company_name: company.as_deref(),
+            product_name: product.as_deref(),
+        })
+}
+
+/// 安装失败：写历史、更新任务状态并广播事件。
+fn finish_install_failure(
+    context: InstallContext,
+    error: ManagerError,
+) -> Result<DownloadJob, ManagerError> {
+    if let Ok(client) = load_install_target(&context.registry, &context.job) {
+        let rollback_dir = crate::download::install::rollback_dir_for(
+            Path::new(&client.install_dir),
+            &format!("install-{}", context.job.id),
+        );
+        let _ = context
+            .registry
+            .record_install_history(&install_history_record(InstallHistoryInput {
+                job: &context.job,
+                client: &client,
+                rollback_dir: &rollback_dir,
+                status: InstallHistoryStatus::Failed,
+                error: Some(error.to_string()),
+            }));
+    }
+    let message = error.to_string();
+    let job = context.manager.update(&context.job_id, |job| {
+        job.status = DownloadJobStatus::Failed;
+        job.error = Some(message);
+    })?;
+    context.registry.upsert_download_job(&job)?;
+    context.events.emit(AppEvent::InstallFailed(job.clone()));
+    Ok(job)
+}
+
+/// 构造一条安装历史记录。
+fn install_history_record(input: InstallHistoryInput<'_>) -> InstallHistoryRecord {
+    let completed_at = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .ok()
+        .or_else(|| Some("1970-01-01T00:00:00Z".to_string()));
+    InstallHistoryRecord {
+        id: format!("install-{}", input.job.id),
+        job_id: input.job.id.clone(),
+        client_installation_id: input.client.id.clone(),
+        client_id: input.job.client_id.clone(),
+        version: input.job.version.clone(),
+        asset_url: input.job.asset_url.clone(),
+        package_kind: crate::download::package_kind_for_asset_url(&input.job.asset_url)
+            .as_str()
+            .to_string(),
+        status: input.status,
+        rollback_path: Some(input.rollback_dir.to_string_lossy().replace('\\', "/")),
+        error: input.error,
+        completed_at,
+    }
+}
+
+/// 反查回滚所需的历史、客户端与回滚目录。
+fn resolve_rollback_context(
+    registry: &ClientRegistry,
+    history_id: &str,
+) -> Result<RollbackContext, ManagerError> {
+    let record = registry.install_history_by_id(history_id)?.ok_or_else(|| {
+        ManagerError::NotFound(format!("install history not found: {history_id}"))
+    })?;
+    if record.status != InstallHistoryStatus::Completed {
+        return Err(ManagerError::Internal(format!(
+            "install history {history_id} is not Completed (current: {:?}); only successful installs can be rolled back",
+            record.status
+        )));
+    }
+    let rollback_path = record.rollback_path.ok_or_else(|| {
+        ManagerError::Internal(format!(
+            "install history {history_id} has no rollback_path; cannot restore"
+        ))
+    })?;
+    let rollback_dir = PathBuf::from(&rollback_path);
+    if !rollback_dir.exists() {
+        return Err(ManagerError::NotFound(format!(
+            "rollback dir no longer exists on disk: {rollback_path} (it may have been cleaned up by a launcher restart)"
+        )));
+    }
+    let client = registry
+        .client_installation_by_id(&record.client_installation_id)?
+        .ok_or_else(|| {
+            ManagerError::NotFound(format!(
+                "client installation not found: {}",
+                record.client_installation_id
+            ))
+        })?;
+    Ok(RollbackContext {
+        client,
+        rollback_dir,
+    })
+}
+
+/// 回滚后重新校验目录并更新注册表与历史状态。
+fn apply_rollback_validation(
+    client: &ClientInstallation,
+    registry: &ClientRegistry,
+    history_id: &str,
+) -> Result<ClientInstallation, ManagerError> {
+    let install_dir = PathBuf::from(&client.install_dir);
+    let verified = crate::client_scan::validate_client_dir(&install_dir).map_err(|error| {
+        ManagerError::Internal(format!(
+            "rollback succeeded but validation failed: {error}; install_dir={}",
+            install_dir.display()
+        ))
+    })?;
+    if verified.health != ClientHealth::Ok {
+        return Err(ManagerError::Internal(format!(
+            "rolled-back client is not healthy: {:?}",
+            verified.health
+        )));
+    }
+    let mut updated = client.clone();
+    updated.install_dir = verified.install_dir;
+    updated.executable_path = verified.executable_path;
+    updated.storage_cfg_path = verified.storage_cfg_path;
+    updated.data_dir = verified.data_dir;
+    updated.version = verified.version;
+    updated.health = verified.health;
+    updated.last_scanned_at = verified.last_scanned_at;
+    registry.upsert_client_installation(&updated)?;
+    if let Err(error) =
+        registry.update_install_history_status(history_id, &InstallHistoryStatus::RolledBack)
+    {
+        eprintln!("failed to mark install history {history_id} as RolledBack: {error}");
+    }
+    Ok(updated)
+}

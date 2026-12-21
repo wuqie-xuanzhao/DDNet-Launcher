@@ -74,6 +74,7 @@ impl VolumeHandle {
         })
     }
 
+    /// 返回该卷句柄对应的盘符。
     pub(crate) fn drive_letter(&self) -> char {
         self.drive_letter
     }
@@ -192,7 +193,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs real C: drive; run with --ignored"]
     async fn open_volume_c_succeeds_on_windows() {
-        if !super::super::elevation::is_process_elevated() {
+        if !crate::backend::windows::elevation::is_process_elevated() {
             eprintln!(
                 "skipped: requires admin (elevated) process to open raw volume handle; \
                  rerun from an elevated shell to actually verify"

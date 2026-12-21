@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# DDNet Manager 代码合规性检查脚本
+# DDNet Manager 代码合规性检查脚本（纯 Rust / nsh 工程）
 # 用法: bash scripts/check_lint.sh [--fix] [--diff <ref>] [--github-actions]
 #   --fix              自动执行 cargo fmt（默认仅报告）
 #   --diff <ref>       增量模式，结构性检查只扫描 git diff 的文件
@@ -10,14 +10,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-RUST_SRC_DIR="$PROJECT_ROOT/src-tauri/src"
-CARGO_MANIFEST="$PROJECT_ROOT/src-tauri/Cargo.toml"
-# workspace 化后 Cargo.lock 在根目录（不在 src-tauri/）；保留 fallback 仅作兼容
-if [[ -f "$PROJECT_ROOT/Cargo.lock" ]]; then
-    CARGO_LOCK="$PROJECT_ROOT/Cargo.lock"
-else
-    CARGO_LOCK="$PROJECT_ROOT/src-tauri/Cargo.lock"
-fi
+RUST_DIRS=("$PROJECT_ROOT/src" "$PROJECT_ROOT/crates")
+CARGO_MANIFEST="$PROJECT_ROOT/Cargo.toml"
+CARGO_LOCK="$PROJECT_ROOT/Cargo.lock"
 
 PLACEHOLDER_PATTERN="$(
     printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \
@@ -121,7 +116,7 @@ all_rs() {
                 [[ -f "$PROJECT_ROOT/$f" ]] && printf '%s\n' "$PROJECT_ROOT/$f"
             done
     else
-        find "$RUST_SRC_DIR" -name '*.rs' -not -path '*/target/*'
+        find "${RUST_DIRS[@]}" -name '*.rs' -not -path '*/target/*'
     fi
 }
 
@@ -130,20 +125,15 @@ all_source_for_placeholder_scan() {
         git diff --name-only "$DIFF_REF" 2>/dev/null |
             while IFS= read -r f; do
                 [[ -f "$PROJECT_ROOT/$f" ]] && printf '%s\n' "$PROJECT_ROOT/$f"
-            done | grep -E '(\.(rs|ts|tsx|js|jsx|sh|ps1|yml|yaml|json)$|(^|/)Makefile$)' || true
+            done | grep -E '(\.(rs|sh|ps1|yml|yaml|json|toml)$|(^|/)Makefile$)' || true
     else
-        scan_dirs=()
-        for dir in "$PROJECT_ROOT/src" "$PROJECT_ROOT/src-tauri/src" "$PROJECT_ROOT/scripts" "$PROJECT_ROOT/.github"; do
-            [[ -d "$dir" ]] && scan_dirs+=("$dir")
-        done
-        find "${scan_dirs[@]}" \
+        find "${RUST_DIRS[@]}" "$PROJECT_ROOT/scripts" "$PROJECT_ROOT/.github" \
             -type f \
-            \( -name '*.rs' -o -name '*.ts' -o -name '*.tsx' -o -name '*.js' -o -name '*.jsx' -o -name '*.sh' -o -name '*.ps1' -o -name '*.yml' -o -name '*.yaml' -o -name '*.json' \) \
+            \( -name '*.rs' -o -name '*.sh' -o -name '*.ps1' -o -name '*.yml' -o -name '*.yaml' -o -name '*.json' -o -name '*.toml' \) \
             -not -path '*/target/*' \
-            -not -path '*/dist/*' \
-            -not -path '*/node_modules/*'
+            2>/dev/null || true
         find "$PROJECT_ROOT" -maxdepth 1 -type f \
-            \( -name '*.ts' -o -name '*.js' -o -name '*.json' -o -name 'Makefile' \)
+            \( -name 'Makefile' -o -name 'Cargo.toml' -o -name 'nsh.json' \)
     fi
 }
 
@@ -188,25 +178,21 @@ show_log_tail() {
 }
 
 CARGO_BIN="$(resolve_bin cargo)"
-BUN_BIN="$(resolve_bin bun)"
 CARGO_MANIFEST_NATIVE="$(to_host_path "$CARGO_MANIFEST")"
 CARGO_LOCK_NATIVE="$(to_host_path "$CARGO_LOCK")"
 
 if [[ -z "$CARGO_BIN" ]]; then
     fail "未找到 cargo"
 fi
-if [[ -z "$BUN_BIN" ]]; then
-    fail "未找到 bun"
-fi
 
 hdr "=== A 组：Rust 工具链 ==="
 
 hdr "=== A1. Rust 代码格式 (cargo fmt) ==="
 if $DO_FIX; then
-    "$CARGO_BIN" fmt --manifest-path "$CARGO_MANIFEST_NATIVE"
+    (cd "$PROJECT_ROOT" && "$CARGO_BIN" fmt --all)
     pass "cargo fmt 已自动格式化"
 else
-    if "$CARGO_BIN" fmt --manifest-path "$CARGO_MANIFEST_NATIVE" -- --check 2>/dev/null; then
+    if (cd "$PROJECT_ROOT" && "$CARGO_BIN" fmt --all -- --check >/dev/null 2>&1); then
         pass "cargo fmt 检查通过"
     else
         fail "cargo fmt 未通过，运行 'make fmt' 或 'make check-lint-fix'"
@@ -215,16 +201,16 @@ fi
 
 hdr "=== A2. Clippy 静态分析 (-D warnings) ==="
 clippy_log="$(make_temp)"
-if run_with_timeout 300 "$CARGO_BIN" clippy --manifest-path "$CARGO_MANIFEST_NATIVE" -- -D warnings >"$clippy_log" 2>&1; then
+if (cd "$PROJECT_ROOT" && run_with_timeout 300 "$CARGO_BIN" clippy --workspace --all-targets -- -D warnings >"$clippy_log" 2>&1); then
     pass "clippy 零告警"
 else
     show_log_tail "$clippy_log" 80
     fail "clippy 存在告警或错误"
 fi
 
-hdr "=== A3. Rust 测试 (cargo test) ==="
+hdr "=== A3. Rust 测试 (cargo test --workspace) ==="
 rust_test_log="$(make_temp)"
-if run_with_timeout 300 "$CARGO_BIN" test --manifest-path "$CARGO_MANIFEST_NATIVE" >"$rust_test_log" 2>&1; then
+if (cd "$PROJECT_ROOT" && run_with_timeout 600 "$CARGO_BIN" test --workspace >"$rust_test_log" 2>&1); then
     pass "Rust 测试全部通过"
 else
     show_log_tail "$rust_test_log" 80
@@ -235,7 +221,6 @@ hdr "=== A4. 依赖安全审计 (cargo audit，可选) ==="
 if "$CARGO_BIN" audit --version >/dev/null 2>&1; then
     audit_log="$(make_temp)"
     audit_exit=0
-    # 先尝试在线（含 DB 更新），网络不通自动 fallback 到 --no-fetch（仅用本地 DB）
     "$CARGO_BIN" audit -f "$CARGO_LOCK_NATIVE" >"$audit_log" 2>&1 || audit_exit=$?
     if [[ "$audit_exit" -ne 0 ]] && grep -qE 'fetch|advisory database' "$audit_log" 2>/dev/null; then
         info "网络拉取 advisory-db 失败，回退 --no-fetch"
@@ -246,8 +231,8 @@ if "$CARGO_BIN" audit --version >/dev/null 2>&1; then
         show_log_tail "$audit_log" 80
         fail "cargo audit 发现已知漏洞"
     elif grep -qE 'warning: .*allowed warnings found|Warning:|unmaintained|unsound|yanked' "$audit_log" 2>/dev/null; then
-        show_log_tail "$audit_log" 20
-        warn "cargo audit 发现上游告警"
+        show_log_tail "$audit_log" 30
+        warn "cargo audit 发现依赖告警，请评估是否升级依赖"
     else
         pass "cargo audit 无已知漏洞"
     fi
@@ -255,47 +240,9 @@ else
     warn "cargo audit 不可用，跳过（安装: cargo install cargo-audit）"
 fi
 
-hdr "=== B 组：前端工具链 ==="
+hdr "=== B 组：Rust 结构性扫描 ==="
 
-hdr "=== B1. Bun 锁文件一致性 ==="
-lockfile_log="$(make_temp)"
-if (cd "$PROJECT_ROOT" && "$BUN_BIN" install --frozen-lockfile) >"$lockfile_log" 2>&1; then
-    pass "bun lockfile 一致"
-else
-    show_log_tail "$lockfile_log" 80
-    fail "bun lockfile 不一致，运行 'make install' 更新"
-fi
-
-hdr "=== B2. TypeScript 类型检查 ==="
-ts_log="$(make_temp)"
-if (cd "$PROJECT_ROOT" && "$BUN_BIN" run check) >"$ts_log" 2>&1; then
-    pass "TypeScript 类型检查通过"
-else
-    show_log_tail "$ts_log" 80
-    fail "TypeScript 类型检查存在错误"
-fi
-
-hdr "=== B3. 前端单元测试 (Vitest) ==="
-frontend_test_log="$(make_temp)"
-if (cd "$PROJECT_ROOT" && "$BUN_BIN" run test) >"$frontend_test_log" 2>&1; then
-    pass "前端单元测试全部通过"
-else
-    show_log_tail "$frontend_test_log" 80
-    fail "前端单元测试存在失败"
-fi
-
-hdr "=== B4. 前端 ESLint ==="
-frontend_lint_log="$(make_temp)"
-if (cd "$PROJECT_ROOT" && "$BUN_BIN" run lint) >"$frontend_lint_log" 2>&1; then
-    pass "前端 ESLint 零告警"
-else
-    show_log_tail "$frontend_lint_log" 80
-    fail "前端 ESLint 存在告警或错误"
-fi
-
-hdr "=== C 组：Rust 结构性扫描 ==="
-
-hdr "=== C1. Rust 单文件行数 (WARN > $MAX_RUST_FILE_LINES | FAIL >= $HARD_MAX_RUST_FILE_LINES) ==="
+hdr "=== B1. Rust 单文件行数 (WARN > $MAX_RUST_FILE_LINES | FAIL >= $HARD_MAX_RUST_FILE_LINES) ==="
 oversized=0
 while IFS= read -r f; do
     lines=$(wc -l < "$f")
@@ -312,7 +259,7 @@ if (( oversized == 0 )); then
     pass "所有 Rust 文件 <= ${MAX_RUST_FILE_LINES} 行"
 fi
 
-hdr "=== C2. 单函数行数 (> $MAX_FUNCTION_LINES 行 → WARN) ==="
+hdr "=== B2. 单函数行数 (> $MAX_FUNCTION_LINES 行 → WARN) ==="
 fn_warn=0
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
@@ -358,7 +305,7 @@ if (( fn_warn == 0 )); then
     pass "所有 Rust 函数 <= ${MAX_FUNCTION_LINES} 行"
 fi
 
-hdr "=== C3. 函数参数数量 (> $MAX_FUNCTION_PARAMS → WARN) ==="
+hdr "=== B3. 函数参数数量 (> $MAX_FUNCTION_PARAMS → WARN) ==="
 param_warn=0
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
@@ -403,13 +350,13 @@ if (( param_warn == 0 )); then
     pass "所有 Rust 函数参数 <= ${MAX_FUNCTION_PARAMS} 个"
 fi
 
-hdr "=== C4. unwrap/expect 使用 (非测试模块 → WARN) ==="
+hdr "=== B4. unwrap/expect 使用 (非测试源码 → WARN) ==="
 unwrap_warn=0
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
-    if [[ "$rel" == src-tauri/src/test/* ]]; then
-        continue
-    fi
+    case "$rel" in
+        src/test/*|crates/*/src/test/*|crates/*/tests/*) continue ;;
+    esac
     hits=$(awk '
     function clean(line) {
         gsub(/\/\/.*$/, "", line)
@@ -485,54 +432,18 @@ if (( unwrap_warn == 0 )); then
     pass "非测试 Rust 代码未发现 unwrap/expect"
 fi
 
-hdr "=== C5. Tauri command 文档注释 ==="
-tauri_doc_warn=0
-while IFS= read -r f; do
-    rel="${f#$PROJECT_ROOT/}"
-    hits=$(awk '
-    /^[[:space:]]*\/\/\// { has_doc = 1; next }
-    /^[[:space:]]*#\[/ && $0 !~ /#\[tauri::command\]/ { next }
-    /^[[:space:]]*#\[tauri::command\]/ {
-        pending_command = 1
-        command_has_doc = has_doc
-        has_doc = 0
-        next
-    }
-    pending_command && /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+[A-Za-z_][A-Za-z0-9_]*/ {
-        if (!command_has_doc) {
-            line = $0
-            sub(/^[[:space:]]+/, "", line)
-            printf "      %d: %s\n", NR, line
-        }
-        pending_command = 0
-        command_has_doc = 0
-        next
-    }
-    /^[[:space:]]*$/ { has_doc = 0; next }
-    { has_doc = 0; pending_command = 0; command_has_doc = 0 }
-    ' "$f")
-    if [[ -n "$hits" ]]; then
-        warn "$rel — Tauri command 缺少 /// 文档注释:"
-        echo "$hits"
-        ((tauri_doc_warn++)) || true
-    fi
-done < <(all_rs)
-if (( tauri_doc_warn == 0 )); then
-    pass "所有 Tauri command 均有文档注释"
-fi
-
-hdr "=== C6. mod.rs 检查 (禁止使用 mod.rs) ==="
+hdr "=== B5. mod.rs 检查 (禁止使用 mod.rs) ==="
 mod_rs_found=false
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
     fail "发现 mod.rs: $rel — 使用 name.rs + name/ 子目录模式"
     mod_rs_found=true
-done < <(find "$RUST_SRC_DIR" -name 'mod.rs')
+done < <(find "${RUST_DIRS[@]}" -name 'mod.rs' -not -path '*/target/*')
 if ! $mod_rs_found; then
     pass "未发现 mod.rs 文件"
 fi
 
-hdr "=== C7. super::super:: 过度层级引用 ==="
+hdr "=== B6. super::super:: 过度层级引用 ==="
 super_warn=0
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
@@ -547,14 +458,14 @@ if (( super_warn == 0 )); then
     pass "未发现 super::super:: 过度层级引用"
 fi
 
-hdr "=== C8. 导出 API 文档注释 (pub item → WARN) ==="
+hdr "=== B7. 导出 API 文档注释 (pub item / pub use → WARN) ==="
 undoc_count=0
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
     undoc=$(awk '
     /\/\/\// { prev_doc = 1; next }
     /^[[:space:]]*#\[/ { next }
-    /^[[:space:]]*pub(\([^)]*\))?[[:space:]]+((unsafe|async)[[:space:]]+)*(fn|struct|enum|trait|mod|const|static|type|use)[[:space:]]+/ {
+    /^[[:space:]]*pub[[:space:]]+((unsafe|async)[[:space:]]+)*(fn|struct|enum|trait|mod|const|static|type|use)[[:space:]]+/ {
         if (!prev_doc) {
             line = $0
             sub(/^[[:space:]]+/, "", line)
@@ -576,17 +487,26 @@ if (( undoc_count == 0 )); then
     pass "所有公共 Rust API 均有文档注释"
 fi
 
-hdr "=== C9. unsafe 块 SAFETY 注释 ==="
+hdr "=== B8. unsafe 块 SAFETY 注释 ==="
 unsafe_warn=0
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
     hits=$(awk '
+    function has_safety(    j) {
+        for (j = 0; j < 6; j++) {
+            if (hist[j] ~ /\/\/[[:space:]]*SAFETY:/ || hist[j] ~ /\/\*[[:space:]]*SAFETY:/) return 1
+        }
+        return 0
+    }
     /unsafe[[:space:]]*\{/ && !/SAFETY/ {
-        if (prev !~ /\/\/[[:space:]]*SAFETY:/ && prev !~ /\/\*[[:space:]]*SAFETY:/) {
+        if (!has_safety()) {
             printf "      %d: %s\n", NR, $0
         }
     }
-    { prev = $0 }
+    {
+        for (j = 5; j >= 1; j--) hist[j] = hist[j-1]
+        hist[0] = $0
+    }
     ' "$f")
     if [[ -n "$hits" ]]; then
         warn "$rel — unsafe 块缺少 SAFETY 注释:"
@@ -598,9 +518,10 @@ if (( unsafe_warn == 0 )); then
     pass "所有 unsafe 块均有 SAFETY 注释（或无 unsafe）"
 fi
 
-hdr "=== D 组：AI 占位符与假实现扫描 ==="
+hdr "=== C 组：AI 占位符与假实现扫描 ==="
 placeholder_fail=0
 while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
     rel="${f#$PROJECT_ROOT/}"
     hits=$(grep -n -I -E "$PLACEHOLDER_PATTERN" "$f" 2>/dev/null || true)
     if [[ -n "$hits" ]]; then

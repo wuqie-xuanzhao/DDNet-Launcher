@@ -136,10 +136,14 @@ impl Backend for WalkdirBackend {
                         }
                     };
 
-                    let current_len = {
+                    let (current_len, hit_results_limit) = {
                         let mut guard = found.lock().unwrap_or_else(|e| e.into_inner());
+                        if max_results.is_some_and(|max| guard.len() >= max) {
+                            return WalkState::Quit;
+                        }
                         guard.push(FileEntry::from_metadata(path, &meta));
-                        guard.len()
+                        let len = guard.len();
+                        (len, max_results.is_some_and(|max| len >= max))
                     };
 
                     // 首次命中立即 emit，让前端尽早看到"找到 1 个"，避免 100ms+ 黑屏
@@ -148,7 +152,7 @@ impl Backend for WalkdirBackend {
                     }
 
                     if let Some(max) = max_results {
-                        if current_len >= max {
+                        if hit_results_limit {
                             progress.emit(ProgressEvent::ScanLimitHit {
                                 limit_kind: ScanLimitKind::Results,
                                 limit: max,
@@ -157,7 +161,7 @@ impl Backend for WalkdirBackend {
                         }
                     }
 
-                    if n % 1000 == 0 {
+                    if n.is_multiple_of(1000) {
                         let mut le = last_emit.lock().unwrap_or_else(|e| e.into_inner());
                         if le.elapsed() > std::time::Duration::from_millis(100) {
                             progress.emit(ProgressEvent::EntriesFound { found: current_len });

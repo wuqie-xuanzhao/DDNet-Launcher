@@ -1,0 +1,57 @@
+{
+  "name": "DDNet Manager",
+  "cssVars": {
+    "theme": {
+      "radius": "12px",
+      "font-sans": "Bahnschrift, 'Segoe UI', 'Microsoft YaHei UI', 'Noto Sans SC', sans-serif",
+      "font-mono": "'Cascadia Mono', Consolas, 'Courier New', monospace",
+      "accent-cyan": "#41f2ff",
+      "accent-cyan-dim": "#1f8fa0",
+      "panel": "#111720",
+      "panel-raised": "#171f2b",
+      "panel-overlay": "rgba(10, 14, 20, 0.86)"
+    },
+    "light": {
+      "background": "#f3f5f8",
+      "foreground": "#111720",
+      "card": "#ffffff",
+      "card-foreground": "#111720",
+      "popover": "#ffffff",
+      "popover-foreground": "#111720",
+      "primary": "#111720",
+      "primary-foreground": "#ffffff",
+      "secondary": "#e6eaf0",
+      "secondary-foreground": "#111720",
+      "muted": "#e6eaf0",
+      "muted-foreground": "#5b6675",
+      "accent": "#dbeaf2",
+      "accent-foreground": "#111720",
+      "destructive": "#d43a4a",
+      "border": "#d8dee7",
+      "input": "#d8dee7",
+      "ring": "#1f8fa0",
+      "up": "#15803d"
+    },
+    "dark": {
+      "background": "#0d1117",
+      "foreground": "#f2f5f9",
+      "card": "#141a23",
+      "card-foreground": "#f2f5f9",
+      "popover": "#18202b",
+      "popover-foreground": "#f2f5f9",
+      "primary": "#f4f7fb",
+      "primary-foreground": "#0b1016",
+      "secondary": "#1d2633",
+      "secondary-foreground": "#e7edf5",
+      "muted": "#19212c",
+      "muted-foreground": "#8b98aa",
+      "accent": "#213041",
+      "accent-foreground": "#e8f6ff",
+      "destructive": "#ff6573",
+      "border": "#273140",
+      "input": "#2b3747",
+      "ring": "#41f2ff",
+      "up": "#4ade80"
+    }
+  }
+}

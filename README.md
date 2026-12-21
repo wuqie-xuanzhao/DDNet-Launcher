@@ -4,63 +4,71 @@
 
 ## 中文
 
-DDNet Manager 是一个面向 DDNet / QmClient 玩家的第三方桌面启动器与客户端管理器。项目目标不是替代 QmClient 的开发、构建或发布流程，而是为最终用户提供客户端发现、注册、启动、更新下载和安装管理能力。
+DDNet Manager 是面向 DDNet / QmClient 玩家的第三方桌面启动器与客户端管理器。项目不替代 QmClient 的开发、构建或发布流程，而是为最终用户提供客户端发现、注册、启动、更新下载、安装与回滚管理。
 
-当前项目处于早期 MVP 阶段。前端 UI、Tauri 壳、基础 IPC、客户端目录验证、manifest 读取、客户端注册表、真实下载任务和安装事务已经建立基础；自动扫描完善、设置持久化体验和下载/安装链路打磨仍在规划与实现中。
+当前已迁移为纯 Rust 桌面应用：界面基于 `nsh`（`nsh-core` / `nsh-base` / `nsh-platform-windows` 0.10.1），业务层继续复用原有 Rust 服务、注册表与下载安装事务，不再依赖 Tauri、React、TypeScript、Bun 或系统 WebView。
 
-### 核心方向
+### 核心能力
 
-- 客户端管理：识别本机 QmClient、DDNet Vanilla、QmClient Nightly 和其他第三方客户端。
-- 启动管理：保存默认客户端、验证可启动状态并从 Manager 发起启动。
-- 更新下载：通过自维护 manifest、官网或显式配置的镜像下载更新。
-- 安装管理：校验下载资产、执行安装事务、记录安装历史并保留失败恢复信息。
-- Windows 优先：优先适配 Windows 用户路径、进程和本地客户端扫描。
+- 客户端管理：识别本机 QmClient、DDNet Vanilla、QmClient Nightly 和其他兼容客户端，支持全盘扫描与手动目录登记。
+- 启动管理：保存默认客户端、校验启动路径、启动客户端并检测运行状态。
+- 更新下载：通过自维护 manifest、官网或显式配置的镜像检查更新。
+- 安装管理：下载任务、sha256 校验、解压、安装事务、安装历史与回滚、失败恢复。
+- 设置与引导：首次引导、网络路由、扫描参数、更新源、个人资料与快捷方式创建。
+- Windows 优先：优先适配 Windows 路径、进程和无边框窗口行为。
 
 ### 技术栈
 
-- Desktop：Tauri v2
-- Backend：Rust 2021、Tokio、Reqwest、Serde
-- Frontend：React 19、TypeScript、Vite、Tailwind CSS、Framer Motion
-- Package manager：Bun
-- Task runner：Make
+- 语言：Rust 2021（workspace，MSRV 1.97）
+- 桌面 UI：`nsh`（纯 Rust，`nsh-platform-windows`，GPU/CPU 原生渲染）
+- 运行时：Tokio、Reqwest、Serde、SQLite（`rusqlite`）
+- 其他：`ntfs-search`（本地路径 crate，MFT / USN / WalkDir 扫描）
+- 任务入口：`Makefile`（PowerShell；`check-lint` 通过 Git Bash 运行统一门禁）
+
+### 目录结构
+
+```text
+DDNet-Manager/
+├── src/
+│   ├── main.rs              # 二进制入口（Windows GUI 子系统，无控制台）
+│   ├── lib.rs               # 库入口与模块导出
+│   ├── ui/                  # nsh 界面：页面、状态、主题、弹窗、标题栏
+│   ├── service/             # 应用服务：扫描、下载、安装、系统操作
+│   ├── registry/            # SQLite 注册表、设置、历史与任务恢复
+│   ├── download/            # 下载、校验、解压、竞速与安装事务
+│   └── test/                # 单元 / 集成 / e2e 测试与 fixture
+├── crates/ntfs-search/      # 本地文件系统扫描 crate
+├── assets/                  # 应用图标
+├── nsh.json                 # nsh 应用元数据
+├── theme.json               # 设计令牌参考
+├── scripts/check_lint.sh    # 统一质量门禁
+├── Makefile                 # 统一命令入口
+└── docs/superpowers/        # 历史 PRD、调研与计划
+```
 
 ### 开发命令
 
 ```powershell
-make install
-make dev
-make tauri-dev
-make check
-make check-lint
-make build
-make tauri-build
+make build          # cargo build --workspace
+make build-release  # cargo build --workspace --release
+make run            # 启动桌面应用（等价 make dev）
+make check          # cargo check --workspace --all-targets
+make fmt            # cargo fmt --all
+make test           # cargo test --workspace
+make check-lint     # 完整门禁：fmt + clippy + test + audit + 结构扫描
 ```
 
-### 当前后端优先级
-
-当前后端强化规格采用 A+B 优先：
-
-- A：客户端管理核心，包括扫描、识别、注册表、默认客户端和路径健康状态。
-- B：真实更新下载链路，包括 manifest 选择、下载任务、sha256 校验、解压、安装事务和失败恢复。
-- C：启动器体验打磨，包括默认客户端启动、自动检查更新、下载进度和安装历史展示。
-
-相关文档：
-
-- [PRD](docs/superpowers/specs/2026-06-06-ddnet-manager-prd.md)
-- [当前后端能力调研](docs/superpowers/explore/2026-06-07-当前后端能力调研.md)
-- [下一步 MVP 完整规格](docs/superpowers/specs/2026-06-07-ddnet-manager-next-mvp-spec.md)
-- [后端强化规格](docs/superpowers/specs/2026-06-06-backend-ab-strengthening.md)
-- [MVP 实现计划](docs/superpowers/plans/2026-06-06-ddnet-manager-mvp-plan.md)
+`make check-lint` 需要可用的 Bash（Git Bash、WSL Bash 或 PATH 中的 `bash`）。`cargo audit` 为可选步骤，缺失时会给出 WARN 并跳过。
 
 ### 验证
 
-主要验证入口是：
+默认验收入口为：
 
 ```powershell
 make check-lint
 ```
 
-该命令会统一运行 Rust 格式检查、Clippy、Rust 测试、TypeScript 类型检查、结构扫描和占位符扫描。`cargo audit` 可能报告 Tauri 上游依赖的 allowed warnings；只要汇总中 `FAIL: 0`，即可视为当前门禁通过。
+该命令统一运行 Rust 格式检查、Clippy、Rust 测试、依赖安全审计（可选）、结构扫描、公共 API 文档检查与占位符扫描。只要汇总中 `FAIL: 0`，即视为门禁通过；新增的 WARN 应在提交前处理或说明。
 
 ### 关联项目
 
@@ -68,63 +76,37 @@ make check-lint
 
 ## English
 
-DDNet Manager is a third-party desktop launcher and client manager for DDNet / QmClient players. It is not intended to replace the QmClient development, build, or release workflow. It focuses on end-user client discovery, registration, launching, update downloads, and installation management.
+DDNet Manager is a third-party desktop launcher and client manager for DDNet / QmClient players. It does not replace the QmClient development, build, or release workflow. It provides end-user client discovery, registration, launch, update downloads, installation, and rollback management.
 
-The project is currently in an early MVP stage. The Tauri shell, frontend UI, basic IPC, client directory validation, manifest loading, client registry, real download jobs, and installation transactions have initial implementations. Automatic scanning polish, settings persistence UX, and download/install flow hardening are still being designed and implemented.
-
-### Product Direction
-
-- Client management: detect QmClient, DDNet Vanilla, QmClient Nightly, and other compatible third-party clients.
-- Launch management: save the default client, validate launch readiness, and launch from Manager.
-- Update downloads: use a self-maintained manifest, official websites, or explicitly configured mirrors.
-- Installation management: verify downloaded assets, run installation transactions, record install history, and keep failure recovery information.
-- Windows first: prioritize Windows paths, processes, and local client scanning.
+The application has been migrated to pure Rust: the UI is built on `nsh` (`nsh-core` / `nsh-base` / `nsh-platform-windows` 0.10.1), while the existing Rust service, registry, download, and installation layers are reused. Tauri, React, TypeScript, Bun, and system WebView are no longer required.
 
 ### Tech Stack
 
-- Desktop: Tauri v2
-- Backend: Rust 2021, Tokio, Reqwest, Serde
-- Frontend: React 19, TypeScript, Vite, Tailwind CSS, Framer Motion
-- Package manager: Bun
-- Task runner: Make
+- Language: Rust 2021 (workspace, MSRV 1.97)
+- Desktop UI: `nsh` (pure Rust, `nsh-platform-windows`)
+- Runtime: Tokio, Reqwest, Serde, SQLite (`rusqlite`)
+- Scanner crate: `ntfs-search` (MFT / USN / WalkDir fallback)
+- Task runner: `Makefile` (PowerShell; `check-lint` runs through Git Bash)
 
 ### Development Commands
 
 ```powershell
-make install
-make dev
-make tauri-dev
-make check
-make check-lint
 make build
-make tauri-build
+make build-release
+make run
+make check
+make fmt
+make test
+make check-lint
 ```
 
-### Current Backend Priorities
-
-The backend strengthening plan prioritizes A+B:
-
-- A: client management core, including scanning, classification, registry persistence, default client selection, and path health state.
-- B: real update and download flow, including manifest resolution, download jobs, sha256 verification, extraction, installation transactions, and failure recovery.
-- C: launcher experience polish, including default client launch, automatic update checks, download progress, and install history display.
-
-Related documents:
-
-- [PRD](docs/superpowers/specs/2026-06-06-ddnet-manager-prd.md)
-- [Current backend capability research](docs/superpowers/explore/2026-06-07-当前后端能力调研.md)
-- [Next MVP full spec](docs/superpowers/specs/2026-06-07-ddnet-manager-next-mvp-spec.md)
-- [Backend strengthening spec](docs/superpowers/specs/2026-06-06-backend-ab-strengthening.md)
-- [MVP implementation plan](docs/superpowers/plans/2026-06-06-ddnet-manager-mvp-plan.md)
-
 ### Verification
-
-The main verification entry point is:
 
 ```powershell
 make check-lint
 ```
 
-It runs Rust formatting checks, Clippy, Rust tests, TypeScript checks, structural scans, and placeholder scans. `cargo audit` may report allowed warnings from upstream Tauri dependencies; the current gate is acceptable when the summary reports `FAIL: 0`.
+It runs Rust formatting, Clippy, Rust tests, optional dependency audit, structural scans, public API documentation checks, and placeholder scans. The gate passes when the summary reports `FAIL: 0`; newly introduced WARN items should be addressed or explained.
 
 ### Related Projects
 

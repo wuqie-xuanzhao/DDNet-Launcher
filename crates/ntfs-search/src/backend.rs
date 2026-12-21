@@ -348,7 +348,10 @@ impl ProgressSink for GlobalizingSink {
             ProgressEvent::EntriesFound { found: local } => {
                 // walkdir 内部 current_len 单调递增，直接覆盖即可
                 let total = {
-                    let mut m = self.per_drive_last.lock().expect("per_drive_last poisoned");
+                    let mut m = self
+                        .per_drive_last
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     m.insert(self.root.clone(), local);
                     m.values().sum::<usize>()
                 };

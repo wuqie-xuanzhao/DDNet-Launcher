@@ -28,6 +28,7 @@ use windows::Win32::System::IO::DeviceIoControl;
 use super::filetime_to_system_time;
 
 const USN_ENUM_BUFFER_SIZE: usize = 64 * 1024;
+/// USN_RECORD_V2 固定头长度（字节）。
 pub(crate) const USN_RECORD_V2_FIXED_HEADER: usize = 60;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 #[allow(dead_code)]
@@ -183,8 +184,10 @@ pub(crate) fn parse_one_record(record: &[u8]) -> Option<ParsedRecord> {
     }
 
     let name_utf16: Vec<u16> = record[name_offset..name_offset + name_len]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     let name = String::from_utf16_lossy(&name_utf16);
 
@@ -257,19 +260,31 @@ pub(crate) fn process_records_buffer(
     count
 }
 
+/// 从单条 USN_RECORD_V2 解析出的记录字段。
 pub(crate) struct ParsedRecord {
+    /// 记录总长度。
     pub record_len: usize,
+    /// 主版本号。
     pub major: u16,
+    /// 文件引用号。
     pub file_ref: u64,
+    /// 父目录引用号。
     pub parent_ref: u64,
+    /// 记录时间戳（FILETIME）。
     pub timestamp: u64,
+    /// Windows 文件属性掩码。
     pub attributes: u32,
+    /// 文件名。
     pub name: String,
 }
 
+/// 匹配后用于重建路径与输出的精简记录。
 pub(crate) struct MatchedRecord {
+    /// 文件引用号。
     pub file_ref: u64,
+    /// 记录时间戳（FILETIME）。
     pub timestamp: u64,
+    /// Windows 文件属性掩码。
     pub attributes: u32,
 }
 
@@ -531,7 +546,7 @@ mod tests {
         use crate::options::NtfsScanOptions;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let is_elevated = super::super::elevation::is_process_elevated();
+        let is_elevated = crate::backend::windows::elevation::is_process_elevated();
         eprintln!("process elevated = {}", is_elevated);
 
         let downgrades = Arc::new(AtomicUsize::new(0));

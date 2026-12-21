@@ -320,8 +320,10 @@ fn extract_file_name(attr: &RawAttribute<'_>, result: &mut ParsedMftRecord) {
     }
 
     let name_utf16: Vec<u16> = content[66..66 + name_bytes]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     let name = String::from_utf16_lossy(&name_utf16);
 

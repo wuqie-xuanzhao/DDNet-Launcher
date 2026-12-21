@@ -5,17 +5,11 @@
 //! - **只读**：所有句柄 `GENERIC_READ`，与 Listary / Everything / chkdsk 完美共存。
 //! - **跨平台统一 API**：`find_files` 单一入口，crate 自动按平台/权限选 backend。
 //! - **谓词闭包匹配**：调用方决定匹配规则，crate 零依赖匹配库。
-//! - **可取消 + 进度回调**：`CancellationToken` + `ProgressSink` trait，与 Tauri 现有
-//!   download/install 的异步模式对称。
+//! - **可取消 + 进度回调**：`CancellationToken` + `ProgressSink` trait，与其他模块的
+//!   异步任务模式对称。
 //!
-//! ## 当前状态（commit 1：仅骨架）
-//!
-//! 本 commit 只定义公开类型与 trait，**未** 实现 backend / `find_files`。
-//! 后续 commit 逐步补：
-//! - commit 2: walkdir backend + `find_files` 入口
-//! - commit 3: USN backend（Windows 普通用户）
-//! - commit 4a-c: $MFT raw record backend（Windows admin）
-//! - commit 5: inspect / inspect_many
+//! Windows 上按权限与可用性自动选择 `$MFT` 原始记录、USN 枚举或 WalkDir 回退；
+//! 其他平台使用 WalkDir。
 
 mod backend;
 mod error;
@@ -26,14 +20,20 @@ mod options;
 mod pe;
 mod rebuild_paths;
 
+/// 扫描错误类型。
 pub use crate::error::ScanError;
+/// 文件搜索入口。
 pub use crate::find::find_files;
+/// 文件元数据与版本信息查询入口。
 pub use crate::inspect::{inspect, inspect_many, InspectOutcome};
+/// 文件名匹配器。
 pub use crate::matcher::Matcher;
+/// 扫描选项与结果数据结构。
 pub use crate::options::{
     BackendKind, FileAttributes, FileEntry, InspectFields, InspectedEntry, NtfsScanOptions,
     ProgressEvent, ScanLimitKind, VersionInfo,
 };
+/// PE 版本信息解析入口。
 pub use crate::pe::{parse_version_info_from_bytes, read_version_info};
 
 use std::sync::Arc;

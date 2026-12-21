@@ -1,0 +1,47 @@
+//! DDNet Manager 纯 Rust 应用库。
+//!
+//! 领域与服务层统一放在库里，二进制入口只负责装配界面与运行时。
+
+/// 内置与第三方客户端目录。
+pub mod client_catalog;
+/// 本机客户端扫描编排。
+pub mod client_scan;
+/// DDNet 官方下载源解析。
+pub mod ddnet_source;
+/// 下载、校验、解压、竞速与安装事务。
+pub mod download;
+/// 统一错误类型。
+pub mod error;
+/// GitHub Release 元数据解析。
+pub mod github_release;
+/// 本地 smoke 验收辅助。
+pub mod local_smoke;
+/// 更新 manifest 解析与校验。
+pub mod manifest;
+/// 镜像前缀与网络路由辅助。
+pub mod mirror;
+/// 领域模型。
+pub mod models;
+/// 网络路由配置与探测。
+pub mod network_route;
+/// 首次引导状态机。
+pub mod onboarding;
+/// 本地路径解析。
+pub mod paths;
+/// 客户端启动与运行状态检测。
+pub mod process;
+/// SQLite 注册表与持久化。
+pub mod registry;
+/// 应用服务层。
+pub mod service;
+/// nsh 纯 Rust 桌面界面。
+pub mod ui;
+/// 更新源选择与更新判断。
+pub mod update_source;
+/// 版本比较与校验。
+pub mod version;
+
+/// 端到端测试模块：覆盖完整业务流程。
+#[cfg(test)]
+#[path = "test/e2e.rs"]
+mod e2e;

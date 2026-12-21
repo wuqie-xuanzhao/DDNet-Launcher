@@ -1,0 +1,644 @@
+//! UI 与后端 Worker 之间的桥接。
+//!
+//! 后端在独立线程的 tokio runtime 上运行，通过标准库 channel 把事件送回
+//! nsh 引擎线程；UI 不直接持有数据库或网络连接。
+
+use crate::error::ManagerError;
+use crate::models::{
+    AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck, DownloadJob,
+    DownloadJobRecovery, InstallHistoryRecord, ScanClientInstallationsOptions,
+    StartUpdateDownloadRequest,
+};
+use crate::paths;
+use crate::service::events::AppEvent;
+use crate::service::{AppUpdateCheck, Backend, CreateShortcutsRequest, DiskProbe};
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+/// UI 持有的完整快照，用于一次刷新所有列表。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AppSnapshot {
+    /// 全部客户端安装记录。
+    pub clients: Vec<ClientInstallation>,
+    /// 默认客户端。
+    pub default_client: Option<ClientInstallation>,
+    /// 应用设置。
+    pub settings: AppSettings,
+    /// 全部安装历史（按完成时间倒序）。
+    pub history: Vec<InstallHistoryRecord>,
+    /// 可恢复的下载任务摘要。
+    pub recoveries: Vec<DownloadJobRecovery>,
+    /// 默认客户端当前是否正在运行。
+    pub default_running: bool,
+}
+
+/// UI 发给后端的请求。
+pub(crate) enum BackendRequest {
+    /// 重新读取注册表快照。
+    RefreshSnapshot,
+    /// 扫描本机客户端。
+    ScanClients {
+        /// 可选扫描选项。
+        options: ScanClientInstallationsOptions,
+    },
+    /// 取消当前扫描。
+    CancelScan,
+    /// 校验并临时读取一个客户端目录。
+    ValidateDir {
+        /// 待校验目录。
+        path: String,
+    },
+    /// 保存客户端目录。
+    UpsertClient {
+        /// 客户端目录。
+        path: String,
+        /// 是否设为默认。
+        is_default: bool,
+    },
+    /// 移除客户端记录（不删除磁盘文件）。
+    RemoveClient {
+        /// 安装记录 ID。
+        id: String,
+    },
+    /// 设置默认客户端。
+    SetDefaultClient {
+        /// 安装记录 ID。
+        id: String,
+    },
+    /// 启动指定可执行文件。
+    LaunchClient {
+        /// 可执行文件路径。
+        path: String,
+    },
+    /// 启动默认客户端。
+    LaunchDefaultClient,
+    /// 保存应用设置。
+    SaveSettings {
+        /// 新设置。
+        settings: AppSettings,
+    },
+    /// 检查客户端更新。
+    CheckClientUpdate {
+        /// 更新检查请求。
+        request: CheckClientUpdateRequest,
+    },
+    /// 检查启动器自身更新。
+    CheckAppUpdate,
+    /// 开始下载客户端更新。
+    StartUpdateDownload {
+        /// 下载请求。
+        request: StartUpdateDownloadRequest,
+    },
+    /// 取消下载任务。
+    CancelDownload {
+        /// 下载任务 ID。
+        job_id: String,
+    },
+    /// 安装已验证的下载缓存。
+    InstallDownloadedUpdate {
+        /// 下载任务 ID。
+        job_id: String,
+    },
+    /// 回滚一次安装。
+    RollbackInstall {
+        /// 安装历史 ID。
+        history_id: String,
+    },
+    /// 首次引导：下载并安装最新 DDNet 到指定目录。
+    StartPrepare {
+        /// 目标目录。
+        target_dir: String,
+    },
+    /// 取消首次准备任务。
+    CancelPrepare,
+    /// 探测磁盘空间与介质。
+    ProbeDisk {
+        /// 目标路径。
+        path: String,
+    },
+    /// 创建桌面或开始菜单快捷方式。
+    CreateShortcuts {
+        /// 快捷方式请求。
+        request: CreateShortcutsRequest,
+    },
+}
+
+/// 后端送回 UI 的事件。
+pub(crate) enum BackendEvent {
+    /// 业务事件总线转发的实时事件。
+    App(AppEvent),
+    /// 完整快照刷新。
+    Snapshot(Box<AppSnapshot>),
+    /// 客户端扫描结束。
+    ScanFinished {
+        /// 成功时为发现的客户端数量。
+        result: Result<usize, String>,
+    },
+    /// 目录校验结果。
+    ValidateFinished {
+        /// 成功时返回解析出的客户端记录。
+        result: Result<ClientInstallation, String>,
+    },
+    /// 客户端更新检查结果。
+    ClientUpdateFinished {
+        /// 检查结果或错误。
+        result: Result<ClientUpdateCheck, String>,
+    },
+    /// 启动器自身更新检查结果。
+    AppUpdateFinished {
+        /// 检查结果或错误。
+        result: Result<AppUpdateCheck, String>,
+    },
+    /// 磁盘探测结果。
+    DiskProbeFinished {
+        /// 探测结果或错误。
+        result: Result<DiskProbe, String>,
+    },
+    /// 启动客户端动作完成。
+    LaunchFinished {
+        /// 成功时为客户端展示名。
+        result: Result<String, String>,
+    },
+    /// 下载任务已创建。
+    DownloadStarted(DownloadJob),
+    /// 下载任务状态更新（取消/安装等直接返回值）。
+    JobUpdated(DownloadJob),
+    /// 首次准备任务完成。
+    PrepareFinished {
+        /// 成功或错误信息。
+        result: Result<(), String>,
+    },
+    /// 提示性成功消息。
+    OperationSucceeded {
+        /// 展示给用户的文案。
+        message: String,
+    },
+    /// 操作失败消息。
+    OperationFailed {
+        /// 展示给用户的文案。
+        message: String,
+    },
+    /// 后端初始化失败，UI 只能展示错误页。
+    Fatal(String),
+}
+
+/// 启动后台 worker，返回请求发送端与事件接收端。
+pub(crate) fn spawn_backend_worker() -> (Sender<BackendRequest>, Receiver<BackendEvent>) {
+    let (request_tx, request_rx) = mpsc::channel::<BackendRequest>();
+    let (event_tx, event_rx) = mpsc::channel::<BackendEvent>();
+    let spawn_result = std::thread::Builder::new()
+        .name("ddnet-backend".to_string())
+        .spawn(move || run_worker(request_rx, event_tx));
+    if let Err(error) = spawn_result {
+        eprintln!("failed to spawn backend worker thread: {error}");
+    }
+    (request_tx, event_rx)
+}
+
+/// 后台线程入口：构建 tokio runtime 并循环分派请求。
+fn run_worker(request_rx: Receiver<BackendRequest>, out: Sender<BackendEvent>) {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = out.send(BackendEvent::Fatal(format!("无法创建后台运行时：{error}")));
+            return;
+        }
+    };
+    let data_root = paths::data_root();
+    let cache_root = paths::cache_root();
+    let backend = match Backend::open(&data_root, &cache_root) {
+        Ok(backend) => backend,
+        Err(error) => {
+            let _ = out.send(BackendEvent::Fatal(format!(
+                "无法打开客户端数据库：{error}"
+            )));
+            return;
+        }
+    };
+    // 实时事件转发任务：broadcast -> 标准库 mpsc。
+    {
+        let backend_events = backend.clone();
+        let out_events = out.clone();
+        runtime.spawn(async move {
+            let mut receiver = backend_events.subscribe();
+            loop {
+                match receiver.recv().await {
+                    Ok(event) => {
+                        if out_events.send(BackendEvent::App(event)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        let _ = out_events.send(BackendEvent::OperationFailed {
+                            message: format!("后端事件过快，丢弃了 {skipped} 条旧进度。"),
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+    // 初始快照。
+    if out
+        .send(BackendEvent::Snapshot(Box::new(build_snapshot(&backend))))
+        .is_err()
+    {
+        return;
+    }
+    while let Ok(request) = request_rx.recv() {
+        dispatch(&runtime, &backend, &out, request);
+    }
+}
+
+/// 读取当前完整快照。
+fn build_snapshot(backend: &Backend) -> AppSnapshot {
+    let clients = backend.list_clients().unwrap_or_default();
+    let default_client = backend.default_client().ok().flatten();
+    let settings = backend.load_settings().unwrap_or_default();
+    let mut history: Vec<InstallHistoryRecord> = Vec::new();
+    for client in &clients {
+        if let Ok(mut records) = backend.list_install_history(&client.id) {
+            history.append(&mut records);
+        }
+    }
+    history.sort_by(|left, right| right.completed_at.cmp(&left.completed_at));
+    let recoveries = backend
+        .list_download_job_recoveries(None)
+        .unwrap_or_default();
+    let default_running = default_client
+        .as_ref()
+        .and_then(|client| {
+            backend
+                .is_client_running(Path::new(&client.executable_path))
+                .ok()
+        })
+        .unwrap_or(false);
+    AppSnapshot {
+        clients,
+        default_client,
+        settings,
+        history,
+        recoveries,
+        default_running,
+    }
+}
+
+/// 发送事件，忽略 UI 已关闭的情况。
+fn send(out: &Sender<BackendEvent>, event: BackendEvent) {
+    let _ = out.send(event);
+}
+
+/// 构造错误提示文案。
+fn error_text(error: &ManagerError) -> String {
+    error.to_string()
+}
+/// 根据请求类型启动异步或 blocking 任务。
+fn dispatch(
+    runtime: &tokio::runtime::Runtime,
+    backend: &Backend,
+    out: &Sender<BackendEvent>,
+    request: BackendRequest,
+) {
+    match request {
+        BackendRequest::RefreshSnapshot => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                send(
+                    &out,
+                    BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                );
+            });
+        }
+        BackendRequest::ScanClients { options } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                let result = match backend.scan_clients(Some(options)).await {
+                    Ok(clients) => Ok(clients.len()),
+                    Err(error) => Err(error_text(&error)),
+                };
+                send(&out, BackendEvent::ScanFinished { result });
+                let snapshot = build_snapshot(&backend);
+                send(&out, BackendEvent::Snapshot(Box::new(snapshot)));
+            });
+        }
+        BackendRequest::CancelScan => {
+            if !backend.cancel_scan_clients() {
+                send(
+                    out,
+                    BackendEvent::OperationFailed {
+                        message: "当前没有正在进行的扫描。".to_string(),
+                    },
+                );
+            }
+        }
+        BackendRequest::ValidateDir { path } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .validate_client_dir(Path::new(&path))
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::ValidateFinished { result });
+            });
+        }
+        BackendRequest::UpsertClient { path, is_default } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                match backend.upsert_client_installation(&path, is_default) {
+                    Ok(client) => {
+                        send(
+                            &out,
+                            BackendEvent::OperationSucceeded {
+                                message: format!("已保存客户端：{}", client.display_name),
+                            },
+                        );
+                        send(
+                            &out,
+                            BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                        );
+                    }
+                    Err(error) => send(
+                        &out,
+                        BackendEvent::OperationFailed {
+                            message: format!("保存客户端失败：{}", error_text(&error)),
+                        },
+                    ),
+                }
+            });
+        }
+        BackendRequest::RemoveClient { id } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || match backend.remove_client_installation(&id) {
+                Ok(()) => {
+                    send(
+                        &out,
+                        BackendEvent::OperationSucceeded {
+                            message: "已移除客户端记录，磁盘文件未改动。".to_string(),
+                        },
+                    );
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("移除客户端失败：{}", error_text(&error)),
+                    },
+                ),
+            });
+        }
+        BackendRequest::SetDefaultClient { id } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || match backend.set_default_client(&id) {
+                Ok(()) => {
+                    send(
+                        &out,
+                        BackendEvent::OperationSucceeded {
+                            message: "已切换默认启动客户端。".to_string(),
+                        },
+                    );
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("切换默认客户端失败：{}", error_text(&error)),
+                    },
+                ),
+            });
+        }
+        BackendRequest::LaunchClient { path } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let display_name = Path::new(&path)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("DDNet")
+                    .to_string();
+                let result = backend
+                    .launch_client(&path)
+                    .map(|()| display_name)
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::LaunchFinished { result });
+            });
+        }
+        BackendRequest::LaunchDefaultClient => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .launch_default_client()
+                    .map(|client| client.display_name)
+                    .map_err(|error| error_text(&error));
+                if result.is_ok() {
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
+                send(&out, BackendEvent::LaunchFinished { result });
+            });
+        }
+        BackendRequest::SaveSettings { settings } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || match backend.save_settings(&settings) {
+                Ok(_) => {
+                    send(
+                        &out,
+                        BackendEvent::OperationSucceeded {
+                            message: "设置已保存。".to_string(),
+                        },
+                    );
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("保存设置失败：{}", error_text(&error)),
+                    },
+                ),
+            });
+        }
+        BackendRequest::CheckClientUpdate { request } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                let result = backend
+                    .check_client_update(request)
+                    .await
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::ClientUpdateFinished { result });
+            });
+        }
+        BackendRequest::CheckAppUpdate => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                let result = backend
+                    .check_app_update()
+                    .await
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::AppUpdateFinished { result });
+            });
+        }
+        BackendRequest::StartUpdateDownload { request } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                match backend.start_update_download(request).await {
+                    Ok(job) => send(&out, BackendEvent::DownloadStarted(job)),
+                    Err(error) => send(
+                        &out,
+                        BackendEvent::OperationFailed {
+                            message: format!("无法开始下载：{}", error_text(&error)),
+                        },
+                    ),
+                }
+            });
+        }
+        BackendRequest::CancelDownload { job_id } => match backend.cancel_download(&job_id) {
+            Ok(job) => send(out, BackendEvent::JobUpdated(job)),
+            Err(error) => send(
+                out,
+                BackendEvent::OperationFailed {
+                    message: format!("取消下载失败：{}", error_text(&error)),
+                },
+            ),
+        },
+        BackendRequest::InstallDownloadedUpdate { job_id } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                match backend.install_downloaded_update(&job_id).await {
+                    Ok(job) => {
+                        let failed = job.status == crate::models::DownloadJobStatus::Failed;
+                        let message = if failed {
+                            job.error
+                                .clone()
+                                .unwrap_or_else(|| "安装失败。".to_string())
+                        } else {
+                            format!("已安装 {} {}", job.client_id, job.version)
+                        };
+                        send(&out, BackendEvent::JobUpdated(job));
+                        send(
+                            &out,
+                            BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                        );
+                        if failed {
+                            send(
+                                &out,
+                                BackendEvent::OperationFailed {
+                                    message: format!("安装失败：{message}"),
+                                },
+                            );
+                        } else {
+                            send(&out, BackendEvent::OperationSucceeded { message });
+                        }
+                    }
+                    Err(error) => {
+                        send(
+                            &out,
+                            BackendEvent::OperationFailed {
+                                message: format!("无法安装更新：{}", error_text(&error)),
+                            },
+                        );
+                        send(
+                            &out,
+                            BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                        );
+                    }
+                }
+            });
+        }
+        BackendRequest::RollbackInstall { history_id } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                match backend.rollback_client_installation(&history_id).await {
+                    Ok(client) => {
+                        send(
+                            &out,
+                            BackendEvent::OperationSucceeded {
+                                message: format!("已回滚到 {} 的上一版本。", client.display_name),
+                            },
+                        );
+                        send(
+                            &out,
+                            BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                        );
+                    }
+                    Err(error) => {
+                        send(
+                            &out,
+                            BackendEvent::OperationFailed {
+                                message: format!("回滚失败：{}", error_text(&error)),
+                            },
+                        );
+                    }
+                }
+            });
+        }
+        BackendRequest::StartPrepare { target_dir } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                let result = backend
+                    .install_latest_ddnet(Path::new(&target_dir))
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::PrepareFinished { result });
+                send(
+                    &out,
+                    BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                );
+            });
+        }
+        BackendRequest::CancelPrepare => {
+            let _ = backend.cancel_prepare();
+        }
+        BackendRequest::ProbeDisk { path } => {
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = crate::service::probe_disk(path).map_err(|error| error_text(&error));
+                send(&out, BackendEvent::DiskProbeFinished { result });
+            });
+        }
+        BackendRequest::CreateShortcuts { request } => {
+            let out = out.clone();
+            runtime.spawn_blocking(move || match crate::service::create_shortcuts(request) {
+                Ok(()) => send(
+                    &out,
+                    BackendEvent::OperationSucceeded {
+                        message: "快捷方式已创建。".to_string(),
+                    },
+                ),
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("创建快捷方式失败：{}", error_text(&error)),
+                    },
+                ),
+            });
+        }
+    }
+}

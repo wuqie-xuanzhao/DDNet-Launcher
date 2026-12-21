@@ -58,7 +58,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let backends = Arc::clone(&backends);
         move |ev| match ev {
             ProgressEvent::DriveStarted { backend, .. } => {
-                backends.lock().unwrap().push(backend);
+                backends
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(backend);
                 eprintln!("[start] backend = {:?}", backend);
             }
             ProgressEvent::EntriesFound { found } => {
@@ -92,7 +95,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!();
     println!("=== results ===");
-    println!("backend(s) used: {:?}", backends.lock().unwrap());
+    println!(
+        "backend(s) used: {:?}",
+        backends
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    );
     println!(
         "scanned {} records, found {} entries in {:.2?}",
         scanned_count.load(Ordering::Relaxed),

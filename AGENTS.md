@@ -1,10 +1,10 @@
 # 项目代理指南
 
-此文件同时用于 `AGENTS.md` 和 `CLAUDE.md`。两份文件必须保持文本一致，避免不同 AI 编程代理读取到互相冲突的仓库规则。
+本文件是仓库规则唯一来源；`CLAUDE.md` 仅通过 `@AGENTS.md` 引用本文件。修改规则只改 `AGENTS.md`，不要在两份文件里维护重复内容。
 
 ## 项目定位
 
-DDNet Manager 是面向 DDNet / QmClient 玩家的第三方游戏启动器与管理器。第一版以 QmClient 为主线，但架构需要预留多第三方客户端。
+DDNet Manager 是面向 DDNet / QmClient 玩家的第三方游戏启动器与管理器。第一版以 QmClient 为主线，但架构预留多第三方客户端。
 
 核心职责：
 
@@ -12,6 +12,7 @@ DDNet Manager 是面向 DDNet / QmClient 玩家的第三方游戏启动器与管
 - 通过自维护 manifest 管理 QmClient 下载、更新、校验和回滚。
 - 提供客户端启动、默认客户端选择、安装记录和更新历史管理。
 - 管理下载任务、安装事务、失败恢复和必要的回滚信息。
+- 提供纯 Rust 原生桌面界面（nsh），不再依赖 WebView。
 
 非目标：
 
@@ -23,192 +24,126 @@ DDNet Manager 是面向 DDNet / QmClient 玩家的第三方游戏启动器与管
 
 ## 技术栈
 
-- **前端**：React 19 + TypeScript 6 + Vite 8 + Tailwind CSS v4 + Framer Motion
-- **后端**：Tauri v2 + Rust 2021 + tokio + reqwest + serde
-- **包管理**：Bun（JS/TS）、Cargo（Rust）
-- **命令编排**：Makefile
-- **目标平台**：Windows 优先，窗口使用 `windows_subsystem = "windows"`
+- **语言**：Rust 2021（workspace，MSRV 1.97）
+- **桌面 UI**：`nsh` 0.10.1（`nsh-core`、`nsh-base`、`nsh-platform-windows`）
+- **运行时**：Tokio、Reqwest、Serde、rusqlite、thiserror、tracing/log
+- **本地扫描**：`crates/ntfs-search`（Windows MFT / USN 与 WalkDir 回退）
+- **命令编排**：`Makefile`（Windows 下使用 PowerShell）
+- **统一门禁**：`make check-lint` → `bash scripts/check_lint.sh`
+- **目标平台**：Windows 优先；二进制使用 `windows_subsystem = "windows"`，调试构建也不弹控制台。
+
+已移除旧栈：不得重新引入 Tauri、React、TypeScript、Vite、Tailwind、Bun、Node 前端构建链或系统 WebView。
 
 ## 命令规则
 
-仓库内的开发、检查、构建、预览、Tauri 启动命令统一通过 `make` 调用。不要在文档或脚本说明中直接推荐底层包管理器或编译器命令作为日常入口；如需新增命令，先添加到 `Makefile`，再在文档中引用对应的 `make` 目标。
+仓库内的检查、构建、启动、预览命令统一通过 `make` 调用。不要在文档或脚本中把底层包管理器/编译器命令作为日常入口；新增命令先加到 `Makefile` 再在文档中引用。
 
-### 常用命令
-
-```bash
-make install         # 安装 JS/TS 依赖
-make dev             # 启动 Vite 前端开发服务器
-make tauri-dev       # 启动完整 Tauri 桌面应用
-make check           # 轻量检查：TypeScript build + cargo check
-make check-lint      # 默认验收门禁：fmt + clippy + test + TS + 结构扫描
-make check-lint-fix  # 运行门禁并自动执行 cargo fmt
-make fmt             # Rust 格式化
-make test            # 默认测试入口
-make rust-test       # Rust 测试
-make rust-check      # Rust 编译检查
-make build           # 构建前端产物
-make tauri-build     # 构建完整 Tauri 桌面应用
-make preview         # 预览构建后的前端
-make clean           # 清理 Bun 缓存与 Rust target
+```powershell
+make build          # cargo build --workspace
+make build-release  # cargo build --workspace --release
+make run            # 启动桌面应用（make dev 等价）
+make check          # cargo check --workspace --all-targets
+make fmt            # cargo fmt --all
+make test           # cargo test --workspace
+make check-lint     # 默认验收入口
+make check-lint-fix # 自动执行 cargo fmt 后运行门禁
+make clean          # cargo clean，并清理 .nsh
 ```
+
+Windows 环境需要可用的 Bash（Git Bash、WSL Bash 或 PATH 中的 `bash`）来运行 `check-lint`。`Makefile` 使用 `powershell.exe` 作为 shell，这是 Windows 优先项目的明确约束。
 
 ### 默认验收入口
 
 任务完成前默认运行：
 
-```bash
+```powershell
 make check-lint
 ```
 
-小型文档改动可只运行与改动相关的检查，但汇报时必须明确说明没有运行完整门禁。涉及 Rust、IPC、前端类型或构建配置的改动，必须运行 `make check-lint`。
+小型文档改动可只运行与改动相关的检查，但汇报时必须明确说明没有运行完整门禁。涉及 Rust、UI、下载/安装/扫描、Makefile 或门禁脚本的改动，必须运行 `make check-lint`。
 
-`make check-lint` 底层调用 `bash scripts/check_lint.sh`。Windows 环境需要可用的 Bash，例如 Git Bash、WSL Bash 或系统可发现的 `bash.exe`。
+`scripts/check_lint.sh` 当前覆盖：
 
-当前 `Makefile` 使用 `powershell.exe` 作为 shell，这是 Windows 优先项目的明确约束。非 Windows CI 或开发环境需要先提供 PowerShell，或新增独立的 POSIX Makefile / CI 脚本后再运行 make 目标。
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`
+- 可选 `cargo audit`（不可用时 WARN 跳过）
+- Rust 单文件/单函数/参数数量扫描
+- 非测试 Rust `unwrap` / `expect` 告警
+- `mod.rs` 禁用
+- `super::super::` 告警
+- 公共 API 文档注释告警
+- `unsafe` SAFETY 注释告警
+- TODO / FIXME / TBD / 占位实现扫描
+
+`FAIL` 必须修复后才能标记完成。`WARN` 若为本次改动引入，应处理；存量告警必须在汇报中说明。
 
 ## 架构概览
 
 ```text
 DDNet-Manager/
-├── src/                    # React 前端
-│   ├── main.tsx            # 入口：挂载 React 到 #root
-│   ├── App.tsx             # 当前主应用壳与首版 UI
-│   ├── index.css           # Tailwind v4 + 工业霓虹设计系统类
-│   └── vite-env.d.ts       # Vite 类型声明
-├── src-tauri/              # Tauri / Rust 后端
-│   ├── src/main.rs         # 当前后端入口：命令定义 + 事件发射
-│   ├── icons/icon.ico      # Windows Tauri 图标
-│   ├── Cargo.toml          # Rust 依赖
-│   ├── Cargo.lock          # Rust 锁文件
-│   ├── tauri.conf.json     # Tauri v2 配置
-│   └── build.rs            # Tauri 构建脚本
-├── scripts/check_lint.sh   # 统一工程门禁脚本
-├── docs/superpowers/       # PRD 与实现计划
-├── index.html              # HTML 入口
-├── vite.config.ts          # Vite 配置
-├── tsconfig*.json          # TypeScript 配置
-├── Makefile                # 统一命令入口
-├── bun.lock                # Bun 锁文件
-└── package.json            # JS 依赖与脚本
+├── src/
+│   ├── main.rs              # 二进制入口：装配 nsh 应用
+│   ├── lib.rs               # 库入口与模块导出
+│   ├── ui.rs                # 界面模块根：mod 声明与 run()
+│   ├── ui/                  # 页面、状态、主题、弹窗、标题栏、窗口操作
+│   ├── service/             # 业务服务：扫描、下载、安装、系统操作
+│   ├── registry/            # SQLite 注册表、设置、历史、任务恢复
+│   ├── download/            # 下载、校验、解压、竞速、安装事务
+│   ├── client_scan.rs       # 客户端扫描编排
+│   ├── models.rs            # 领域模型
+│   ├── paths.rs             # 本地路径解析
+│   └── test/                # 单元/集成/e2e 测试与 fixture
+├── crates/ntfs-search/      # 本地文件系统扫描 crate
+├── assets/                  # 应用图标
+├── nsh.json                 # nsh 应用元数据
+├── theme.json               # 设计令牌参考
+├── scripts/check_lint.sh    # 统一工程门禁
+├── Makefile                 # 统一命令入口
+└── docs/superpowers/        # 历史 PRD、调研与计划
 ```
+
+模块组织不要使用 `mod.rs`：使用 `name.rs` + `name/` 子目录模式。测试模块按现有 `#[path = "test/..."]` / `src/test/` 布局维护。
 
 ## 核心架构模式
 
-### Tauri IPC 通信
+### UI 与后端桥接
 
-前端与后端的通信通过 Tauri IPC 桥接：
+- `src/ui/backend_bridge.rs` 在独立线程运行 Tokio 后端，通过标准库 channel 收发 `BackendRequest` / `BackendEvent`。
+- UI 线程不得直接持有 SQLite 连接或直接发起阻塞网络请求；所有业务动作通过 `UiCtx::request(...)` 发送请求。
+- 快照刷新、扫描进度、下载任务更新、安装/回滚结果通过事件回传，`UiCtx::handle_event` 统一更新信号状态。
+- UI 状态使用 `nsh` 的 `Signal` / `Stored` / `dynamic`；不要把业务状态藏进全局可变单例。
 
-```typescript
-const result = await invoke<ReturnType>("command_name");
-const result = await invoke<ReturnType>("command_name", { arg1: value });
-```
+### nsh 界面约束
 
-事件监听使用标准清理模式：
+- 主窗口在 `AppRoot` 中以 `window()` 元素声明，使用 `WindowFrameStyle::None`、`TitleBarStyle::Hidden`、`TitleBarControls::App` 和自定义标题栏。
+- 标题栏拖拽区域使用 `window_drag(true)`；最小化/最大化使用 `window_control(WindowControl::...)`；缩放热区使用 `window_resize(ResizeEdge::...)`。
+- 主题色、字体、通用控件集中在 `src/ui/theme.rs`，页面不要散落魔法色值。
+- 界面风格：工业霓虹 / 暗黑 / Neon-Clean；核心色 cyan `#41f2ff`，深黑背景 `#0a0e13`；字体族优先 Bahnschrift / Segoe UI / Cascadia Mono。
+- 窗口默认内容尺寸 1280×720，最小 1024×640；保持无边框自定义标题栏和全局交互反馈。
+- 修改 `AppRoot`、窗口属性、弹窗层、标题栏或事件循环时，必须实际启动应用验证窗口可见、可交互、可关闭/最小化，并且不弹终端。
 
-```typescript
-useEffect(() => {
-  let cleanup: UnlistenFn | undefined;
-  void listen<PayloadType>("event_name", (event) => {
-    // event.payload 是 PayloadType 类型
-  }).then((fn) => {
-    cleanup = fn;
-  });
-  return () => {
-    cleanup?.();
-  };
-}, []);
-```
+### 领域与服务层
 
-当前后端 IPC 已进入 MVP 基础能力阶段，不再是首版 mock / stub。当前注册面按能力分组如下：
-
-| 分组 | 命令 | 当前状态 |
-| --- | --- | --- |
-| 客户端目录与注册表 | `validate_client_dir`、`scan_clients_via_mft`、`cancel_scan_clients`、`upsert_client_installation`、`remove_client_installation`、`set_default_client`、`list_client_installations`、`get_default_client` | 已接入本地目录验证、ntfs-search 全盘扫描（Mft/Usn/Walkdir 自动选择 + `scan-progress` 事件、可取消）、SQLite 注册表和默认客户端管理 |
-| 启动与运行检测 | `launch_client`、`launch_default_client`、`is_client_running` | 已接入进程启动、默认客户端复检和运行状态检测基础 |
-| 设置与历史 | `load_app_settings`、`save_app_settings`、`report_local_smoke_result`、`list_install_history` | 已接入 SQLite 设置快照、local smoke 结果上报和安装历史读取 |
-| 更新与 manifest | `load_manifest`、`check_client_update` | 已接入 manifest 校验、catalog/update source 分派和更新判断基础 |
-| 下载与安装 | `start_update_download`、`cancel_download`、`get_download_job`、`list_download_job_recoveries`、`install_downloaded_update` | 已接入真实下载任务、进度事件、size/sha256 校验、staging、安装事务、回滚记录和崩溃恢复读取 |
-| Catalog 与系统 | `get_client_catalog`、`probe_disk`、`create_shortcuts` | 已接入内置客户端目录、磁盘探测（剩余空间/SSD）和快捷方式创建 |
-| App 自更新 | `check_app_update`、`get_app_version` | 已接入 tauri-plugin-updater 启动器自更新和版本查询 |
-
-当前主要待成熟化边界：下载任务跨进程持久化/恢复、真实 Tauri 端到端验证、错误类型产品化、跨平台安装事务和启动兼容性诊断。
-
-添加新 IPC 时必须同步：
-
-- Rust command 函数和 `generate_handler!` 注册面。
-- 前端 `invoke` 封装。
-- 前后端共享类型。
-- 对应测试或门禁检查。
-
-### 后端模块拆分方向
-
-当前 `src-tauri/src/main.rs` 可继续运行，但进入 MVP 实现后应按计划拆分：
-
-1. `models.rs`：IPC 领域类型。
-2. `commands.rs`：Tauri command 聚合层。
-3. `client_scan.rs`：本地客户端识别。
-4. `registry.rs`：客户端安装记录、默认客户端和安装历史持久化。
-5. `manifest.rs` / `update_source.rs`：更新源选择、manifest 拉取和更新判断。
-6. `download.rs`：下载、校验、解压、安装事务和失败恢复。
-7. `process.rs`：启动与运行中检测。
-
-不要使用 `mod.rs`。模块组织使用 `name.rs` + `name/` 子目录模式。
-
-### 前端模块拆分方向
-
-当前 `App.tsx` 是首版可运行 UI。进入 MVP 实现后按以下方向拆分：
-
-1. 类型 → `src/types.ts`
-2. IPC 封装 → `src/lib/tauri.ts`
-3. 通用布局 → `src/components/layout/`
-4. 启动页 → `src/components/launcher/`
-5. 客户端管理 → `src/components/clients/`
-6. 更新管理 → `src/components/update/`
-
-`src/index.css` 只放 Tailwind 指令、全局变量和 `dm-*` 工具类。组件级样式使用 Tailwind 原子类。
-
-## 产品约束
-
-- QmClient-first，但模型必须能扩展到 DDNet 原版、TaterClient 等兼容客户端。
-- 自维护 manifest 是更新权威源，GitHub 只承载下载资产。
-- 默认网络策略是代理 / 镜像 URL，不默认修改 hosts。
-- Everything / `es.exe` 只能作为可选扫描加速 provider，不能成为硬依赖。
-- 当前范围不实现 Workshop、Binds 配置分析/写入或资源管理对接。
-- 下载和安装必须考虑校验、临时文件、失败恢复和已有安装不被破坏。
-
-## 设计约束
-
-- 窗口尺寸：1280×720。
-- 应用风格：工业霓虹 / 暗黑 / Neon-Clean。
-- 核心色：cyan `#41f2ff`，深黑背景 `#111213`。
-- 字体族：Rajdhani → Bahnschrift → DIN Condensed → Segoe UI。
-- 无原生窗口装饰，使用自定义标题栏。
-- 标题栏拖拽区域必须使用 `data-tauri-drag-region`。
-- 全局禁用文本选择：`user-select: none`。
-- 全局隐藏滚动条。
-- Tailwind CSS v4 使用 `@import "tailwindcss"`，不要改回 v3 的 `@tailwind base/components/utilities`。
+- `models.rs` 定义前后端共享领域类型；UI 不重复定义与后端不一致的模型。
+- `registry/` 负责 SQLite 持久化：设置、客户端安装记录、安装历史、下载任务恢复、客户端指纹。
+- `download/` 与 `service/install.rs` 负责下载任务、sha256/大小校验、解压、staging、安装事务、备份/回滚和失败恢复。
+- `client_scan.rs` / `service/scan.rs` 负责扫描编排；`ntfs-search` 是扫描 provider，必须保留 WalkDir 等回退路径，不能成为硬依赖。
+- `service/system.rs` 负责进程启动、运行状态检测、磁盘探测、快捷方式与自更新检查。
+- 所有文件系统写入必须考虑路径边界、临时文件、原子替换、失败恢复和已有安装不被破坏。
+- 所有下载必须考虑校验、断点/临时文件、取消、失败恢复和镜像/代理路由。
 
 ## Rust 编码规约
 
 - 新增 Rust 代码默认先写测试，除非是纯配置或生成文件。
-- 公共 API、导出类型、Tauri command、跨模块复用入口必须写中文 `///` 文档注释。
-- 非测试代码避免 `.unwrap()` / `.expect()`，优先使用 `?`、`map_err`、自定义错误类型。
+- 公共 API、导出类型、模块入口必须写中文 `///` 文档注释。
+- 非测试代码避免 `.unwrap()` / `.expect()`，优先使用 `?`、`map_err`、自定义错误类型 `ManagerError`。
 - `unsafe` 必须有中文 `// SAFETY:` 注释，说明具体安全前提。
 - 避免过深 `super::super::`，通过清晰 `use` 导入或模块边界解决。
 - 单文件超过 600 行需要警惕，超过 1000 行属于门禁失败。
 - 单函数超过 80 行需要拆分或解释，函数参数超过 4 个优先封装为结构体。
 - 禁止 `todo!()`、`unimplemented!()`、空假实现和无期限占位。
-- 涉及文件系统写入时必须考虑备份、原子性、失败恢复和路径边界。
-- 涉及下载时必须考虑校验、临时文件、失败恢复和已有安装不被破坏。
-
-## TypeScript / React 规约
-
-- 新增代码禁止 `any`，优先使用明确 `interface` 或精确联合类型。
-- 仅类型导入使用 `import type`。
-- 前端调用 Tauri command 必须通过集中封装，避免组件散落裸 `invoke`。
-- 不要默认引入新的状态库；现阶段 `useState` 足够，后续再基于真实复杂度决策。
-- Framer Motion 用于关键交互动效，不要把所有 hover 都做成无意义动画。
-- 保持 UI 的工业仪式感和机械感，不要退化成默认卡片式后台。
+- 临时目录统一落到项目 `tmp/`；不要在源码目录生成 `.log`、`.out`、`.diff` 等临时文件。
 
 ## 注释约束
 
@@ -228,29 +163,19 @@ useEffect(() => {
 4. 运行测试确认通过。
 5. 重构并保持测试通过。
 
-任务完成前至少运行与改动相关的检查。涉及核心逻辑时运行：
+任务完成前至少运行与改动相关的检查。涉及核心逻辑、UI 窗口、IPC 桥接、下载/安装、扫描、注册表、Makefile 或门禁脚本时运行：
 
-```bash
+```powershell
 make check-lint
 ```
 
-`check_lint.sh` 当前覆盖：
+### UI 验证
 
-- `cargo fmt --check`
-- `cargo clippy -- -D warnings`
-- `cargo test`
-- 可选 `cargo audit`
-- `bun install --frozen-lockfile`
-- `bun run check`
-- Rust 文件 / 函数 / 参数规模扫描
-- 非测试 Rust `unwrap` / `expect` 告警
-- `mod.rs` 禁用
-- `super::super::` 告警
-- 公共 API 文档注释告警
-- `unsafe` SAFETY 注释告警
-- TODO / FIXME / TBD / 假实现扫描
+桌面 UI 没有浏览器预览；验证方式为实际运行应用：
 
-`FAIL` 必须修复后才能标记完成。`WARN` 若为本次改动引入，应处理；若为存量或可接受缺口，必须在汇报中说明。
+- 通过 `make run` 或后台启动 `target\debug\ddnet-manager.exe`，确认无控制台窗口弹出。
+- 使用窗口句柄/截图或人工交互检查实际界面；涉及高 DPI 时注意系统缩放（应用按逻辑点布局）。
+- 验证后如需保留应用给用户查看，可后台常驻启动；不要无故关闭用户正在查看的窗口。
 
 ## Git 与提交
 
@@ -268,42 +193,31 @@ make check-lint
 示例：
 
 ```bash
-git commit -m "build(lint): 接入 Rust 工程门禁脚本"
-git commit -m "docs(agent): 同步项目代理规则"
+git commit -m "build(lint): 迁移 Rust 工程门禁脚本"
+git commit -m "docs(agent): 同步纯 Rust 项目代理规则"
 ```
-
-## 临时文件与输出约束
-
-- 所有临时文件（调试输出、diff、日志、测试报告、审查产物等）必须生成到 `tmp/` 目录下。
-- `tmp/` 已在 `.gitignore` 中，不会进入版本控制。
-- 禁止在项目根目录或 `src-tauri/` 等源码目录下直接生成 `.txt`、`.out`、`.diff` 等临时文件。
-- Makefile、脚本或手动命令的重定向输出，统一指向 `tmp/` 子目录。
 
 ## 子代理规则
 
-注意: 如果当前上下文是干净且比较短的话，不用派发子代理进行审查。
-用户明确要求“子代理”或任务影响核心逻辑时，才派发子代理。小任务不用审查，但以下情况完成后必须派只读子代理审查：
+注意：如果当前上下文干净且较短，可以不派发子代理；但以下情况完成后必须派只读子代理审查：
 
-- 修改 Tauri IPC 契约、`generate_handler!` 注册面或前端 IPC 封装。
+- 修改 UI 窗口声明、界面事件循环或 `backend_bridge` 契约。
 - 修改 Rust 下载、更新、文件写入、进程检测等核心逻辑。
-- 修改 `Makefile`、`scripts/check_lint.sh`、门禁策略或代理规则。
-- 修改会影响客户端安装目录识别、默认客户端选择或安装历史记录的逻辑。
+- 修改客户端扫描、默认客户端选择、注册表或安装历史逻辑。
+- 修改 `Makefile`、`scripts/check_lint.sh`、CI/release workflow、门禁策略或代理规则。
 
 子代理要求：
 
-- 子代理只做被分配的任务，不得再派发子代理。
-- 审查子代理默认只读，不修改文件。
-- 不要让子代理反问边界；任务描述必须给足上下文并要求直接产出报告。
+- 只读审查，不修改文件，不得再派发子代理。
+- 任务描述必须给足上下文并要求直接产出报告。
 - 子代理未返回最终报告前，不能声称审查完成。
-- 子代理用完后及时关闭，避免挤占子代理数量池。
-- 子代理审查应使用相关 Skills，例如 `/chinese-code-review`、`/code-review-excellence`。
+- 审查应使用相关 Skills，例如 `/code-review`；发现问题按严重度列出文件与行号。
 
 ## 工作方式
 
 - 动手前先说清楚理解、假设和第一步。
 - 有多种合理方案时，给出权衡和推荐，不要悄悄替用户做高风险选择。
 - 外科手术式改动：每一行改动都应能追溯到任务目标。
-- 不要顺手重构无关代码。
-- 发现无关问题可以说明，但不要擅自修。
+- 不要顺手重构无关代码；发现无关问题可以说明，但不要擅自修。
 - 不要为了“未来可能需要”添加抽象、配置或依赖。
 - 输出保持直接、具体、中文优先，不写空泛总结。
