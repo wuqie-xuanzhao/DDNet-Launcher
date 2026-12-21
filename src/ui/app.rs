@@ -1,9 +1,9 @@
-//! 应用根组件：启动加载、阶段切换、事件轮询与全局弹层。
+//! 应用根组件：即时进入界面、顶层阶段切换、事件轮询与全局弹层。
 
-use super::backend_bridge::BackendEvent;
-use super::state::{Page, UiCtx, UiPhase};
+use super::backend_bridge::{BackendEvent, BackendRequest};
+use super::state::{Page, ToastTone, UiCtx, UiPhase};
 use super::theme::*;
-use super::{dialogs, onboarding, shell, splash, titlebar};
+use super::{dialogs, fatal, onboarding, shell, titlebar};
 use crate::models::CheckClientUpdateRequest;
 use crate::onboarding::{LauncherState, OnboardingStep};
 use crate::paths;
@@ -15,29 +15,34 @@ use nsh_core::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const MIN_SPLASH_SECONDS: f32 = 0.7;
-const SPLASH_RAMP_SECONDS: f32 = 0.65;
 const TOAST_VISIBLE_SECONDS: u64 = 4;
 
 /// 应用根组件：声明主窗口，并在窗口内容里渲染界面。
 #[component]
 pub(crate) fn AppRoot() -> impl IntoElement {
-    let launcher_state = LauncherState::load(&paths::launcher_state_path());
+    let mut launcher_state = LauncherState::load(&paths::launcher_state_path());
+    let mut save_error: Option<String> = None;
+    let initial_phase = if launcher_state.onboarding_pending() {
+        if launcher_state.needs_offer() {
+            launcher_state.enter_offer();
+            if let Err(error) = launcher_state.save(&paths::launcher_state_path()) {
+                save_error = Some(format!("保存首次引导状态失败：{error}"));
+            }
+        }
+        UiPhase::Onboarding
+    } else {
+        UiPhase::Main
+    };
+    let initial_step = launcher_state.onboarding_step;
     let (ctx, events) = UiCtx::new(launcher_state);
-    let splash_started = Instant::now();
-    let splash_ready = signal(false);
-    let splash_progress = signal(0.0f32);
-    let splash_stage = signal("正在读取本地状态…".to_string());
-    start_event_loop(
-        ctx.clone(),
-        events,
-        splash_started,
-        splash_ready,
-        splash_progress,
-        splash_stage,
-    );
+    ctx.phase.set(initial_phase);
+    if let Some(error) = save_error {
+        ctx.notify(ToastTone::Error, error);
+    }
+    prepare_initial_step(&ctx, initial_phase, initial_step);
+    start_event_loop(ctx.clone(), events);
     let mut title_bar = TitleBarOptions::default();
     title_bar.style = TitleBarStyle::Hidden;
     title_bar.height = Some(px(titlebar::TITLE_BAR_HEIGHT));
@@ -61,14 +66,27 @@ pub(crate) fn AppRoot() -> impl IntoElement {
         .on_close_press(move |_| {
             ctx_close.request_close();
         })
-        .content(move || app_window_content(ctx_window.clone(), splash_progress, splash_stage))
+        .content(move || app_window_content(ctx_window.clone()))
 }
 
-fn app_window_content(
-    ctx: UiCtx,
-    splash_progress: Signal<f32>,
-    splash_stage: Signal<String>,
-) -> View {
+fn prepare_initial_step(ctx: &UiCtx, phase: UiPhase, step: OnboardingStep) {
+    if phase != UiPhase::Onboarding {
+        return;
+    }
+    if step == OnboardingStep::Locate {
+        let target = ctx.prepare_target.get_untracked();
+        ctx.request(BackendRequest::ProbeDisk { path: target });
+    } else if step == OnboardingStep::Tour {
+        ctx.go_to_page(match ctx.launcher.get_untracked().tour_stop {
+            crate::onboarding::TourStop::Home => Page::Home,
+            crate::onboarding::TourStop::Clients => Page::Clients,
+            crate::onboarding::TourStop::Updates => Page::Updates,
+            crate::onboarding::TourStop::Settings => Page::Settings,
+        });
+    }
+}
+
+fn app_window_content(ctx: UiCtx) -> View {
     let ctx_view = ctx.clone();
     view()
         .size_full()
@@ -79,7 +97,7 @@ fn app_window_content(
         .font_family(FONT_BODY)
         .text_color(TEXT)
         .overflow_hidden()
-        .child(titlebar::title_bar_view(&ctx))
+        .window_drag(true)
         .child(
             view()
                 .flex()
@@ -91,8 +109,7 @@ fn app_window_content(
                 .child(dynamic(move || -> Vec<AnyElement> {
                     let phase = ctx_view.phase.get();
                     let page = match phase {
-                        UiPhase::Splash => splash::splash_view(splash_progress, splash_stage),
-                        UiPhase::Fatal => splash::fatal_view(
+                        UiPhase::Fatal => fatal::fatal_view(
                             ctx_view
                                 .fatal
                                 .get()
@@ -104,50 +121,37 @@ fn app_window_content(
                     vec![page.into_element()]
                 })),
         )
+        .child(titlebar::title_bar_view(&ctx))
         .children(titlebar::resize_edges())
         .child(dialogs::overlay_layer(&ctx))
 }
 
-fn start_event_loop(
-    ctx: UiCtx,
-    events: Rc<RefCell<Receiver<BackendEvent>>>,
-    splash_started: Instant,
-    splash_ready: Signal<bool>,
-    splash_progress: Signal<f32>,
-    splash_stage: Signal<String>,
-) {
+fn start_event_loop(ctx: UiCtx, events: Rc<RefCell<Receiver<BackendEvent>>>) {
     set_interval(Duration::from_millis(40), move || {
-        drain_events(&ctx, &events, splash_ready);
+        drain_events(&ctx, &events);
         expire_toast(&ctx);
-        tick_splash(
-            &ctx,
-            splash_started,
-            splash_ready,
-            splash_progress,
-            splash_stage,
-        );
     });
 }
 
-fn drain_events(
-    ctx: &UiCtx,
-    events: &Rc<RefCell<Receiver<BackendEvent>>>,
-    splash_ready: Signal<bool>,
-) {
+fn drain_events(ctx: &UiCtx, events: &Rc<RefCell<Receiver<BackendEvent>>>) {
     let receiver = events.borrow_mut();
     for _ in 0..160 {
         match receiver.try_recv() {
             Ok(event) => {
-                if matches!(event, BackendEvent::Snapshot(_)) {
-                    splash_ready.set(true);
-                }
+                let is_snapshot = matches!(event, BackendEvent::Snapshot(_));
                 ctx.handle_event(event);
+                if is_snapshot && !ctx.snapshot_seen.with(|seen| *seen) {
+                    ctx.snapshot_seen.with(|seen| *seen = true);
+                    if ctx.phase.get_untracked() == UiPhase::Main {
+                        maybe_auto_check_update(ctx);
+                    }
+                }
             }
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Disconnected) => {
                 if ctx.phase.get_untracked() != UiPhase::Fatal {
                     let message = "后台服务已停止，请重新启动启动器。".to_string();
-                    ctx.fatal.set(Some(message.clone()));
+                    ctx.fatal.set(Some(message));
                     ctx.phase.set(UiPhase::Fatal);
                 }
                 break;
@@ -169,66 +173,6 @@ fn expire_toast(ctx: &UiCtx) {
     }
 }
 
-fn tick_splash(
-    ctx: &UiCtx,
-    started: Instant,
-    ready_flag: Signal<bool>,
-    progress: Signal<f32>,
-    stage: Signal<String>,
-) {
-    if ctx.phase.get_untracked() != UiPhase::Splash {
-        return;
-    }
-    let elapsed = started.elapsed().as_secs_f32();
-    let ready = ready_flag.get_untracked();
-    let target: f32 = if ready { 1.0 } else { 0.58 };
-    let allowed = (elapsed / SPLASH_RAMP_SECONDS).clamp(0.0, 1.0);
-    let shown = target.min(allowed);
-    progress.set(shown);
-    if ready {
-        stage.set("准备界面…".to_string());
-    } else if elapsed < 0.25 {
-        stage.set("正在读取本地状态…".to_string());
-    } else {
-        stage.set("正在加载客户端数据库…".to_string());
-    }
-    if ready && elapsed >= MIN_SPLASH_SECONDS {
-        finish_splash(ctx);
-    }
-}
-
-fn finish_splash(ctx: &UiCtx) {
-    if ctx.fatal.get_untracked().is_some() {
-        ctx.phase.set(UiPhase::Fatal);
-        return;
-    }
-    let mut state = ctx.launcher.get_untracked();
-    if state.onboarding_pending() {
-        let step = if state.needs_offer() {
-            state.enter_offer();
-            if let Err(error) = state.save(&paths::launcher_state_path()) {
-                ctx.notify(
-                    super::state::ToastTone::Error,
-                    format!("保存首次引导状态失败：{error}"),
-                );
-            }
-            ctx.launcher.set(state);
-            OnboardingStep::Offer
-        } else {
-            state.onboarding_step
-        };
-        ctx.phase.set(UiPhase::Onboarding);
-        if step == OnboardingStep::Locate {
-            let target = ctx.prepare_target.get_untracked();
-            ctx.request(super::backend_bridge::BackendRequest::ProbeDisk { path: target });
-        }
-        return;
-    }
-    ctx.phase.set(UiPhase::Main);
-    ctx.page.set(Page::Home);
-    maybe_auto_check_update(ctx);
-}
-
 fn maybe_auto_check_update(ctx: &UiCtx) {
     let snapshot = ctx.snapshot.get_untracked();
     if !snapshot.settings.auto_check_updates {
@@ -239,7 +183,7 @@ fn maybe_auto_check_update(ctx: &UiCtx) {
     };
     let launcher = ctx.launcher.get_untracked();
     ctx.update_checking.set(true);
-    ctx.request(super::backend_bridge::BackendRequest::CheckClientUpdate {
+    ctx.request(BackendRequest::CheckClientUpdate {
         request: CheckClientUpdateRequest {
             client_id: client.client_id.clone(),
             channel: "stable".to_string(),

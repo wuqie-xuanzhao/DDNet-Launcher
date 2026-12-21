@@ -1,9 +1,10 @@
 //! 主界面导览：真实主界面背景 + 内容区遮罩 + 停靠说明卡。
 
-use super::shell::{shell_parts, SIDEBAR_WIDTH};
-use super::state::{Page, UiCtx};
+use super::icons::Icon;
+use super::shell::{shell_parts, CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
+use super::state::UiCtx;
 use super::theme::*;
-use crate::onboarding::{TourStop, TourStop as Stop};
+use crate::onboarding::TourStop;
 use nsh_core::prelude::*;
 
 /// 导览页完整视图。
@@ -16,22 +17,28 @@ pub(crate) fn tour_view(ctx: &UiCtx) -> View {
         .flex_row()
         .relative()
         .bg(BG)
+        .p(px(SHELL_PADDING))
+        .gap(px(CONTENT_GAP))
         .child(sidebar)
         .child(content)
         .child(
             view()
                 .absolute()
-                .top(px(0.0))
-                .left(px(SIDEBAR_WIDTH))
-                .right(px(0.0))
-                .bottom(px(0.0))
+                .top(px(SHELL_PADDING))
+                .left(px(SHELL_PADDING + SIDEBAR_WIDTH + CONTENT_GAP))
+                .right(px(SHELL_PADDING))
+                .bottom(px(SHELL_PADDING))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_end()
+                .rounded_3xl()
+                .overflow_hidden()
                 .bg(OVERLAY)
-                .pb(px(26.0))
+                .px(px(24.0))
+                .pb(px(28.0))
                 .on_press(|| {})
+                .window_drag(false)
                 .child(tour_card(ctx, stop)),
         )
 }
@@ -49,65 +56,19 @@ fn tour_card(ctx: &UiCtx, stop: TourStop) -> View {
     } else {
         "完成"
     };
-    let mut dots = Vec::new();
-    for position in 0..total {
-        let current = position == index;
-        dots.push(
-            view()
-                .h(px(7.0))
-                .w(px(if current { 22.0 } else { 7.0 }))
-                .rounded_full()
-                .bg(if current { CYAN } else { BORDER_STRONG }),
-        );
-    }
     panel()
+        .window_drag(false)
         .w(px(540.0))
-        .bg(rgb(0x0d141c))
-        .border_color(CYAN_LINE)
+        .bg(POPUP)
+        .border_color(BORDER_STRONG)
         .rounded_3xl()
         .p(px(24.0))
-        .gap_4()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(
-                    view()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(36.0))
-                        .rounded_xl()
-                        .bg(CYAN_TINT)
-                        .border_1()
-                        .border_color(CYAN_LINE)
-                        .child(
-                            text("◎")
-                                .font_family(FONT_ICON)
-                                .text_size(px(15.0))
-                                .text_color(CYAN),
-                        ),
-                )
-                .child(
-                    text(format!("熟悉界面 · {}/{}", index + 1, total))
-                        .font_family(FONT_BODY)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(11.5))
-                        .text_color(MUTED),
-                ),
-        )
-        .child(t_title(stop.title(), 21.0))
+        .gap(px(14.0))
+        .shadow_2xl()
+        .child(tour_header(stop, index, total))
+        .child(t_title(stop.title(), 22.0))
         .child(t_body(stop.body(), 13.0))
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .children(dots),
-        )
+        .child(tour_dots(index, total))
         .child(
             view()
                 .flex()
@@ -124,7 +85,7 @@ fn tour_card(ctx: &UiCtx, stop: TourStop) -> View {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_3()
+                        .gap(px(10.0))
                         .child(match previous {
                             Some(prev) => {
                                 btn_secondary(text("上一步"), move || set_stop(&ctx_prev, prev))
@@ -142,15 +103,59 @@ fn tour_card(ctx: &UiCtx, stop: TourStop) -> View {
         )
 }
 
-fn set_stop(ctx: &UiCtx, stop: Stop) {
+fn tour_header(stop: TourStop, index: usize, total: usize) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .child(icon_tile(stop_icon(stop), 36.0))
+        .child(
+            text(format!("熟悉界面 · {} / {}", index + 1, total))
+                .font_family(FONT_BODY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.0))
+                .text_color(MUTED),
+        )
+}
+
+fn tour_dots(index: usize, total: usize) -> View {
+    let mut dots = Vec::new();
+    for position in 0..total {
+        let current = position == index;
+        dots.push(
+            view()
+                .h(px(7.0))
+                .w(px(if current { 22.0 } else { 7.0 }))
+                .rounded_full()
+                .bg(if current { ACCENT } else { rgba(0xffffff2e) }),
+        );
+    }
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .children(dots)
+}
+
+fn stop_icon(stop: TourStop) -> Icon {
+    match stop {
+        TourStop::Home => Icon::Play,
+        TourStop::Clients => Icon::Grid,
+        TourStop::Updates => Icon::Refresh,
+        TourStop::Settings => Icon::Settings,
+    }
+}
+
+fn set_stop(ctx: &UiCtx, stop: TourStop) {
     ctx.update_launcher(|state| {
         state.tour_stop = stop;
     });
-    let page = match stop {
-        Stop::Home => Page::Home,
-        Stop::Clients => Page::Clients,
-        Stop::Updates => Page::Updates,
-        Stop::Settings => Page::Settings,
-    };
-    ctx.page.set(page);
+    ctx.go_to_page(match stop {
+        TourStop::Home => super::state::Page::Home,
+        TourStop::Clients => super::state::Page::Clients,
+        TourStop::Updates => super::state::Page::Updates,
+        TourStop::Settings => super::state::Page::Settings,
+    });
 }

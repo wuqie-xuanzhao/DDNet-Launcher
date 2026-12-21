@@ -1,67 +1,58 @@
-//! 自定义无边框标题栏：拖拽、最小化、最大化与关闭。
+//! 悬浮窗口控制：右上角拟态玻璃胶囊与关闭确认。
 
+use super::icons::{icon, Icon};
 use super::state::UiCtx;
 use super::theme::*;
 use nsh_core::desktop::WindowControl;
 use nsh_core::prelude::*;
 
-/// 标题栏高度。
-pub(crate) const TITLE_BAR_HEIGHT: f32 = 52.0;
+/// 顶部可交互区域高度。
+pub(crate) const TITLE_BAR_HEIGHT: f32 = 40.0;
 
-/// 渲染标题栏。
+/// 渲染悬浮在内容面板右上角的窗口控制组。
 pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
     let ctx_close = ctx.clone();
     let ctx_fatal = ctx.clone();
-    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
     view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .h(px(TITLE_BAR_HEIGHT))
-        .px(px(16.0))
-        .bg(rgb(0x080c11))
-        .border_b_1()
-        .border_b_color(BORDER)
-        .window_drag(true)
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .z_index(100)
+        .pointer_events(PointerEvents::BoxNone)
         .child(
             view()
+                .absolute()
+                .top(px(11.0))
+                .right(px(22.0))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_3()
-                .child(logo_mark(28.0))
-                .child(
-                    text("DDNET MANAGER")
-                        .font_family(FONT_DISPLAY)
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(14.0))
-                        .text_color(TEXT),
-                )
-                .child(
-                    text(version)
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.5))
-                        .text_color(MUTED),
-                ),
-        )
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(window_control_button("—", WindowControl::Minimize))
-                .child(window_control_button("▢", WindowControl::Maximize))
+                .gap(px(2.0))
+                .p(px(4.0))
+                .rounded_2xl()
+                .bg(rgba(0x1f2126e8))
+                .border_1()
+                .border_color(BORDER)
+                .shadow_lg()
+                .window_drag(false)
+                .child(window_control_button(
+                    Icon::Minimize,
+                    WindowControl::Minimize,
+                ))
+                .child(window_control_button(
+                    Icon::Maximize,
+                    WindowControl::Maximize,
+                ))
                 .child(
                     view()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(46.0))
-                        .h(px(TITLE_BAR_HEIGHT))
+                        .w(px(40.0))
+                        .h(px(30.0))
+                        .rounded_xl()
                         .window_drag(false)
-                        .text_color(TEXT_SOFT)
                         .on_press(move || {
                             if ctx_fatal.phase.get_untracked() == super::state::UiPhase::Fatal {
                                 super::window_ops::quit_app();
@@ -69,25 +60,31 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
                                 ctx_close.request_close();
                             }
                         })
-                        .hover(|s| s.bg(rgba(0xff6b7a48)).text_color(TEXT))
-                        .child(text("✕").font_family(FONT_ICON).text_size(px(13.0))),
+                        .hover(|s| s.bg(rgba(0xff6b7a45)))
+                        .transition_colors()
+                        .duration(MOTION_FAST)
+                        .ease_out()
+                        .child(icon(Icon::Close, 13.0, TEXT_SOFT)),
                 ),
         )
 }
 
 /// 原生窗口控制按钮。
-fn window_control_button(glyph: &'static str, control: WindowControl) -> View {
+fn window_control_button(kind: Icon, control: WindowControl) -> View {
     view()
         .flex()
         .items_center()
         .justify_center()
-        .w(px(46.0))
-        .h(px(TITLE_BAR_HEIGHT))
+        .w(px(40.0))
+        .h(px(30.0))
+        .rounded_xl()
         .window_drag(false)
         .window_control(control)
-        .text_color(TEXT_SOFT)
-        .hover(|s| s.bg(rgba(0xffffff12)).text_color(TEXT))
-        .child(text(glyph).font_family(FONT_ICON).text_size(px(12.0)))
+        .hover(|s| s.bg(rgba(0xffffff12)))
+        .transition_colors()
+        .duration(MOTION_FAST)
+        .ease_out()
+        .child(icon(kind, 13.0, TEXT_SOFT))
 }
 
 /// 无边框窗口四边/四角的缩放热区（直接作为根节点子元素挂载）。

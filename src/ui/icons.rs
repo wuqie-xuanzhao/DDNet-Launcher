@@ -1,0 +1,94 @@
+//! 自定义圆角线框图标：统一 24 视口、2.2 描边、圆头圆角。
+
+use nsh_core::element::ImageSrc;
+use nsh_core::prelude::*;
+
+/// 图标集合。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Icon {
+    /// 启动台（播放）。
+    Play,
+    /// 客户端管理（网格）。
+    Grid,
+    /// 更新（刷新）。
+    Refresh,
+    /// 设置（滑杆）。
+    Settings,
+    /// 扫描（放大镜）。
+    Search,
+    /// 添加目录（文件夹加号）。
+    FolderPlus,
+    /// 快捷方式（显示器）。
+    Monitor,
+    /// 认识启动器（星芒）。
+    Sparkles,
+    /// 定位客户端（靶心）。
+    Target,
+    /// 下载（向下箭头）。
+    Download,
+    /// 熟悉界面（指南针）。
+    Compass,
+    /// 最小化。
+    Minimize,
+    /// 最大化。
+    Maximize,
+    /// 关闭。
+    Close,
+}
+
+impl Icon {
+    fn markup(self) -> &'static str {
+        match self {
+            Icon::Play => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.2v13.6a1.2 1.2 0 0 0 1.84 1.02l10.2-6.8a1.2 1.2 0 0 0 0-2.04L9.84 4.18A1.2 1.2 0 0 0 8 5.2z"/></svg>"##
+            }
+            Icon::Grid => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/></svg>"##
+            }
+            Icon::Refresh => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 0 1-14.6 5.9L3.5 15.5"/><path d="M3.5 20.5v-5h5"/><path d="M3.5 12a8.5 8.5 0 0 1 14.6-5.9l2.4 2.4"/><path d="M20.5 3.5v5h-5"/></svg>"##
+            }
+            Icon::Settings => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h8"/><path d="M18 7h2"/><circle cx="15" cy="7" r="2.4"/><path d="M4 17h2"/><path d="M12 17h8"/><circle cx="9" cy="17" r="2.4"/></svg>"##
+            }
+            Icon::Search => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.3-4.3"/></svg>"##
+            }
+            Icon::FolderPlus => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg>"##
+            }
+            Icon::Monitor => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2.6"/><path d="M8 20.5h8M12 16.5v4"/></svg>"##
+            }
+            Icon::Sparkles => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.8l1.7 4.5 4.5 1.7-4.5 1.7L11 16.2l-1.7-4.5L4.8 10l4.5-1.7z"/><path d="M18.2 14.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>"##
+            }
+            Icon::Target => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>"##
+            }
+            Icon::Download => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11.5"/><path d="m7.5 11 4.5 4.5L16.5 11"/><path d="M4.5 20h15"/></svg>"##
+            }
+            Icon::Compass => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m15.8 8.2-2.2 5.4-5.4 2.2 2.2-5.4z"/></svg>"##
+            }
+            Icon::Minimize => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"##
+            }
+            Icon::Maximize => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>"##
+            }
+            Icon::Close => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg>"##
+            }
+        }
+    }
+}
+
+/// 渲染指定图标，颜色跟随 `color`（映射到 SVG `currentColor`）。
+pub(crate) fn icon(kind: Icon, size: f32, color: Rgba) -> Svg {
+    svg(ImageSrc::svg_markup(kind.markup()))
+        .w(px(size))
+        .h(px(size))
+        .text_color(color)
+}

@@ -1,12 +1,17 @@
-//! 主界面外壳：左侧导航 + 页面内容。
+//! 主界面外壳：悬浮导航栏 + 圆角内容面板。
 
+use super::icons::{icon, Icon};
 use super::state::{Page, UiCtx};
 use super::theme::*;
 use super::{clients, home, settings, updates};
 use nsh_core::prelude::*;
 
-/// 侧边栏宽度。
-pub(crate) const SIDEBAR_WIDTH: f32 = 220.0;
+/// 外壳四周留白。
+pub(crate) const SHELL_PADDING: f32 = 14.0;
+/// 侧边导航栏宽度。
+pub(crate) const SIDEBAR_WIDTH: f32 = 76.0;
+/// 导航栏与内容面板间距。
+pub(crate) const CONTENT_GAP: f32 = 10.0;
 
 /// 主界面完整外壳。
 pub(crate) fn shell_view(ctx: &UiCtx) -> View {
@@ -16,177 +21,179 @@ pub(crate) fn shell_view(ctx: &UiCtx) -> View {
         .flex()
         .flex_row()
         .bg(BG)
+        .p(px(SHELL_PADDING))
+        .gap(px(CONTENT_GAP))
         .child(sidebar)
         .child(content)
 }
 
 /// 拆分侧边栏与页面内容，供主界面与导览复用。
 pub(crate) fn shell_parts(ctx: &UiCtx, tour_mode: bool) -> (View, View) {
-    (sidebar(ctx, tour_mode), content(ctx))
+    (sidebar(ctx, tour_mode), content(ctx, !tour_mode))
 }
 
 fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
     let ctx_nav = ctx.clone();
     let nav = dynamic(move || -> Vec<AnyElement> {
         let current = ctx_nav.page.get();
-        vec![
-            nav_item("▶", "启动台", current == Page::Home, tour_mode, {
-                let ctx = ctx_nav.clone();
-                move || ctx.page.set(Page::Home)
-            })
-            .into_element(),
-            nav_item(
-                "▦",
-                "客户端管理",
+        vec![view()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.0))
+            .w_full()
+            .child(nav_item(
+                (Icon::Play, "启动台"),
+                current == Page::Home,
+                tour_mode,
+                {
+                    let ctx = ctx_nav.clone();
+                    move || ctx.go_to_page(Page::Home)
+                },
+            ))
+            .child(nav_item(
+                (Icon::Grid, "客户端"),
                 current == Page::Clients,
                 tour_mode,
                 {
                     let ctx = ctx_nav.clone();
-                    move || ctx.page.set(Page::Clients)
+                    move || ctx.go_to_page(Page::Clients)
                 },
-            )
-            .into_element(),
-            nav_item(
-                "↻",
-                "更新与下载",
+            ))
+            .child(nav_item(
+                (Icon::Refresh, "更新"),
                 current == Page::Updates,
                 tour_mode,
                 {
                     let ctx = ctx_nav.clone();
-                    move || ctx.page.set(Page::Updates)
+                    move || ctx.go_to_page(Page::Updates)
                 },
-            )
-            .into_element(),
-            nav_item("⚙", "设置", current == Page::Settings, tour_mode, {
-                let ctx = ctx_nav.clone();
-                move || ctx.page.set(Page::Settings)
-            })
-            .into_element(),
-        ]
+            ))
+            .into_element()]
     });
-    let ctx_profile = ctx.clone();
+    let ctx_settings = ctx.clone();
+    let settings_item = dynamic(move || -> Vec<AnyElement> {
+        let ctx_click = ctx_settings.clone();
+        vec![nav_item(
+            (Icon::Settings, "设置"),
+            ctx_settings.page.get() == Page::Settings,
+            tour_mode,
+            move || ctx_click.go_to_page(Page::Settings),
+        )
+        .into_element()]
+    });
     view()
         .flex()
         .flex_col()
+        .items_center()
         .w(px(SIDEBAR_WIDTH))
         .h_full()
         .flex_shrink_0()
-        .bg(rgb(0x0b1118))
-        .border_r_1()
-        .border_r_color(BORDER)
-        .px(px(12.0))
-        .py(px(16.0))
-        .gap_3()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .px_2()
-                .child(
-                    text("WORKSPACE")
-                        .font_family(FONT_DISPLAY)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(10.5))
-                        .text_color(MUTED),
-                )
-                .child(badge("本地", CYAN, CYAN_TINT)),
-        )
-        .child(view().flex().flex_col().gap_1().w_full().child(nav))
+        .bg(SURFACE)
+        .border_1()
+        .border_color(BORDER)
+        .rounded_3xl()
+        .py(px(14.0))
+        .px(px(8.0))
+        .gap(px(8.0))
+        .shadow_lg()
+        .child(logo_mark(38.0))
+        .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
+        .child(view().w_full().child(nav))
         .child(view().flex_1())
-        .child(
-            panel()
-                .bg(PANEL)
-                .p(px(12.0))
-                .gap_2()
-                .w_full()
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(view().size(px(7.0)).rounded_full().bg(GREEN))
-                        .child(t_body("本地管理模式", 12.0).text_color(TEXT)),
-                )
-                .child(dynamic(move || -> Vec<AnyElement> {
-                    let name = ctx_profile.launcher.get().player_name;
-                    let text = if name.trim().is_empty() {
-                        "玩家：未设置".to_string()
-                    } else {
-                        format!("玩家：{}", name.trim())
-                    };
-                    vec![t_dim(text, 11.0).into_element()]
-                }))
-                .child(
-                    text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .font_family(FONT_MONO)
-                        .text_size(px(10.0))
-                        .text_color(MUTED),
-                ),
-        )
+        .child(settings_item)
 }
 
 fn nav_item(
-    icon: &'static str,
-    label: &'static str,
+    meta: (Icon, &'static str),
     active: bool,
     tour_mode: bool,
     on_press: impl Fn() + 'static,
 ) -> View {
+    let (kind, label) = meta;
     view()
         .flex()
-        .flex_row()
         .items_center()
-        .gap_3()
-        .w_full()
-        .h(px(46.0))
-        .px_3()
-        .rounded_xl()
-        .bg(if active { CYAN_TINT } else { rgba(0x00000000) })
+        .justify_center()
+        .size(px(48.0))
+        .flex_shrink_0()
+        .rounded_2xl()
+        .bg(if active {
+            ACCENT
+        } else if tour_mode {
+            rgba(0xffffff0f)
+        } else {
+            rgba(0x00000000)
+        })
         .border_1()
-        .border_color(if active { CYAN_LINE } else { rgba(0x00000000) })
+        .border_color(if tour_mode && active {
+            CYAN
+        } else {
+            rgba(0x00000000)
+        })
+        .role(AccessibilityRole::Button)
+        .label(label)
         .on_press(move || {
             if !tour_mode {
                 on_press();
             }
         })
-        .hover(|s| s.bg(PANEL_HOVER))
-        .child(
+        .hover(|s| {
+            if active {
+                s.bg(ACCENT_HOVER)
+            } else {
+                s.bg(rgba(0xffffff12))
+            }
+        })
+        .active(|s| s.scale(0.96))
+        .transition()
+        .duration(MOTION_FAST)
+        .ease_out()
+        .child(icon(kind, 20.0, if active { INK } else { TEXT_SOFT }))
+        .tooltip(
             view()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.0))
+                .px(px(9.0))
+                .py(px(5.0))
                 .rounded_lg()
-                .bg(if active { CYAN } else { PANEL_ALT })
+                .bg(POPUP)
+                .border_1()
+                .border_color(BORDER_STRONG)
                 .child(
-                    text(icon)
-                        .font_family(FONT_ICON)
-                        .text_size(px(12.0))
-                        .text_color(if active { INK } else { TEXT_SOFT }),
-                ),
+                    text(label)
+                        .font_family(FONT_BODY)
+                        .text_size(px(11.5))
+                        .text_color(TEXT),
+                )
+                .into_element(),
         )
-        .child(
-            text(label)
-                .font_family(FONT_BODY)
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_size(px(13.0))
-                .text_color(if active { TEXT } else { TEXT_SOFT }),
-        )
-        .child(view().flex_1())
-        .child(when(active, move || {
-            view().w(px(6.0)).h(px(6.0)).rounded_full().bg(CYAN)
-        }))
 }
 
-fn content(ctx: &UiCtx) -> View {
+fn content(ctx: &UiCtx, animated: bool) -> View {
     let ctx_page = ctx.clone();
+    let page_dynamic = dynamic(move || -> Vec<AnyElement> {
+        let page = ctx_page.page.get();
+        let view = match page {
+            Page::Home => home::home_page(&ctx_page),
+            Page::Clients => clients::clients_page(&ctx_page),
+            Page::Updates => updates::updates_page(&ctx_page),
+            Page::Settings => settings::settings_page(&ctx_page),
+        };
+        vec![view.into_element()]
+    });
+    let body = view()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .child(page_dynamic);
+    let page_area = if animated {
+        let enter = ctx.page_enter;
+        let slide = enter.interpolate(&[0.0, 1.0], &[MOTION_SLIDE, 0.0]);
+        body.bind_opacity(&enter).bind_translate_y(&slide)
+    } else {
+        body
+    };
     view()
         .flex()
         .flex_col()
@@ -194,15 +201,9 @@ fn content(ctx: &UiCtx) -> View {
         .min_w(px(0.0))
         .h_full()
         .overflow_hidden()
-        .bg(BG)
-        .child(dynamic(move || -> Vec<AnyElement> {
-            let page = ctx_page.page.get();
-            let view = match page {
-                Page::Home => home::home_page(&ctx_page),
-                Page::Clients => clients::clients_page(&ctx_page),
-                Page::Updates => updates::updates_page(&ctx_page),
-                Page::Settings => settings::settings_page(&ctx_page),
-            };
-            vec![view.into_element()]
-        }))
+        .bg(SURFACE)
+        .border_1()
+        .border_color(BORDER)
+        .rounded_3xl()
+        .child(page_area)
 }

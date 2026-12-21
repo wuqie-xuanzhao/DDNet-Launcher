@@ -58,37 +58,37 @@ fn tabs_row(ctx: &UiCtx) -> AnyElement {
         let ctx_download = ctx.clone();
         let ctx_existing = ctx.clone();
         let ctx_later = ctx.clone();
-        vec![view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(segmented_option(
-                "下载最新",
-                current == LocateTab::Download,
-                move || {
-                    ctx_download.locate_tab.set(LocateTab::Download);
-                    let target = ctx_download.prepare_target.get_untracked();
-                    ctx_download.request(BackendRequest::ProbeDisk { path: target });
-                },
-            ))
-            .child(segmented_option(
-                "使用已有目录",
-                current == LocateTab::Existing,
-                move || {
-                    ctx_existing.locate_tab.set(LocateTab::Existing);
-                    ctx_existing.validate_result.set(None);
-                    ctx_existing.validating.set(false);
-                },
-            ))
-            .child(segmented_option(
-                "稍后再说",
-                current == LocateTab::Later,
-                move || {
-                    ctx_later.locate_tab.set(LocateTab::Later);
-                },
-            ))
-            .into_element()]
+        vec![segmented_control(
+            360.0,
+            vec![
+                (
+                    "下载最新",
+                    current == LocateTab::Download,
+                    Box::new(move || {
+                        ctx_download.locate_tab.set(LocateTab::Download);
+                        let target = ctx_download.prepare_target.get_untracked();
+                        ctx_download.request(BackendRequest::ProbeDisk { path: target });
+                    }),
+                ),
+                (
+                    "使用已有目录",
+                    current == LocateTab::Existing,
+                    Box::new(move || {
+                        ctx_existing.locate_tab.set(LocateTab::Existing);
+                        ctx_existing.validate_result.set(None);
+                        ctx_existing.validating.set(false);
+                    }),
+                ),
+                (
+                    "稍后再说",
+                    current == LocateTab::Later,
+                    Box::new(move || {
+                        ctx_later.locate_tab.set(LocateTab::Later);
+                    }),
+                ),
+            ],
+        )
+        .into_element()]
     })
 }
 
@@ -100,14 +100,14 @@ fn download_tab(ctx: &UiCtx) -> View {
         .replace('\\', "/");
     panel()
         .w_full()
-        .p(px(22.0))
-        .gap_4()
+        .p(px(24.0))
+        .gap(px(16.0))
         .child(
             view()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(t_body("安装目录", 12.0).text_color(TEXT))
+                .gap(px(5.0))
+                .child(t_body("安装目录", 12.5).text_color(TEXT))
                 .child(t_dim(
                     "默认安装在用户数据目录，也可以填一个不存在的空目录；已有内容的目录不会被覆盖。",
                     11.5,
@@ -181,51 +181,56 @@ fn prepare_status(ctx: &UiCtx) -> Vec<AnyElement> {
         .into_element()];
     };
     if prepare.done {
-        if let Some(error) = &prepare.error {
-            return vec![notice_box(
-                format!("没有准备好 DDNet：{error}"),
-                RED,
-                RED_TINT,
-                rgba(0xff6b7a55),
-            )
-            .into_element()];
-        }
-        if prepare.canceled {
-            return vec![notice_box(
-                "已取消准备，临时文件与 staging 目录已清理。".to_string(),
-                YELLOW,
-                YELLOW_TINT,
-                rgba(0xffc26655),
-            )
-            .into_element()];
-        }
-        let detail = prepare
-            .client
-            .as_ref()
-            .map(|client| {
-                format!(
-                    "{} {} · {}",
-                    client.display_name,
-                    client.version.as_deref().unwrap_or("版本未知"),
-                    client.install_dir
-                )
-            })
-            .unwrap_or_else(|| prepare.detail.clone());
-        return vec![notice_box(
-            format!("已就绪，进入主界面后就能启动。{detail}"),
-            GREEN,
-            GREEN_TINT,
-            rgba(0x58e6aa55),
-        )
-        .into_element()];
+        return vec![prepare_done_notice(&prepare).into_element()];
     }
+    vec![prepare_running_card(ctx, &prepare).into_element()]
+}
+
+fn prepare_done_notice(prepare: &super::state::PrepareUi) -> View {
+    if let Some(error) = &prepare.error {
+        return notice_box(
+            format!("没有准备好 DDNet：{error}"),
+            RED,
+            RED_TINT,
+            rgba(0xff8a8055),
+        );
+    }
+    if prepare.canceled {
+        return notice_box(
+            "已取消准备，临时文件与 staging 目录已清理。".to_string(),
+            YELLOW,
+            YELLOW_TINT,
+            rgba(0xffcc6655),
+        );
+    }
+    let detail = prepare
+        .client
+        .as_ref()
+        .map(|client| {
+            format!(
+                "{} {} · {}",
+                client.display_name,
+                client.version.as_deref().unwrap_or("版本未知"),
+                client.install_dir
+            )
+        })
+        .unwrap_or_else(|| prepare.detail.clone());
+    notice_box(
+        format!("已就绪，进入主界面后就能启动。{detail}"),
+        GREEN,
+        GREEN_TINT,
+        rgba(0x6fe3a155),
+    )
+}
+
+fn prepare_running_card(ctx: &UiCtx, prepare: &super::state::PrepareUi) -> View {
     let ctx_cancel = ctx.clone();
     let progress = prepare.progress;
     let stage = prepare_stage_label(prepare.stage);
-    vec![panel()
-        .bg(PANEL_ALT)
-        .p(px(16.0))
-        .gap_3()
+    panel()
+        .bg(rgba(0xffffff07))
+        .p(px(18.0))
+        .gap(px(12.0))
         .child(
             view()
                 .flex()
@@ -242,14 +247,7 @@ fn prepare_status(ctx: &UiCtx) -> Vec<AnyElement> {
                         .text_color(CYAN),
                 ),
         )
-        .child(progress_bar(
-            {
-                let value = progress;
-                move || value
-            },
-            CYAN,
-            6.0,
-        ))
+        .child(progress_bar(move || progress, CYAN, 6.0))
         .child(
             view()
                 .flex()
@@ -258,12 +256,15 @@ fn prepare_status(ctx: &UiCtx) -> Vec<AnyElement> {
                 .justify_between()
                 .w_full()
                 .gap_3()
-                .child(t_dim(prepare.detail, 12.0).flex_1().number_of_lines(2u32))
+                .child(
+                    t_dim(prepare.detail.clone(), 12.0)
+                        .flex_1()
+                        .number_of_lines(2u32),
+                )
                 .child(btn_quiet(text("取消安装"), move || {
                     ctx_cancel.cancel_prepare()
                 })),
         )
-        .into_element()]
 }
 
 /// 使用已有目录分页。
@@ -271,14 +272,14 @@ fn existing_tab(ctx: &UiCtx) -> View {
     let ctx_input = ctx.clone();
     panel()
         .w_full()
-        .p(px(22.0))
-        .gap_4()
+        .p(px(24.0))
+        .gap(px(16.0))
         .child(
             view()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(t_body("DDNet 客户端目录", 12.0).text_color(TEXT))
+                .gap(px(5.0))
+                .child(t_body("DDNet 客户端目录", 12.5).text_color(TEXT))
                 .child(t_dim(
                     "目录中需要包含 DDNet.exe、storage.cfg 和 data 目录。校验通过后会加入客户端列表并设为默认。",
                     11.5,
@@ -305,7 +306,7 @@ fn existing_tab(ctx: &UiCtx) -> View {
                         format!("目录校验未通过：{error}"),
                         RED,
                         RED_TINT,
-                        rgba(0xff6b7a55),
+                        rgba(0xff8a8055),
                     )
                     .into_element()],
                     Some(Ok(client)) => {
@@ -333,7 +334,7 @@ fn existing_tab(ctx: &UiCtx) -> View {
                             ),
                             warning_color,
                             warning_bg,
-                            rgba(0x58e6aa44),
+                            rgba(0x6fe3a144),
                         )
                         .into_element()]
                     }
@@ -347,7 +348,7 @@ fn later_tab() -> View {
     panel()
         .w_full()
         .p(px(24.0))
-        .gap_4()
+        .gap(px(16.0))
         .child(t_section("先进入主界面也可以"))
         .child(
             t_body(

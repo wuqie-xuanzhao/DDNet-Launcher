@@ -10,25 +10,23 @@ use nsh_core::prelude::*;
 
 /// 设置页面。
 pub(crate) fn settings_page(ctx: &UiCtx) -> View {
-    let ctx_restore = ctx.clone();
-    let ctx_save = ctx.clone();
     view()
         .size_full()
         .flex()
         .flex_col()
-        .px(px(30.0))
-        .pt(px(24.0))
-        .pb(px(18.0))
-        .gap_4()
+        .px(px(32.0))
+        .pt(px(28.0))
+        .pb(px(22.0))
+        .gap(px(18.0))
         .child(
             view()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(t_title("设置", 24.0))
+                .gap(px(5.0))
+                .child(t_title("设置", 28.0))
                 .child(t_body(
                     "调整网络路由、扫描范围、启动行为和高级更新源；修改后点击底部「保存设置」生效。",
-                    12.5,
+                    13.0,
                 )),
         )
         .child(
@@ -53,55 +51,60 @@ pub(crate) fn settings_page(ctx: &UiCtx) -> View {
                         .child(about_section(ctx)),
                 ),
         )
-        .child(
-            panel()
-                .w_full()
-                .bg(rgb(0x0b1118))
-                .p(px(14.0))
-                .px(px(18.0))
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .w_full()
-                        .gap_4()
-                        .child(
-                            t_dim(
-                                "设置写入本地 SQLite；开机自启会同步到 Windows 注册表。",
-                                11.5,
-                            ),
-                        )
-                        .child(
-                            view()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_3()
-                                .child(btn_quiet(
-                                    text("恢复已保存值"),
-                                    move || {
-                                        let snapshot = ctx_restore.snapshot.get_untracked();
-                                        let launcher = ctx_restore.launcher.get_untracked();
-                                        ctx_restore.settings_draft.set(SettingsDraft::from_parts(
-                                            &snapshot.settings,
-                                            &launcher,
-                                        ));
-                                        ctx_restore.settings_dirty.set(false);
-                                        ctx_restore.notify(
-                                            ToastTone::Info,
-                                            "已恢复为上次保存的设置。".to_string(),
-                                        );
-                                    },
-                                ))
-                                .child(btn_primary(
-                                    text("保存设置"),
-                                    move || save_settings(&ctx_save),
-                                )),
-                        ),
-                ),
-        )
+        .child(settings_footer(ctx))
+}
+
+fn settings_footer(ctx: &UiCtx) -> View {
+    let ctx_restore = ctx.clone();
+    let ctx_save = ctx.clone();
+    let ctx_dirty = ctx.clone();
+    panel().w_full().bg(PANEL).p(px(12.0)).px(px(18.0)).child(
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap_4()
+            .child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_1()
+                    .child(t_dim(
+                        "设置写入本地 SQLite；开机自启会同步到 Windows 注册表。",
+                        11.5,
+                    ))
+                    .child(dynamic(move || -> Vec<AnyElement> {
+                        if ctx_dirty.settings_dirty.get() {
+                            vec![badge("有未保存的修改", YELLOW, YELLOW_TINT).into_element()]
+                        } else {
+                            vec![]
+                        }
+                    })),
+            )
+            .child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(btn_quiet(text("恢复已保存值"), move || {
+                        let snapshot = ctx_restore.snapshot.get_untracked();
+                        let launcher = ctx_restore.launcher.get_untracked();
+                        ctx_restore
+                            .settings_draft
+                            .set(SettingsDraft::from_parts(&snapshot.settings, &launcher));
+                        ctx_restore.settings_dirty.set(false);
+                        ctx_restore.notify(ToastTone::Info, "已恢复为上次保存的设置。".to_string());
+                    }))
+                    .child(btn_primary(text("保存设置"), move || {
+                        save_settings(&ctx_save)
+                    })),
+            ),
+    )
 }
 
 fn save_settings(ctx: &UiCtx) {
@@ -136,15 +139,15 @@ fn save_settings(ctx: &UiCtx) {
 fn settings_section(title: &'static str, hint: &'static str, body: impl IntoElement) -> View {
     panel()
         .w_full()
-        .p(px(20.0))
-        .gap_4()
+        .p(px(22.0))
+        .gap(px(14.0))
         .child(
             view()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(5.0))
                 .child(t_section(title))
-                .child(t_dim(hint, 11.5)),
+                .child(t_dim(hint, 12.0)),
         )
         .child(body)
 }
@@ -205,48 +208,52 @@ fn draft_area(
     )
 }
 
-fn network_section(ctx: &UiCtx) -> View {
+fn network_route_selector(ctx: &UiCtx) -> AnyElement {
     let ctx_mode = ctx.clone();
-    let mode_selector = dynamic(move || -> Vec<AnyElement> {
+    dynamic(move || -> Vec<AnyElement> {
         let mode = ctx_mode.settings_draft.get().route_mode;
         let ctx_direct = ctx_mode.clone();
         let ctx_auto = ctx_mode.clone();
         let ctx_proxy = ctx_mode.clone();
-        vec![view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .child(segmented_option(
-                "直连",
-                mode == NetworkRouteMode::Direct,
-                move || {
-                    update_draft(&ctx_direct, |draft| {
-                        draft.route_mode = NetworkRouteMode::Direct;
-                    })
-                },
-            ))
-            .child(segmented_option(
-                "自动检测",
-                mode == NetworkRouteMode::AutoDetect,
-                move || {
-                    update_draft(&ctx_auto, |draft| {
-                        draft.route_mode = NetworkRouteMode::AutoDetect;
-                    })
-                },
-            ))
-            .child(segmented_option(
-                "本地代理",
-                mode == NetworkRouteMode::LocalProxy,
-                move || {
-                    update_draft(&ctx_proxy, |draft| {
-                        draft.route_mode = NetworkRouteMode::LocalProxy;
-                    })
-                },
-            ))
-            .into_element()]
-    });
+        vec![segmented_control(
+            330.0,
+            vec![
+                (
+                    "直连",
+                    mode == NetworkRouteMode::Direct,
+                    Box::new(move || {
+                        update_draft(&ctx_direct, |draft| {
+                            draft.route_mode = NetworkRouteMode::Direct;
+                        })
+                    }),
+                ),
+                (
+                    "自动检测",
+                    mode == NetworkRouteMode::AutoDetect,
+                    Box::new(move || {
+                        update_draft(&ctx_auto, |draft| {
+                            draft.route_mode = NetworkRouteMode::AutoDetect;
+                        })
+                    }),
+                ),
+                (
+                    "本地代理",
+                    mode == NetworkRouteMode::LocalProxy,
+                    Box::new(move || {
+                        update_draft(&ctx_proxy, |draft| {
+                            draft.route_mode = NetworkRouteMode::LocalProxy;
+                        })
+                    }),
+                ),
+            ],
+        )
+        .into_element()]
+    })
+    .into_element()
+}
+
+fn network_section(ctx: &UiCtx) -> View {
+    let mode_selector = network_route_selector(ctx);
     let proxy_branch = {
         let ctx = ctx.clone();
         when(
@@ -265,28 +272,8 @@ fn network_section(ctx: &UiCtx) -> View {
             },
         )
     };
-    let hosts = field_block(
-        "额外信任的下载 host",
-        "每行一个域名，仅作为基线白名单的补充；仍会拒绝私网地址和 IP 直连。",
-        draft_area(
-            ctx,
-            "例如 ghproxy.example.com",
-            72.0,
-            |draft| draft.extra_trusted_hosts.clone(),
-            |draft, value| draft.extra_trusted_hosts = value,
-        ),
-    );
-    let mirrors = field_block(
-        "公共反代前缀",
-        "每行一个前缀，留空时使用内置默认列表。下载时会并发竞速并自动回退。",
-        draft_area(
-            ctx,
-            "例如 https://gh-proxy.example/",
-            72.0,
-            |draft| draft.mirror_prefixes.clone(),
-            |draft, value| draft.mirror_prefixes = value,
-        ),
-    );
+    let hosts = network_hosts_field(ctx);
+    let mirrors = network_mirrors_field(ctx);
     settings_section(
         "网络与下载",
         "只影响启动器自己发起的 manifest、更新检查和安装包下载请求。",
@@ -310,6 +297,34 @@ fn network_section(ctx: &UiCtx) -> View {
                     .child(hosts)
                     .child(mirrors),
             ),
+    )
+}
+
+fn network_hosts_field(ctx: &UiCtx) -> View {
+    field_block(
+        "额外信任的下载 host",
+        "每行一个域名，仅作为基线白名单的补充；仍会拒绝私网地址和 IP 直连。",
+        draft_area(
+            ctx,
+            "例如 ghproxy.example.com",
+            72.0,
+            |draft| draft.extra_trusted_hosts.clone(),
+            |draft, value| draft.extra_trusted_hosts = value,
+        ),
+    )
+}
+
+fn network_mirrors_field(ctx: &UiCtx) -> View {
+    field_block(
+        "公共反代前缀",
+        "每行一个前缀，留空时使用内置默认列表。下载时会并发竞速并自动回退。",
+        draft_area(
+            ctx,
+            "例如 https://gh-proxy.example/",
+            72.0,
+            |draft| draft.mirror_prefixes.clone(),
+            |draft, value| draft.mirror_prefixes = value,
+        ),
     )
 }
 
@@ -374,40 +389,39 @@ fn launch_section(ctx: &UiCtx) -> View {
         let ctx_ask = ctx_close_mode.clone();
         let ctx_exit = ctx_close_mode.clone();
         let ctx_min = ctx_close_mode.clone();
-        vec![view()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .child(segmented_option(
-                "每次询问",
-                behavior == "ask",
-                move || {
-                    update_draft(&ctx_ask, |draft| {
-                        draft.close_behavior = "ask".to_string();
-                    })
-                },
-            ))
-            .child(segmented_option(
-                "直接退出",
-                behavior == "exit",
-                move || {
-                    update_draft(&ctx_exit, |draft| {
-                        draft.close_behavior = "exit".to_string();
-                    })
-                },
-            ))
-            .child(segmented_option(
-                "最小化到后台",
-                behavior == "minimize_to_tray" || behavior == "minimize",
-                move || {
-                    update_draft(&ctx_min, |draft| {
-                        draft.close_behavior = "minimize_to_tray".to_string();
-                    })
-                },
-            ))
-            .into_element()]
+        vec![segmented_control(
+            400.0,
+            vec![
+                (
+                    "每次询问",
+                    behavior == "ask",
+                    Box::new(move || {
+                        update_draft(&ctx_ask, |draft| {
+                            draft.close_behavior = "ask".to_string();
+                        })
+                    }),
+                ),
+                (
+                    "直接退出",
+                    behavior == "exit",
+                    Box::new(move || {
+                        update_draft(&ctx_exit, |draft| {
+                            draft.close_behavior = "exit".to_string();
+                        })
+                    }),
+                ),
+                (
+                    "最小化到后台",
+                    behavior == "minimize_to_tray" || behavior == "minimize",
+                    Box::new(move || {
+                        update_draft(&ctx_min, |draft| {
+                            draft.close_behavior = "minimize_to_tray".to_string();
+                        })
+                    }),
+                ),
+            ],
+        )
+        .into_element()]
     });
     let rows = view()
         .flex()
@@ -751,7 +765,7 @@ fn profile_section(ctx: &UiCtx) -> View {
                         ctx_guide.prepare.set(None);
                         ctx_guide.prepare_target_touched.set(false);
                         ctx_guide.phase.set(UiPhase::Onboarding);
-                        ctx_guide.page.set(super::state::Page::Home);
+                        ctx_guide.go_to_page(super::state::Page::Home);
                         let target = ctx_guide.prepare_target.get_untracked();
                         ctx_guide.request(BackendRequest::ProbeDisk { path: target });
                     }))
@@ -835,7 +849,7 @@ fn about_section(ctx: &UiCtx) -> View {
                         .rounded_xl()
                         .bg(RED_TINT)
                         .border_1()
-                        .border_color(rgba(0xff6b7a55))
+                        .border_color(rgba(0xff8a8055))
                         .child(t_body(format!("检查启动器更新失败：{error}"), 12.0).text_color(RED))
                         .into_element()],
                     Some(Ok(update)) => {
@@ -888,7 +902,7 @@ fn about_section(ctx: &UiCtx) -> View {
                         }
                         vec![panel()
                             .w_full()
-                            .bg(PANEL_ALT)
+                            .bg(rgba(0xffffff07))
                             .p(px(16.0))
                             .gap_3()
                             .children(items)

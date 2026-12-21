@@ -17,8 +17,6 @@ use std::time::Instant;
 /// 顶层阶段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UiPhase {
-    /// 启动加载画面。
-    Splash,
     /// 首次运行引导。
     Onboarding,
     /// 主界面。
@@ -399,6 +397,14 @@ pub(crate) struct UiCtx {
     pub channel: Signal<String>,
     /// 引导页昵称输入。
     pub profile_name: Signal<String>,
+    /// 页面/引导步骤进入动画（0 → 1）。
+    pub page_enter: AnimatedValue,
+    /// 弹窗进入动画（0 → 1）。
+    pub modal_enter: AnimatedValue,
+    /// Toast 进入动画（0 → 1）。
+    pub toast_enter: AnimatedValue,
+    /// 是否已收到首个后端快照。
+    pub snapshot_seen: Stored<bool>,
 }
 
 impl UiCtx {
@@ -411,7 +417,7 @@ impl UiCtx {
             .replace('\\', "/");
         let ctx = Self {
             tx,
-            phase: signal(UiPhase::Splash),
+            phase: signal(UiPhase::Main),
             page: signal(Page::Home),
             snapshot: signal(AppSnapshot::default()),
             launcher: signal(launcher_state),
@@ -443,6 +449,10 @@ impl UiCtx {
             prepare_target_touched: signal(false),
             channel: signal("stable".to_string()),
             profile_name: signal(initial_name),
+            page_enter: animated_value(1.0),
+            modal_enter: animated_value(1.0),
+            toast_enter: animated_value(1.0),
+            snapshot_seen: stored(false),
         };
         (ctx, Rc::new(RefCell::new(rx)))
     }
@@ -469,17 +479,51 @@ impl UiCtx {
             tone,
         }));
         self.toast_at.with(|slot| *slot = Some(Instant::now()));
+        self.toast_enter.set(0.0);
+        let _ = self
+            .toast_enter
+            .timing(1.0, super::theme::MOTION_OVERLAY, Easing::EaseOut);
+    }
+
+    /// 切换主页面并播放入场动画。
+    pub fn go_to_page(&self, page: Page) {
+        if self.page.get_untracked() == page {
+            return;
+        }
+        self.page.set(page);
+        self.play_page_enter();
+    }
+
+    /// 播放页面/引导步骤入场动画。
+    pub fn play_page_enter(&self) {
+        self.page_enter.set(0.0);
+        let _ = self
+            .page_enter
+            .timing(1.0, super::theme::MOTION_PAGE, Easing::EaseOut);
+    }
+
+    /// 播放弹窗入场动画。
+    pub fn play_modal_enter(&self) {
+        self.modal_enter.set(0.0);
+        let _ = self
+            .modal_enter
+            .timing(1.0, super::theme::MOTION_OVERLAY, Easing::EaseOut);
     }
 
     /// 更新并立即持久化启动器状态。
     pub fn update_launcher(&self, update: impl FnOnce(&mut LauncherState)) {
+        let before = self.launcher.get_untracked().onboarding_step;
         self.launcher.update(update);
         let mut state = self.launcher.get_untracked();
         if let Err(error) = state.save(&paths::launcher_state_path()) {
             self.notify(ToastTone::Error, format!("保存启动器状态失败：{error}"));
             return;
         }
+        let step_changed = state.onboarding_step != before;
         self.launcher.set(state);
+        if step_changed {
+            self.play_page_enter();
+        }
     }
 
     /// 把快照写入 UI 状态，必要时同步设置草稿。
@@ -826,6 +870,7 @@ impl UiCtx {
         self.validate_result.set(None);
         self.validating.set(false);
         self.show_add_dialog.set(true);
+        self.play_modal_enter();
     }
 
     /// 校验添加弹窗里的目录。
@@ -906,7 +951,7 @@ impl UiCtx {
     /// 进入导览页并同步导览背景页面。
     pub fn enter_tour_page(&self) {
         let stop = self.launcher.get_untracked().tour_stop;
-        self.page.set(match stop {
+        self.go_to_page(match stop {
             crate::onboarding::TourStop::Home => Page::Home,
             crate::onboarding::TourStop::Clients => Page::Clients,
             crate::onboarding::TourStop::Updates => Page::Updates,
@@ -932,6 +977,7 @@ impl UiCtx {
             }
             "ask" => {
                 self.close_confirm.set(true);
+                self.play_modal_enter();
             }
             _ => super::window_ops::quit_app(),
         }

@@ -25,10 +25,15 @@ fn toast_layer(ctx: &UiCtx) -> AnyElement {
         match ctx.toast.get() {
             Some(toast) => {
                 let ctx_close = ctx.clone();
+                let enter = ctx.toast_enter;
+                let slide = enter.interpolate(&[0.0, 1.0], &[12.0, 0.0]);
                 vec![view()
                     .absolute()
-                    .top(px(64.0))
-                    .right(px(20.0))
+                    .bottom(px(22.0))
+                    .right(px(22.0))
+                    .z_index(141)
+                    .bind_opacity(&enter)
+                    .bind_translate_y(&slide)
                     .child(toast_box(toast, move || {
                         ctx_close.toast.set(None);
                     }))
@@ -40,27 +45,31 @@ fn toast_layer(ctx: &UiCtx) -> AnyElement {
 }
 
 fn toast_box(toast: Toast, on_close: impl Fn() + 'static) -> View {
-    let (accent, background, border) = match toast.tone {
-        ToastTone::Info => (CYAN, rgb(0x0d1820), CYAN_LINE),
-        ToastTone::Success => (GREEN, rgb(0x0c1a15), rgba(0x58e6aa55)),
-        ToastTone::Error => (RED, rgb(0x1b0f12), rgba(0xff6b7a66)),
+    let accent = match toast.tone {
+        ToastTone::Info => CYAN,
+        ToastTone::Success => GREEN,
+        ToastTone::Error => RED,
     };
     view()
         .flex()
         .flex_row()
         .items_center()
-        .gap_3()
+        .gap(px(12.0))
         .max_w(px(420.0))
         .p(px(12.0))
         .px(px(14.0))
-        .rounded_xl()
-        .bg(background)
+        .rounded_2xl()
+        .bg(POPUP)
         .border_1()
-        .border_color(border)
+        .border_color(BORDER_STRONG)
+        .shadow_lg()
         .on_press(on_close)
         .hover(|s| s.bg(PANEL_HOVER))
-        .child(view().w(px(4.0)).h(px(26.0)).rounded_full().bg(accent))
-        .child(t_body(toast.message, 12.0).text_color(TEXT).flex_1())
+        .transition()
+        .duration(MOTION_FAST)
+        .ease_out()
+        .child(view().w(px(4.0)).h(px(24.0)).rounded_full().bg(accent))
+        .child(t_body(toast.message, 12.5).text_color(TEXT).flex_1())
         .child(
             text("关闭")
                 .font_family(FONT_BODY)
@@ -74,7 +83,7 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
     dynamic(move || -> Vec<AnyElement> {
         if ctx.show_add_dialog.get() {
             let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(add_dialog(&ctx), move || {
+            return vec![modal_backdrop(&ctx, add_dialog(&ctx), move || {
                 if !ctx_backdrop.validating.get_untracked() {
                     ctx_backdrop.show_add_dialog.set(false);
                 }
@@ -83,21 +92,23 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
         }
         if let Some(client) = ctx.confirm_remove.get() {
             let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(remove_dialog(&ctx, &client), move || {
+            return vec![modal_backdrop(&ctx, remove_dialog(&ctx, &client), move || {
                 ctx_backdrop.confirm_remove.set(None);
             })
             .into_element()];
         }
         if let Some(record) = ctx.confirm_rollback.get() {
             let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(rollback_dialog(&ctx, &record), move || {
-                ctx_backdrop.confirm_rollback.set(None);
-            })
-            .into_element()];
+            return vec![
+                modal_backdrop(&ctx, rollback_dialog(&ctx, &record), move || {
+                    ctx_backdrop.confirm_rollback.set(None);
+                })
+                .into_element(),
+            ];
         }
         if ctx.close_confirm.get() {
             let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(close_dialog(&ctx), move || {
+            return vec![modal_backdrop(&ctx, close_dialog(&ctx), move || {
                 ctx_backdrop.close_confirm.set(false);
             })
             .into_element()];
@@ -106,7 +117,9 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
     })
 }
 
-fn modal_backdrop(content: View, on_backdrop: impl Fn() + 'static) -> View {
+fn modal_backdrop(ctx: &UiCtx, content: View, on_backdrop: impl Fn() + 'static) -> View {
+    let enter = ctx.modal_enter;
+    let scale = enter.interpolate(&[0.0, 1.0], &[0.97, 1.0]);
     view()
         .absolute()
         .top(px(0.0))
@@ -124,9 +137,41 @@ fn modal_backdrop(content: View, on_backdrop: impl Fn() + 'static) -> View {
                 .left(px(0.0))
                 .right(px(0.0))
                 .bottom(px(0.0))
-                .on_press(on_backdrop),
+                .bg(OVERLAY)
+                .on_press(on_backdrop)
+                .bind_opacity(&enter),
         )
-        .child(content)
+        .child(
+            view()
+                .relative()
+                .z_index(1)
+                .window_drag(false)
+                .bind_opacity(&enter)
+                .bind_scale(&scale)
+                .child(content),
+        )
+}
+
+fn dialog_panel(width: f32) -> View {
+    panel()
+        .window_drag(false)
+        .w(px(width))
+        .bg(POPUP)
+        .border_color(BORDER_STRONG)
+        .rounded_3xl()
+        .p(px(26.0))
+        .gap(px(16.0))
+        .shadow_2xl()
+}
+
+fn dialog_header(label: &'static str) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .child(logo_mark(34.0))
+        .child(t_section(label))
 }
 
 fn add_dialog(ctx: &UiCtx) -> View {
@@ -138,25 +183,12 @@ fn add_dialog(ctx: &UiCtx) -> View {
         ctx_input.validate_result.set(None);
         ctx_input.validating.set(false);
     });
-    panel()
-        .w(px(560.0))
-        .bg(rgb(0x0d141c))
-        .border_color(CYAN_LINE)
-        .p(px(24.0))
-        .gap_4()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(logo_mark(32.0))
-                .child(t_section("添加客户端")),
-        )
-        .child(t_title("添加已有客户端", 20.0))
+    dialog_panel(560.0)
+        .child(dialog_header("添加客户端"))
+        .child(t_title("添加已有客户端", 21.0))
         .child(t_body(
             "填写一个已经存在的 DDNet 客户端目录。启动器只读取目录结构并登记，不会移动或删除文件。",
-            12.5,
+            13.0,
         ))
         .child(
             view()
@@ -164,7 +196,7 @@ fn add_dialog(ctx: &UiCtx) -> View {
                 .flex_col()
                 .gap_2()
                 .w_full()
-                .child(t_body("客户端目录", 12.0).text_color(TEXT))
+                .child(t_body("客户端目录", 12.5).text_color(TEXT))
                 .child(input)
                 .child(t_dim(
                     "目录中需要包含 DDNet.exe（或 ddnet.exe）、storage.cfg 和 data 目录。",
@@ -198,7 +230,7 @@ fn add_dialog(ctx: &UiCtx) -> View {
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .gap_3()
+                .gap(px(10.0))
                 .w_full()
                 .child(btn_secondary(text("取消"), move || {
                     ctx_cancel.show_add_dialog.set(false)
@@ -231,7 +263,7 @@ fn validation_area(ctx: &UiCtx) -> Vec<AnyElement> {
             format!("校验未通过：{error}"),
             RED,
             RED_TINT,
-            rgba(0xff6b7a55),
+            rgba(0xff8a8055),
         )
         .into_element()],
         Some(Ok(client)) => vec![notice_box(
@@ -256,7 +288,7 @@ fn validation_area(ctx: &UiCtx) -> Vec<AnyElement> {
             } else {
                 YELLOW_TINT
             },
-            rgba(0x58e6aa55),
+            rgba(0x6fe3a155),
         )
         .into_element()],
     }
@@ -266,7 +298,7 @@ fn notice_box(message: String, fg: Rgba, bg: Rgba, border: Rgba) -> View {
     view()
         .w_full()
         .p(px(12.0))
-        .rounded_lg()
+        .rounded_xl()
         .bg(bg)
         .border_1()
         .border_color(border)
@@ -277,35 +309,22 @@ fn remove_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> Vie
     let ctx_cancel = ctx.clone();
     let ctx_confirm = ctx.clone();
     let client_id = client.id.clone();
-    panel()
-        .w(px(500.0))
-        .bg(rgb(0x0d141c))
-        .border_color(CYAN_LINE)
-        .p(px(24.0))
-        .gap_4()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(logo_mark(32.0))
-                .child(t_section("移除客户端")),
-        )
-        .child(t_title("移除客户端记录？", 20.0))
+    dialog_panel(520.0)
+        .child(dialog_header("移除客户端"))
+        .child(t_title("移除客户端记录？", 21.0))
         .child(t_body(
             format!(
                 "将把 {}（{}）从启动器列表移除。",
                 client.display_name, client.install_dir
             ),
-            12.5,
+            13.0,
         ))
         .child(notice_box(
             "只移除注册表记录，不会删除磁盘上的客户端文件；如果它原本是默认客户端，默认启动会被清空。"
                 .to_string(),
             YELLOW,
             YELLOW_TINT,
-            rgba(0xffc26655),
+            rgba(0xffcc6655),
         ))
         .child(
             view()
@@ -313,7 +332,7 @@ fn remove_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> Vie
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .gap_3()
+                .gap(px(10.0))
                 .w_full()
                 .child(btn_secondary(text("取消"), move || ctx_cancel.confirm_remove.set(None)))
                 .child(btn_danger(text("移除记录"), move || {
@@ -329,28 +348,15 @@ fn rollback_dialog(ctx: &UiCtx, record: &crate::models::InstallHistoryRecord) ->
     let ctx_cancel = ctx.clone();
     let ctx_confirm = ctx.clone();
     let history_id = record.id.clone();
-    panel()
-        .w(px(500.0))
-        .bg(rgb(0x0d141c))
-        .border_color(CYAN_LINE)
-        .p(px(24.0))
-        .gap_4()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(logo_mark(32.0))
-                .child(t_section("回滚安装")),
-        )
-        .child(t_title("回滚这次安装？", 20.0))
+    dialog_panel(520.0)
+        .child(dialog_header("回滚安装"))
+        .child(t_title("回滚这次安装？", 21.0))
         .child(t_body(
             format!(
                 "将把客户端恢复到安装 v{} 之前的文件状态。回滚前请关闭正在运行的客户端。",
                 record.version
             ),
-            12.5,
+            13.0,
         ))
         .child(notice_box(
             record
@@ -360,7 +366,7 @@ fn rollback_dialog(ctx: &UiCtx, record: &crate::models::InstallHistoryRecord) ->
                 .unwrap_or_else(|| "没有可用的回滚目录。".to_string()),
             YELLOW,
             YELLOW_TINT,
-            rgba(0xffc26655),
+            rgba(0xffcc6655),
         ))
         .child(
             view()
@@ -368,7 +374,7 @@ fn rollback_dialog(ctx: &UiCtx, record: &crate::models::InstallHistoryRecord) ->
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .gap_3()
+                .gap(px(10.0))
                 .w_full()
                 .child(btn_secondary(text("取消"), move || {
                     ctx_cancel.confirm_rollback.set(None)
@@ -386,25 +392,12 @@ fn close_dialog(ctx: &UiCtx) -> View {
     let ctx_cancel = ctx.clone();
     let ctx_min = ctx.clone();
     let ctx_exit = ctx.clone();
-    panel()
-        .w(px(500.0))
-        .bg(rgb(0x0d141c))
-        .border_color(CYAN_LINE)
-        .p(px(24.0))
-        .gap_4()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(logo_mark(32.0))
-                .child(t_section("关闭启动器")),
-        )
-        .child(t_title("要退出启动器吗？", 20.0))
+    dialog_panel(520.0)
+        .child(dialog_header("关闭启动器"))
+        .child(t_title("要退出启动器吗？", 21.0))
         .child(t_body(
             "当前关闭行为设为「每次询问」。可以最小化到后台保留运行中的监控，也可以直接退出。",
-            12.5,
+            13.0,
         ))
         .child(
             view()
@@ -412,7 +405,7 @@ fn close_dialog(ctx: &UiCtx) -> View {
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .gap_3()
+                .gap(px(10.0))
                 .w_full()
                 .child(btn_quiet(text("取消"), move || {
                     ctx_cancel.close_confirm.set(false)
