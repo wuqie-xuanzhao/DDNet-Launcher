@@ -146,8 +146,11 @@ pub struct ClientInstallation {
     pub id: String,
     /// 客户端类型标识，例如 qmclient。
     pub client_id: String,
-    /// 展示给用户的客户端名称。
+    /// 展示给用户的客户端名称（自定义名称优先，否则为识别结果）。
     pub display_name: String,
+    /// 用户手动设置的展示名称；`None` 表示沿用自动识别结果。
+    #[serde(default)]
+    pub custom_name: Option<String>,
     /// 客户端安装目录。
     pub install_dir: String,
     /// 客户端可执行文件路径。
@@ -200,22 +203,6 @@ pub struct ClientInstallation {
     pub last_scanned_at: Option<String>,
 }
 
-/// 表示扫描客户端安装目录时使用的选项。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub struct ScanClientInstallationsOptions {
-    /// 用户显式要求扫描的根目录。
-    #[serde(default)]
-    pub roots: Vec<String>,
-    /// 是否把注册表中已保存的历史路径也纳入扫描。
-    #[serde(default)]
-    pub include_saved_paths: bool,
-    /// 是否包含 health != Ok 的残缺客户端（缺 data 目录、storage.cfg 等）。
-    /// 默认 false：扫描结果只返回结构完整的客户端，避免 QQ 文件夹单文件 exe
-    /// 之类的残缺候选污染列表。前端"显示残缺客户端"开关透传到这里。
-    #[serde(default)]
-    pub include_unhealthy: bool,
-}
-
 /// 表示 manifest 或下载链路的网络路由模式。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -256,10 +243,10 @@ pub struct AppSettings {
     /// 扫描时排除的路径列表。
     #[serde(default)]
     pub scan_excluded_paths: Vec<String>,
-    /// 扫描最多收集多少条候选；None 用默认 (50)。大盘可调高，调试可调低。
+    /// 扫描最多收集多少条候选；None 用默认 (50)。
     #[serde(default)]
     pub scan_max_results: Option<usize>,
-    /// 扫描软超时（秒）；None 用默认 (180)。大盘（HDD 几 T）可调到 600+。
+    /// 扫描软超时（秒）；None 用默认 (180)。常见目录树很大时可调到 600+。
     #[serde(default)]
     pub scan_timeout_secs: Option<u64>,
     /// 启动客户端后是否最小化 Manager 面板。

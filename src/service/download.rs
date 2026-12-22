@@ -64,6 +64,44 @@ impl VerifyProgressSink for BackendVerifySink {
     }
 }
 
+/// 下载启动在途锁守卫：Drop 时释放客户端+渠道键并唤醒等待者。
+struct DownloadStartGuard {
+    starts: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    notify: std::sync::Arc<tokio::sync::Notify>,
+    key: String,
+}
+
+impl Drop for DownloadStartGuard {
+    fn drop(&mut self) {
+        if let Ok(mut starts) = self.starts.lock() {
+            starts.remove(&self.key);
+        }
+        self.notify.notify_one();
+    }
+}
+
+/// 占用一个客户端+渠道的下载启动槽位；槽位已被占用时返回冲突错误。
+fn reserve_download_start(
+    starts: &std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    notify: &std::sync::Arc<tokio::sync::Notify>,
+    key: String,
+) -> Result<DownloadStartGuard, ManagerError> {
+    let mut guard = starts
+        .lock()
+        .map_err(|_| ManagerError::Internal("download start state is poisoned".to_string()))?;
+    if !guard.insert(key.clone()) {
+        return Err(ManagerError::Internal(
+            "该客户端的更新下载已在启动中，请稍候。".to_string(),
+        ));
+    }
+    drop(guard);
+    Ok(DownloadStartGuard {
+        starts: std::sync::Arc::clone(starts),
+        notify: std::sync::Arc::clone(notify),
+        key,
+    })
+}
+
 /// 下载任务后台运行时上下文。
 struct DownloadTaskRuntime {
     events: EventBus,
@@ -88,6 +126,39 @@ impl Backend {
         &self,
         request: StartUpdateDownloadRequest,
     ) -> Result<DownloadJob, ManagerError> {
+        let client_installation_id = request.client_installation_id.clone();
+        let channel = request.channel.clone();
+        // 用客户端+渠道作为在途锁键，覆盖 prepare（网络检查）阶段的重复点击。
+        let start_key = format!("{client_installation_id}\u{1f}{channel}");
+        let _start_guard = loop {
+            match reserve_download_start(
+                &self.download_starts,
+                &self.download_start_notify,
+                start_key.clone(),
+            ) {
+                Ok(guard) => break guard,
+                Err(_) => {
+                    // 另一请求正在 prepare：优先返回它已创建的在途任务，否则等待其完成。
+                    if let Some(existing) = self
+                        .manager
+                        .find_active_update_job(&client_installation_id, &channel)?
+                    {
+                        return Ok(existing);
+                    }
+                    tokio::select! {
+                        _ = self.download_start_notify.notified() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                    }
+                }
+            }
+        };
+        // 若已有在途任务，直接返回现有任务让 UI 聚焦，而不是创建孤儿任务。
+        if let Some(existing) = self
+            .manager
+            .find_active_update_job(&client_installation_id, &channel)?
+        {
+            return Ok(existing);
+        }
         let prepared = self.prepare_update_download_job(request).await?;
         let settings = self.registry.load_app_settings().unwrap_or_default();
         let mirror_prefixes = crate::mirror::resolve_prefixes(&settings.mirror_prefixes);
@@ -98,6 +169,16 @@ impl Backend {
             }
         }
         let job = prepared.job;
+        if let Some(existing) = self
+            .manager
+            .find_active_update_job(&client_installation_id, &channel)?
+        {
+            return Ok(existing);
+        }
+        // 只有版本、资产地址与 sha256 全匹配的 Verified 任务才复用；旧版本不再阻塞新版本下载。
+        if let Some(existing) = self.manager.find_verified_update_job(&job)? {
+            return Ok(existing);
+        }
         self.manager.insert(job.clone())?;
         if let Err(error) = self.registry.upsert_download_job(&job) {
             self.manager.remove(&job.id);
@@ -269,29 +350,28 @@ async fn run_download_loop(runtime: &DownloadTaskRuntime) -> Result<(), ManagerE
     )
     .await;
     result?;
-    let canceled = runtime
-        .manager
-        .get(&runtime.job.id)
-        .ok()
-        .flatten()
-        .is_some_and(|job| job.status == DownloadJobStatus::Canceled);
-    if canceled {
+    if !runtime.manager.begin_verifying(&runtime.job.id)? {
         let _ = std::fs::remove_file(&runtime.job.cache_path);
         return Err(ManagerError::Internal("download canceled".to_string()));
     }
-    runtime.manager.mark_verifying(&runtime.job.id);
     let sink = BackendVerifySink::new(
         runtime.events.clone(),
         runtime.job.client_installation_id.clone(),
     );
-    let verify_result = crate::download::verify::verify_downloaded_file_with_progress(
+    verify_downloaded_file_with_runtime_progress(runtime, &sink)
+}
+
+/// 执行校验并保留 `verifying` 标记，直到成功/失败状态原子落定。
+fn verify_downloaded_file_with_runtime_progress(
+    runtime: &DownloadTaskRuntime,
+    sink: &BackendVerifySink,
+) -> Result<(), ManagerError> {
+    crate::download::verify::verify_downloaded_file_with_progress(
         Path::new(&runtime.job.cache_path),
         &runtime.job.sha256,
         runtime.job.size,
-        &sink,
-    );
-    runtime.manager.clear_verifying(&runtime.job.id);
-    verify_result
+        sink,
+    )
 }
 
 /// 根据结果切换任务状态并广播事件。
@@ -305,18 +385,15 @@ fn handle_download_result(runtime: &DownloadTaskRuntime, result: Result<(), Mana
 /// 下载校验成功：切到 Verified 并广播最终进度与完成事件。
 fn handle_download_success(runtime: &DownloadTaskRuntime) {
     let job_id = runtime.job.id.clone();
-    let Ok(job) = runtime.manager.update(&job_id, |job| {
-        job.status = DownloadJobStatus::Verified;
-        job.downloaded_bytes = job.size;
-        job.error = None;
-    }) else {
+    let Ok(Some(job)) = runtime.manager.complete_verification_verified(&job_id) else {
+        let _ = std::fs::remove_file(&runtime.job.cache_path);
         return;
     };
     if let Err(error) = persist_download_job_snapshot_result(&runtime.registry, &job) {
-        if let Ok(failed) = runtime.manager.update(&job_id, |job| {
-            job.status = DownloadJobStatus::Failed;
-            job.error = Some(error.to_string());
-        }) {
+        if let Ok(Some(failed)) = runtime
+            .manager
+            .fail_download_job(&job_id, &error.to_string())
+        {
             persist_download_job_snapshot(&runtime.registry, &failed);
             runtime.events.emit(AppEvent::DownloadFailed(failed));
         }
@@ -333,19 +410,12 @@ fn handle_download_success(runtime: &DownloadTaskRuntime) {
 /// 下载失败：清理缓存并广播失败事件。
 fn handle_download_failure(runtime: &DownloadTaskRuntime, error: ManagerError) {
     let job_id = runtime.job.id.clone();
-    let canceled = runtime
-        .manager
-        .get(&job_id)
-        .is_ok_and(|job| job.is_some_and(|job| job.status == DownloadJobStatus::Canceled));
     // 取消发生在缓存 finalize 之后时也要删除缓存，避免 UI 声称清理却留下文件。
     let _ = std::fs::remove_file(&runtime.job.cache_path);
-    if canceled {
-        return;
-    }
-    if let Ok(job) = runtime.manager.update(&job_id, |job| {
-        job.status = DownloadJobStatus::Failed;
-        job.error = Some(error.to_string());
-    }) {
+    if let Ok(Some(job)) = runtime
+        .manager
+        .fail_download_job(&job_id, &error.to_string())
+    {
         persist_download_job_snapshot(&runtime.registry, &job);
         runtime.events.emit(AppEvent::DownloadFailed(job));
     }
@@ -508,3 +578,23 @@ pub(crate) fn list_download_job_recoveries_from_registry(
 #[cfg(test)]
 #[path = "../test/commands.rs"]
 mod tests;
+
+#[cfg(test)]
+mod start_guard_tests {
+    use super::*;
+
+    #[test]
+    fn start_guard_blocks_duplicate_until_released() {
+        let starts = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let guard = reserve_download_start(&starts, &notify, "client\u{1f}stable".to_string())
+            .expect("首次占用应成功");
+        let error = reserve_download_start(&starts, &notify, "client\u{1f}stable".to_string())
+            .err()
+            .expect("重复占用应被拒绝");
+        assert!(error.to_string().contains("已在启动中"));
+        drop(guard);
+        reserve_download_start(&starts, &notify, "client\u{1f}stable".to_string())
+            .expect("释放后应可重新占用");
+    }
+}

@@ -138,6 +138,55 @@ impl DownloadManager {
         Ok(())
     }
 
+    /// 查找同一客户端与渠道下真正在途的任务（下载中/待校验/安装中），避免重复启动。
+    pub fn find_active_update_job(
+        &self,
+        client_installation_id: &str,
+        channel: &str,
+    ) -> Result<Option<DownloadJob>, ManagerError> {
+        let jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        Ok(jobs
+            .values()
+            .filter(|job| {
+                job.client_installation_id == client_installation_id
+                    && job.channel == channel
+                    && matches!(
+                        job.status,
+                        DownloadJobStatus::Pending
+                            | DownloadJobStatus::Downloading
+                            | DownloadJobStatus::Installing
+                    )
+            })
+            .max_by(|left, right| left.id.cmp(&right.id))
+            .cloned())
+    }
+
+    /// 查找与本次更新资产完全一致的已校验任务，避免重复下载同一版本。
+    pub fn find_verified_update_job(
+        &self,
+        candidate: &DownloadJob,
+    ) -> Result<Option<DownloadJob>, ManagerError> {
+        let jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        Ok(jobs
+            .values()
+            .filter(|job| {
+                job.status == DownloadJobStatus::Verified
+                    && job.client_installation_id == candidate.client_installation_id
+                    && job.channel == candidate.channel
+                    && job.version == candidate.version
+                    && job.asset_url == candidate.asset_url
+                    && job.sha256 == candidate.sha256
+            })
+            .max_by(|left, right| left.id.cmp(&right.id))
+            .cloned())
+    }
+
     /// 读取指定下载任务。
     pub fn get(&self, job_id: &str) -> Result<Option<DownloadJob>, ManagerError> {
         Ok(self
@@ -169,36 +218,42 @@ impl DownloadManager {
     /// 仅允许取消尚未完成下载的活跃任务；进入校验/安装/完成状态后拒绝取消，
     /// 避免与安装事务并发修改同一任务状态。
     pub fn cancel(&self, job_id: &str) -> Result<DownloadJob, ManagerError> {
-        if self
+        // 统一锁顺序：jobs → verifying，确保“开始校验”和“取消”互斥。
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let verifying = self
             .verifying
             .lock()
-            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?
-            .contains(job_id)
-        {
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        if verifying.contains(job_id) {
             return Err(ManagerError::Internal(
                 "download job is verifying checksum; wait for verification to finish".to_string(),
             ));
         }
-        let job = self.update(job_id, |job| {
-            if matches!(
-                job.status,
-                DownloadJobStatus::Pending | DownloadJobStatus::Downloading
-            ) {
-                job.status = DownloadJobStatus::Canceled;
-            }
-        })?;
-        if job.status != DownloadJobStatus::Canceled {
+        let job = jobs
+            .get_mut(job_id)
+            .ok_or_else(|| ManagerError::NotFound(format!("download job not found: {job_id}")))?;
+        if !matches!(
+            job.status,
+            DownloadJobStatus::Pending | DownloadJobStatus::Downloading
+        ) {
             return Err(ManagerError::Internal(format!(
                 "download job cannot be cancelled in status {:?}",
                 job.status
             )));
         }
+        job.status = DownloadJobStatus::Canceled;
+        let canceled = job.clone();
+        drop(verifying);
+        drop(jobs);
         if let Ok(cancellers) = self.cancellers.lock() {
             if let Some(token) = cancellers.get(job_id) {
                 token.cancel();
             }
         }
-        Ok(job)
+        Ok(canceled)
     }
 
     /// 原子地把任务从 `Verified`/`Failed` 切换为 `Installing`。
@@ -236,18 +291,85 @@ impl DownloadManager {
         Ok(())
     }
 
-    /// 标记任务进入哈希校验阶段，此阶段拒绝取消以免状态与缓存不一致。
-    pub fn mark_verifying(&self, job_id: &str) {
-        if let Ok(mut verifying) = self.verifying.lock() {
-            verifying.insert(job_id.to_string());
+    /// 原子进入哈希校验阶段：任务已取消时返回 `false`，此阶段拒绝取消。
+    pub fn begin_verifying(&self, job_id: &str) -> Result<bool, ManagerError> {
+        let jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let job = jobs
+            .get(job_id)
+            .ok_or_else(|| ManagerError::NotFound(format!("download job not found: {job_id}")))?;
+        if job.status == DownloadJobStatus::Canceled {
+            return Ok(false);
         }
+        if !matches!(
+            job.status,
+            DownloadJobStatus::Pending | DownloadJobStatus::Downloading
+        ) {
+            return Err(ManagerError::Internal(format!(
+                "download job cannot start verification in status {:?}",
+                job.status
+            )));
+        }
+        let mut verifying = self
+            .verifying
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        verifying.insert(job_id.to_string());
+        Ok(true)
     }
 
-    /// 清除任务的哈希校验标记。
-    pub fn clear_verifying(&self, job_id: &str) {
-        if let Ok(mut verifying) = self.verifying.lock() {
-            verifying.remove(job_id);
+    /// 原子完成校验并把任务切到 `Verified`；若期间被取消则返回 `None`。
+    pub fn complete_verification_verified(
+        &self,
+        job_id: &str,
+    ) -> Result<Option<DownloadJob>, ManagerError> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let mut verifying = self
+            .verifying
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let job = jobs
+            .get_mut(job_id)
+            .ok_or_else(|| ManagerError::NotFound(format!("download job not found: {job_id}")))?;
+        verifying.remove(job_id);
+        if job.status == DownloadJobStatus::Canceled {
+            return Ok(None);
         }
+        job.status = DownloadJobStatus::Verified;
+        job.downloaded_bytes = job.size;
+        job.error = None;
+        Ok(Some(job.clone()))
+    }
+
+    /// 原子把未取消任务切到 `Failed` 并清除校验标记；已取消时返回 `None`。
+    pub fn fail_download_job(
+        &self,
+        job_id: &str,
+        error: &str,
+    ) -> Result<Option<DownloadJob>, ManagerError> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let mut verifying = self
+            .verifying
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let job = jobs
+            .get_mut(job_id)
+            .ok_or_else(|| ManagerError::NotFound(format!("download job not found: {job_id}")))?;
+        verifying.remove(job_id);
+        if job.status == DownloadJobStatus::Canceled {
+            return Ok(None);
+        }
+        job.status = DownloadJobStatus::Failed;
+        job.error = Some(error.to_string());
+        Ok(Some(job.clone()))
     }
 
     /// 从内存状态移除任务并释放对应取消令牌。

@@ -45,6 +45,10 @@ fn validate_client_dir_classifies_qmclient_directory_by_name() {
 
     assert_eq!(installation.client_id, "qmclient");
     assert_eq!(installation.display_name, "QmClient");
+    assert_eq!(
+        installation.confidence,
+        crate::models::ClientConfidence::Compatible
+    );
 }
 
 #[test]

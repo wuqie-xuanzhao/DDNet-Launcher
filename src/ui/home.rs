@@ -399,7 +399,7 @@ fn quick_actions(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
                 .child(quick_card(
                     Icon::Search,
                     "扫描本机",
-                    "扫描常见安装位置，必要时回退全盘。",
+                    "扫描常见安装位置（Steam、Games、用户目录与已登记目录），不扫全盘。",
                     move || {
                         ctx_scan.start_scan();
                         ctx_scan.go_to_page(Page::Clients);

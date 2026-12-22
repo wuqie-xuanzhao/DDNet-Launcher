@@ -10,7 +10,7 @@ DDNet Launcher 是面向 DDNet / QmClient 玩家的第三方桌面启动器与�
 
 ### 核心能力
 
-- 客户端管理：识别本机 QmClient、DDNet Vanilla、QmClient Nightly 和其他兼容客户端，支持全盘扫描与手动目录登记。
+- 客户端管理：识别本机 QmClient、DDNet Vanilla、QmClient Nightly 和其他兼容客户端，支持常见安装位置扫描与手动目录登记。
 - 启动管理：保存默认客户端、校验启动路径、启动客户端并检测运行状态。
 - 更新下载：通过自维护 manifest、官网或显式配置的镜像检查更新。
 - 安装管理：下载任务、sha256 校验、解压、安装事务、安装历史与回滚、失败恢复。
@@ -22,7 +22,7 @@ DDNet Launcher 是面向 DDNet / QmClient 玩家的第三方桌面启动器与�
 - 语言：Rust 2021（workspace，MSRV 1.97）
 - 桌面 UI：`nsh`（纯 Rust，`nsh-platform-windows`，GPU/CPU 原生渲染）
 - 运行时：Tokio、Reqwest、Serde、SQLite（`rusqlite`）
-- 其他：`ntfs-search`（本地路径 crate，MFT / USN / WalkDir 扫描）
+- 其他：`walkdir`（常见目录浅层扫描）、`pelite`（PE 版本信息解析）
 - 任务入口：`Makefile`（PowerShell；`check-lint` 通过 Git Bash 运行统一门禁）
 
 ### 目录结构
@@ -37,7 +37,6 @@ DDNet-Launcher/
 │   ├── registry/            # SQLite 注册表、设置、历史与任务恢复
 │   ├── download/            # 下载、校验、解压、竞速与安装事务
 │   └── test/                # 单元 / 集成 / e2e 测试与 fixture
-├── crates/ntfs-search/      # 本地文件系统扫描 crate
 ├── assets/                  # 应用图标
 ├── nsh.json                 # nsh 应用元数据
 ├── theme.json               # 设计令牌参考
@@ -94,7 +93,7 @@ The application has been migrated to pure Rust: the UI is built on `nsh` (`nsh-c
 - Language: Rust 2021 (workspace, MSRV 1.97)
 - Desktop UI: `nsh` (pure Rust, `nsh-platform-windows`)
 - Runtime: Tokio, Reqwest, Serde, SQLite (`rusqlite`)
-- Scanner crate: `ntfs-search` (MFT / USN / WalkDir fallback)
+- Scanner: common-directory shallow scan with `walkdir` (no full-disk enumeration)
 - Task runner: `Makefile` (PowerShell; `check-lint` runs through Git Bash)
 
 ### Development Commands

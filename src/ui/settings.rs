@@ -341,7 +341,7 @@ fn network_mirrors_field(ctx: &UiCtx) -> View {
 fn scan_section(ctx: &UiCtx) -> View {
     settings_section(
         "客户端扫描",
-        "扫描会优先检查常见安装位置，未发现时再按上限回退全盘扫描。",
+        "扫描只检查 Steam、各盘 Games 与用户 Downloads/Desktop/Documents 等常见位置，并对每个目录限制递归深度，不会扫描全盘。",
         view()
             .flex()
             .flex_col()
@@ -376,7 +376,7 @@ fn scan_section(ctx: &UiCtx) -> View {
                     ))
                     .child(field_block(
                         "扫描软超时（秒）",
-                        "留空使用默认值 180。大盘可调到 600 以上。",
+                        "留空使用默认值 180。常见目录树较大时可调到 600 以上。",
                         draft_input(
                             ctx,
                             "180",

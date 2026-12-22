@@ -60,6 +60,7 @@ pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerErr
         id: stable_installation_id(&identity.client_id, &id_seed),
         client_id: identity.client_id,
         display_name: identity.display_name,
+        custom_name: None,
         install_dir,
         executable_path: normalize_path(&executable_path),
         storage_cfg_path: normalize_path(&storage_cfg_path),
@@ -457,7 +458,7 @@ fn confidence_for_identity(identity: &ClientIdentity, health: &ClientHealth) -> 
         IdentitySource::PeMatch(crate::client_catalog::PeMatchStrength::Weak) => {
             ClientConfidence::Compatible
         }
-        IdentitySource::PathMatch => ClientConfidence::Verified,
+        IdentitySource::PathMatch => ClientConfidence::Compatible,
         IdentitySource::Unknown => ClientConfidence::Compatible,
     }
 }
@@ -640,8 +641,8 @@ fn infer_client_identity(
 
 /// 读 PE VS_VERSION_INFO；任何错误（非 PE、资源缺失、解析失败）静默返回 None。
 /// 这样不影响扫描主流程，PE 元信息只是辅助识别手段。
-fn read_pe_version_info_safe(exe_path: &Path) -> Option<ntfs_search::VersionInfo> {
-    ntfs_search::read_version_info(exe_path).ok()
+fn read_pe_version_info_safe(exe_path: &Path) -> Option<crate::pe::VersionInfo> {
+    crate::pe::read_version_info(exe_path).ok()
 }
 
 /// 计算 exe 文件的 SHA-256（小写十六进制）。仅当文件 ≤ EXE_SHA256_MAX_SIZE 时计算，

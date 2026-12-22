@@ -9,6 +9,7 @@ fn serializes_client_installation_with_snake_case_fields_and_ok_health() {
         id: "qmclient-main".to_string(),
         client_id: "qmclient".to_string(),
         display_name: "QmClient".to_string(),
+        custom_name: None,
         install_dir: "D:/Games/QmClient".to_string(),
         executable_path: "D:/Games/QmClient/DDNet.exe".to_string(),
         storage_cfg_path: "D:/Games/QmClient/storage.cfg".to_string(),

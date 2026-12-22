@@ -112,6 +112,95 @@ fn auto_install_guard_accepts_manager_owned_package_kinds() {
 }
 
 #[test]
+fn cancel_is_rejected_during_verification_and_verify_commit_wins() {
+    let manager = DownloadManager::default();
+    let job = test_download_job_for_recovery("job-verify-race", DownloadJobStatus::Downloading);
+    manager.insert(job).expect("任务插入应成功");
+    assert!(manager
+        .begin_verifying("job-verify-race")
+        .expect("进入校验应成功"));
+    let cancel_error = manager
+        .cancel("job-verify-race")
+        .expect_err("校验期间取消应被拒绝");
+    assert!(cancel_error.to_string().contains("verifying"));
+    let verified = manager
+        .complete_verification_verified("job-verify-race")
+        .expect("提交校验应成功")
+        .expect("任务未被取消");
+    assert_eq!(verified.status, DownloadJobStatus::Verified);
+    assert_eq!(verified.downloaded_bytes, verified.size);
+}
+
+#[test]
+fn begin_verifying_returns_false_after_cancel() {
+    let manager = DownloadManager::default();
+    let job =
+        test_download_job_for_recovery("job-cancel-before-verify", DownloadJobStatus::Downloading);
+    manager.insert(job).expect("任务插入应成功");
+    let canceled = manager
+        .cancel("job-cancel-before-verify")
+        .expect("取消应成功");
+    assert_eq!(canceled.status, DownloadJobStatus::Canceled);
+    assert!(!manager
+        .begin_verifying("job-cancel-before-verify")
+        .expect("查询应成功"));
+    let current = manager
+        .get("job-cancel-before-verify")
+        .expect("查询应成功")
+        .expect("任务存在");
+    assert_eq!(current.status, DownloadJobStatus::Canceled);
+}
+
+#[test]
+fn find_active_update_job_matches_client_and_channel() {
+    let manager = DownloadManager::default();
+    let mut job = test_download_job_for_recovery("job-active", DownloadJobStatus::Downloading);
+    job.client_installation_id = "client-a".to_string();
+    job.channel = "stable".to_string();
+    manager.insert(job).expect("任务插入应成功");
+
+    let found = manager
+        .find_active_update_job("client-a", "stable")
+        .expect("查询应成功")
+        .expect("应找到活跃任务");
+    assert_eq!(found.id, "job-active");
+    assert!(manager
+        .find_active_update_job("client-a", "nightly")
+        .expect("查询应成功")
+        .is_none());
+    assert!(manager
+        .find_active_update_job("client-b", "stable")
+        .expect("查询应成功")
+        .is_none());
+}
+
+#[test]
+fn verified_job_reuse_requires_matching_asset() {
+    let manager = DownloadManager::default();
+    let mut verified = test_download_job_for_recovery("job-verified", DownloadJobStatus::Verified);
+    verified.client_installation_id = "client-a".to_string();
+    verified.channel = "stable".to_string();
+    verified.version = "1.0.0".to_string();
+    manager.insert(verified.clone()).expect("任务插入应成功");
+    assert!(manager
+        .find_active_update_job("client-a", "stable")
+        .expect("查询应成功")
+        .is_none());
+
+    let matched = manager
+        .find_verified_update_job(&verified)
+        .expect("查询应成功")
+        .expect("相同版本资产应复用");
+    assert_eq!(matched.id, "job-verified");
+    let mut newer = verified;
+    newer.version = "1.0.1".to_string();
+    assert!(manager
+        .find_verified_update_job(&newer)
+        .expect("查询应成功")
+        .is_none());
+}
+
+#[test]
 fn recover_from_registry_transients_downloading_to_failed() {
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
     let db_path = temp_dir.path().join("ddnet-manager.sqlite");

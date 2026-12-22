@@ -93,6 +93,13 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
             })
             .into_element()];
         }
+        if let Some(client) = ctx.rename_target.get() {
+            let ctx_backdrop = ctx.clone();
+            return vec![modal_backdrop(&ctx, rename_dialog(&ctx, &client), move || {
+                ctx_backdrop.rename_target.set(None);
+            })
+            .into_element()];
+        }
         if let Some(client) = ctx.confirm_remove.get() {
             // 危险确认弹窗不响应遮罩点击，避免误触关闭。
             return vec![modal_backdrop(&ctx, remove_dialog(&ctx, &client), || {}).into_element()];
@@ -176,6 +183,12 @@ fn add_dialog(ctx: &UiCtx) -> View {
         ctx_input.validate_result.set(None);
         ctx_input.validating.set(false);
     });
+    let ctx_name = ctx.clone();
+    let name_input = text_input(
+        ctx.add_dialog_name,
+        "可选：留空则使用自动识别名称",
+        move |value| ctx_name.add_dialog_name.set(value),
+    );
     dialog_panel(560.0)
         .child(dialog_header("添加客户端"))
         .child(t_title("添加已有客户端", 21.0))
@@ -193,6 +206,19 @@ fn add_dialog(ctx: &UiCtx) -> View {
                 .child(input)
                 .child(t_dim(
                     "目录中需要包含 DDNet.exe（或 ddnet.exe）、storage.cfg 和 data 目录。",
+                    11.0,
+                )),
+        )
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .child(t_body("显示名称", 12.5).text_color(TEXT))
+                .child(name_input)
+                .child(t_dim(
+                    "不在内置名单中的客户端会归为自定义客户端；填写名称后可在此重命名并记住。",
                     11.0,
                 )),
         )
@@ -346,6 +372,49 @@ fn notice_box(message: String, fg: Rgba, bg: Rgba, border: Rgba) -> View {
         .border_1()
         .border_color(border)
         .child(t_body(message, 12.0).text_color(fg))
+}
+
+fn rename_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> View {
+    let ctx_cancel = ctx.clone();
+    let ctx_save = ctx.clone();
+    let ctx_input = ctx.clone();
+    let input = text_input(ctx.rename_name, "输入新的显示名称", move |value| {
+        ctx_input.rename_name.set(value);
+    });
+    dialog_panel(520.0)
+        .child(dialog_header("重命名客户端"))
+        .child(t_title("修改显示名称", 21.0))
+        .child(t_body(
+            format!(
+                "为 {}（{}）设置展示名称。只修改启动器内记录，不改动磁盘文件。",
+                client.display_name, client.install_dir
+            ),
+            13.0,
+        ))
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .child(t_body("显示名称", 12.5).text_color(TEXT))
+                .child(input),
+        )
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(10.0))
+                .w_full()
+                .child(btn_secondary(text("取消"), move || {
+                    ctx_cancel.rename_target.set(None)
+                }))
+                .child(btn_primary(text("保存名称"), move || {
+                    ctx_save.save_rename_dialog();
+                })),
+        )
 }
 
 fn remove_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> View {

@@ -5,7 +5,7 @@ use super::backend_bridge::{
 };
 use crate::models::{
     AppSettings, ClientInstallation, ClientUpdateCheck, DownloadJob, InstallHistoryRecord,
-    NetworkRouteConfig, NetworkRouteMode, ScanClientInstallationsOptions,
+    NetworkRouteConfig, NetworkRouteMode,
 };
 use crate::onboarding::LauncherState;
 use crate::paths;
@@ -359,6 +359,8 @@ pub(crate) struct UiCtx {
     pub prepare: Signal<Option<PrepareUi>>,
     /// 当前下载任务。
     pub download: Signal<Option<DownloadJob>>,
+    /// 是否正在请求后端创建下载任务（防止重复点击）。
+    pub download_starting: Signal<bool>,
     /// 客户端更新检查结果。
     pub update_result: Signal<Option<Result<ClientUpdateCheck, String>>>,
     /// 是否正在检查客户端更新。
@@ -401,8 +403,14 @@ pub(crate) struct UiCtx {
     pub confirm_rollback: Signal<Option<InstallHistoryRecord>>,
     /// 添加目录弹窗路径输入。
     pub add_dialog_path: Signal<String>,
+    /// 添加目录弹窗自定义名称输入。
+    pub add_dialog_name: Signal<String>,
     /// 添加目录弹窗是否设为默认。
     pub add_dialog_default: Signal<bool>,
+    /// 待重命名的客户端。
+    pub rename_target: Signal<Option<ClientInstallation>>,
+    /// 重命名弹窗名称输入。
+    pub rename_name: Signal<String>,
     /// Locate 页分页。
     pub locate_tab: Signal<LocateTab>,
     /// Locate 已有目录输入。
@@ -444,6 +452,7 @@ impl UiCtx {
             scan: signal(ScanUi::default()),
             prepare: signal(None),
             download: signal(None),
+            download_starting: signal(false),
             update_result: signal(None),
             update_checking: signal(false),
             app_update: signal(None),
@@ -465,7 +474,10 @@ impl UiCtx {
             confirm_remove: signal(None),
             confirm_rollback: signal(None),
             add_dialog_path: signal(String::new()),
+            add_dialog_name: signal(String::new()),
             add_dialog_default: signal(false),
+            rename_target: signal(None),
+            rename_name: signal(String::new()),
             locate_tab: signal(LocateTab::Download),
             locate_path: signal(String::new()),
             prepare_target: signal(default_target),
@@ -638,73 +650,47 @@ impl UiCtx {
                         crate::service::events::ScanPhase::Started => {
                             "正在准备扫描位置…".to_string()
                         }
-                        crate::service::events::ScanPhase::Priority => {
+                        crate::service::events::ScanPhase::Scanning => {
                             "正在扫描常见安装位置…".to_string()
-                        }
-                        crate::service::events::ScanPhase::Fallback => {
-                            "常见位置未发现，正在扩展全盘扫描…".to_string()
                         }
                     };
                 });
             }
-            ScanProgress::Backend(event) => match event {
-                ntfs_search::ProgressEvent::DriveStarted { root, .. } => {
-                    let root_text = root.to_string_lossy().to_string();
-                    self.scan.update(|scan| {
-                        scan.running = true;
-                        scan.root = root_text.clone();
-                        scan.note = format!("正在扫描 {root_text}");
-                    });
-                }
-                ntfs_search::ProgressEvent::EntriesFound { found } => {
-                    self.scan.update(|scan| {
-                        scan.running = true;
-                        scan.found = found;
-                    });
-                }
-                ntfs_search::ProgressEvent::DriveCompleted {
-                    root,
-                    scanned,
-                    found,
-                } => {
-                    let root_text = root.to_string_lossy().to_string();
-                    self.scan.update(|scan| {
-                        scan.running = true;
-                        scan.root = root_text.clone();
-                        scan.scanned = scan.scanned.saturating_add(scanned);
-                        scan.found = found;
-                        scan.note = format!("{root_text} 完成，累计发现 {} 个候选", scan.found);
-                    });
-                }
-                ntfs_search::ProgressEvent::BackendDowngraded { root, reason, .. } => {
-                    let root_text = root.to_string_lossy().to_string();
-                    self.scan.update(|scan| {
-                        scan.running = true;
-                        scan.root = root_text.clone();
-                        scan.note = format!("{root_text} 改用兼容扫描方式：{reason}");
-                    });
-                }
-                ntfs_search::ProgressEvent::ScanLimitHit { limit_kind, limit } => {
-                    self.scan.update(|scan| {
-                        scan.running = true;
-                        scan.note =
-                            format!("达到扫描上限（{limit_kind:?}：{limit}），将使用已有结果。");
-                    });
-                }
-                ntfs_search::ProgressEvent::DriveSkipped { root, reasons } => {
-                    let root_text = root.to_string_lossy().to_string();
-                    self.scan.update(|scan| {
-                        scan.running = true;
-                        scan.root = root_text.clone();
-                        scan.note = format!("跳过 {root_text}：{}", reasons.join("；"));
-                    });
-                }
-                ntfs_search::ProgressEvent::EntryError { error, .. } => {
-                    self.scan.update(|scan| {
-                        scan.note = format!("部分条目读取失败：{error}");
-                    });
-                }
-            },
+            ScanProgress::DirectoryStarted { root } => {
+                let root_text = root.to_string_lossy().to_string();
+                self.scan.update(|scan| {
+                    scan.running = true;
+                    scan.root = root_text.clone();
+                    scan.note = format!("正在扫描 {root_text}");
+                });
+            }
+            ScanProgress::FoundChanged { found } => {
+                self.scan.update(|scan| {
+                    scan.running = true;
+                    scan.found = found;
+                });
+            }
+            ScanProgress::DirectoryCompleted {
+                root,
+                scanned,
+                found,
+            } => {
+                let root_text = root.to_string_lossy().to_string();
+                self.scan.update(|scan| {
+                    scan.running = true;
+                    scan.root = root_text.clone();
+                    scan.scanned = scan.scanned.saturating_add(scanned);
+                    scan.found = found;
+                    scan.note = format!("{root_text} 完成，累计发现 {found} 个候选");
+                });
+            }
+            ScanProgress::DirectorySkipped { root, reason } => {
+                let root_text = root.to_string_lossy().to_string();
+                self.scan.update(|scan| {
+                    scan.running = true;
+                    scan.note = format!("跳过 {root_text}：{reason}");
+                });
+            }
         }
     }
 
@@ -721,9 +707,7 @@ impl UiCtx {
             scanned: 0,
             note: "正在启动扫描…".to_string(),
         });
-        self.request(BackendRequest::ScanClients {
-            options: ScanClientInstallationsOptions::default(),
-        });
+        self.request(BackendRequest::ScanClients);
     }
 
     /// 发送取消扫描请求。
@@ -737,6 +721,7 @@ impl UiCtx {
     /// 打开添加客户端目录弹窗。
     pub fn open_add_dialog(&self) {
         self.add_dialog_path.set(String::new());
+        self.add_dialog_name.set(String::new());
         self.add_dialog_default.set(false);
         self.validate_result.set(None);
         self.validating.set(false);
@@ -771,13 +756,39 @@ impl UiCtx {
             return;
         }
         let is_default = self.add_dialog_default.get_untracked();
+        let custom_name = self.add_dialog_name.get_untracked().trim().to_string();
         self.upsert_pending.set(Some(UpsertClientTarget::AddDialog));
         self.validating.set(false);
         self.request(BackendRequest::UpsertClient {
             path,
             is_default,
+            custom_name: (!custom_name.is_empty()).then_some(custom_name),
             target: UpsertClientTarget::AddDialog,
         });
+    }
+
+    /// 打开客户端重命名弹窗。
+    pub fn open_rename_dialog(&self, client: &ClientInstallation) {
+        self.rename_name.set(client.display_name.clone());
+        self.rename_target.set(Some(client.clone()));
+        self.play_modal_enter();
+    }
+
+    /// 提交客户端重命名请求。
+    pub fn save_rename_dialog(&self) {
+        let Some(client) = self.rename_target.get_untracked() else {
+            return;
+        };
+        let name = self.rename_name.get_untracked().trim().to_string();
+        if name.is_empty() {
+            self.notify(ToastTone::Error, "客户端名称不能为空。".to_string());
+            return;
+        }
+        self.request(BackendRequest::RenameClient {
+            id: client.id,
+            name,
+        });
+        self.rename_target.set(None);
     }
 
     /// Locate 页校验已有目录。
@@ -810,6 +821,7 @@ impl UiCtx {
         self.request(BackendRequest::UpsertClient {
             path,
             is_default: true,
+            custom_name: None,
             target: UpsertClientTarget::Locate,
         });
     }

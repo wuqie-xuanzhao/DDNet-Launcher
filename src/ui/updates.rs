@@ -308,12 +308,14 @@ fn update_result_view(
                     let ctx_download = ctx.clone();
                     let client_id = client.id.clone();
                     let channel = check.channel.clone();
-                    buttons.push(
+                    buttons.push(if ctx.download_starting.get() {
+                        btn_secondary_disabled(text("正在准备下载…")).into_element()
+                    } else {
                         btn_primary(text("下载更新"), move || {
                             start_download_request(&ctx_download, &client_id, &channel);
                         })
-                        .into_element(),
-                    );
+                        .into_element()
+                    });
                     content.push(
                         t_dim(
                             format!(
@@ -371,6 +373,9 @@ fn update_result_view(
 }
 
 fn start_download_request(ctx: &UiCtx, client_installation_id: &str, channel: &str) {
+    if ctx.download_starting.get_untracked() {
+        return;
+    }
     if ctx.download.get_untracked().is_some_and(|job| {
         matches!(
             job.status,
@@ -387,6 +392,7 @@ fn start_download_request(ctx: &UiCtx, client_installation_id: &str, channel: &s
     }
     let launcher = ctx.launcher.get_untracked();
     let settings = ctx.snapshot.get_untracked().settings;
+    ctx.download_starting.set(true);
     ctx.download.set(None);
     ctx.request(BackendRequest::StartUpdateDownload {
         request: StartUpdateDownloadRequest {

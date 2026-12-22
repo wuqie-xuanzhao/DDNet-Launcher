@@ -269,7 +269,7 @@ pub(crate) fn reg_delete_indicates_value_missing(output: &str) -> bool {
 
 /// 清理旧品牌 `DDNetManager` 自启项，避免升级后新旧两个自启项同时存在。
 #[cfg(target_os = "windows")]
-fn cleanup_legacy_autostart_value() {
+pub(crate) fn cleanup_legacy_autostart_value() {
     let mut command = std::process::Command::new("reg");
     command.args([
         "delete",

@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-RUST_DIRS=("$PROJECT_ROOT/src" "$PROJECT_ROOT/crates")
+RUST_DIRS=("$PROJECT_ROOT/src")
 CARGO_MANIFEST="$PROJECT_ROOT/Cargo.toml"
 CARGO_LOCK="$PROJECT_ROOT/Cargo.lock"
 
@@ -355,7 +355,7 @@ unwrap_warn=0
 while IFS= read -r f; do
     rel="${f#$PROJECT_ROOT/}"
     case "$rel" in
-        src/test/*|crates/*/src/test/*|crates/*/tests/*) continue ;;
+        src/test/*) continue ;;
     esac
     hits=$(awk '
     function clean(line) {

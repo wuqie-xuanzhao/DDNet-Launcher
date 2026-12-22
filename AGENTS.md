@@ -27,7 +27,7 @@ DDNet Launcher 是面向 DDNet / QmClient 玩家的第三方游戏启动器与�
 - **语言**：Rust 2021（workspace，MSRV 1.97）
 - **桌面 UI**：`nsh` 0.10.1（`nsh-core`、`nsh-base`、`nsh-platform-windows`）
 - **运行时**：Tokio、Reqwest、Serde、rusqlite、thiserror、tracing/log
-- **本地扫描**：`crates/ntfs-search`（Windows MFT / USN 与 WalkDir 回退）
+- **常见目录扫描**：`walkdir` 限深扫描常见安装位置（Steam、Games、用户目录与已登记目录），不做全盘枚举
 - **命令编排**：`Makefile`（Windows 下使用 PowerShell）
 - **统一门禁**：`make check-lint` → `bash scripts/check_lint.sh`
 - **目标平台**：Windows 优先；二进制使用 `windows_subsystem = "windows"`，调试构建也不弹控制台。
@@ -94,7 +94,6 @@ DDNet-Launcher/
 │   ├── models.rs            # 领域模型
 │   ├── paths.rs             # 本地路径解析
 │   └── test/                # 单元/集成/e2e 测试与 fixture
-├── crates/ntfs-search/      # 本地文件系统扫描 crate
 ├── assets/                  # 应用图标
 ├── nsh.json                 # nsh 应用元数据
 ├── theme.json               # 设计令牌参考
@@ -132,7 +131,7 @@ DDNet-Launcher/
 - `models.rs` 定义前后端共享领域类型；UI 不重复定义与后端不一致的模型。
 - `registry/` 负责 SQLite 持久化：设置、客户端安装记录、安装历史、下载任务恢复、客户端指纹。
 - `download/` 与 `service/install.rs` 负责下载任务、sha256/大小校验、解压、staging、安装事务、备份/回滚和失败恢复。
-- `client_scan.rs` / `service/scan.rs` 负责扫描编排；`ntfs-search` 是扫描 provider，必须保留 WalkDir 等回退路径，不能成为硬依赖。
+- `client_scan.rs` / `service/scan.rs` 负责扫描编排与识别；扫描只覆盖常见位置与已登记目录并限制递归深度，不进行全盘扫描。
 - `service/system.rs` 负责进程启动、运行状态检测、磁盘探测、快捷方式与自更新检查。
 - 所有文件系统写入必须考虑路径边界、临时文件、原子替换、失败恢复和已有安装不被破坏。
 - 所有下载必须考虑校验、断点/临时文件、取消、失败恢复和镜像/代理路由。

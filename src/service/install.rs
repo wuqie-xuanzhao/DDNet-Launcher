@@ -24,11 +24,13 @@ struct InstallContext {
     cache_dir: PathBuf,
     events: EventBus,
     job_id: String,
+    attempt_id: String,
     job: DownloadJob,
 }
 
 /// 安装历史写入参数。
 struct InstallHistoryInput<'a> {
+    attempt_id: &'a str,
     job: &'a DownloadJob,
     client: &'a ClientInstallation,
     rollback_dir: Option<&'a Path>,
@@ -69,12 +71,18 @@ impl Backend {
                 recovery.cache_state
             )));
         }
+        let attempt_id = format!(
+            "install-{}-{}",
+            job_id,
+            OffsetDateTime::now_utc().unix_timestamp_nanos()
+        );
         let context = InstallContext {
             manager: self.manager.clone(),
             registry: self.registry.clone(),
             cache_dir: self.cache_dir.clone(),
             events: self.events.clone(),
             job_id: job_id.to_string(),
+            attempt_id,
             job,
         };
         // 先原子抢占 Installing 状态，避免双击并发操作同一 staging/rollback 目录。
@@ -143,15 +151,12 @@ fn run_install_blocking(
     client: &mut ClientInstallation,
 ) -> Result<DownloadJob, ManagerError> {
     let cache_path = PathBuf::from(&context.job.cache_path);
-    // 每次尝试使用独立 install id，避免重试时覆盖上一次失败安装留下的回滚备份。
-    let attempt_id = format!(
-        "install-{}-{}",
-        context.job.id,
-        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    // 每次尝试使用独立 install id，避免重试时覆盖上一次失败安装留下的回滚备份与历史记录。
+    let staging_dir = context.cache_dir.join("staging").join(&context.attempt_id);
+    let rollback_dir = crate::download::install::rollback_dir_for(
+        Path::new(&client.install_dir),
+        &context.attempt_id,
     );
-    let staging_dir = context.cache_dir.join("staging").join(&attempt_id);
-    let rollback_dir =
-        crate::download::install::rollback_dir_for(Path::new(&client.install_dir), &attempt_id);
     let package_kind = crate::download::package_kind_for_asset_url(&context.job.asset_url);
     let install_result: Result<(), ManagerError> =
         crate::download::auto_install_guard(package_kind)
@@ -259,6 +264,7 @@ fn finish_install_success(
     let _ = context
         .registry
         .record_install_history(&install_history_record(InstallHistoryInput {
+            attempt_id: &context.attempt_id,
             job: &context.job,
             client,
             rollback_dir: rollback_dir.exists().then_some(rollback_dir),
@@ -275,7 +281,7 @@ fn record_fingerprint_after_install(
     client: &ClientInstallation,
 ) -> Result<(), ManagerError> {
     let exe_path = Path::new(&client.executable_path);
-    let (company, product) = match ntfs_search::read_version_info(exe_path) {
+    let (company, product) = match crate::pe::read_version_info(exe_path) {
         Ok(info) => (info.company_name, info.product_name),
         Err(_) => (None, None),
     };
@@ -308,6 +314,7 @@ fn finish_install_failure(
         let _ = context
             .registry
             .record_install_history(&install_history_record(InstallHistoryInput {
+                attempt_id: &context.attempt_id,
                 job: &context.job,
                 client: &client,
                 rollback_dir,
@@ -336,7 +343,7 @@ fn install_history_record(input: InstallHistoryInput<'_>) -> InstallHistoryRecor
         .filter(|path| path.exists())
         .map(|path| path.to_string_lossy().replace('\\', "/"));
     InstallHistoryRecord {
-        id: format!("install-{}", input.job.id),
+        id: input.attempt_id.to_string(),
         job_id: input.job.id.clone(),
         client_installation_id: input.client.id.clone(),
         client_id: input.job.client_id.clone(),

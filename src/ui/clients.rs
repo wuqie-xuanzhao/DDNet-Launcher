@@ -121,8 +121,7 @@ fn scan_card(ctx: &UiCtx, scan: &super::state::ScanUi) -> View {
     let ctx_cancel = ctx.clone();
     let phase = match scan.phase {
         Some(ScanPhase::Started) => "准备扫描",
-        Some(ScanPhase::Priority) => "快速扫描",
-        Some(ScanPhase::Fallback) => "全盘回退",
+        Some(ScanPhase::Scanning) => "常见位置扫描",
         None => "扫描中",
     };
     let root = if scan.root.is_empty() {
@@ -198,7 +197,7 @@ fn empty_clients(ctx: &UiCtx) -> View {
         .child(t_title("还没有登记客户端", 21.0))
         .child(
             t_body(
-                "运行一次扫描会先检查 Steam、Program Files 和用户目录，必要时再回退全盘扫描；也可以直接添加已有目录。",
+                "运行一次扫描只检查 Steam、各盘 Games 与用户 Downloads/Desktop/Documents 等常见位置（限深，不扫全盘）；也可以直接添加已有目录。",
                 12.5,
             )
             .text_center(),
@@ -334,6 +333,7 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
     let ctx_default = ctx.clone();
     let ctx_launch = ctx.clone();
     let ctx_remove = ctx.clone();
+    let ctx_rename = ctx.clone();
     let client_id = client.id.clone();
     let executable = client.executable_path.clone();
     let can_launch = healthy && client.compatibility.can_launch;
@@ -368,6 +368,12 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
         } else {
             view().into_element()
         })
+        .child(btn_quiet(text("重命名"), {
+            let target = client.clone();
+            move || {
+                ctx_rename.open_rename_dialog(&target);
+            }
+        }))
         .child(btn_quiet(text("移除"), {
             let target = client.clone();
             move || {

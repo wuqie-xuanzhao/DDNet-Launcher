@@ -120,6 +120,35 @@ fn rollback_dir_for_uses_install_parent_to_avoid_cross_volume_rename() {
 }
 
 #[test]
+fn list_rollback_dirs_orders_by_modified_time_not_name() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let install_dir = temp_dir.path().join("QmClient");
+    std::fs::create_dir_all(&install_dir).expect("安装目录应创建成功");
+    let older = temp_dir
+        .path()
+        .join("QmClient.ddnet-manager-rollback-prepare-9999-100");
+    let newer = temp_dir
+        .path()
+        .join("QmClient.ddnet-manager-rollback-install-job-1");
+    std::fs::create_dir_all(&older).expect("旧回滚目录应创建成功");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    std::fs::create_dir_all(&newer).expect("新回滚目录应创建成功");
+
+    let dirs = crate::download::install::list_rollback_dirs_for(&install_dir);
+    let older_modified = std::fs::metadata(&older)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let newer_modified = std::fs::metadata(&newer)
+        .and_then(|meta| meta.modified())
+        .ok();
+    if older_modified == newer_modified {
+        // 粗粒度文件系统无法区分 50ms，跳过时间排序断言避免环境相关误报。
+        return;
+    }
+    assert_eq!(dirs.first(), Some(&newer), "应按修改时间选择最新回滚目录");
+}
+
+#[test]
 fn restore_rollback_replaces_active_install_with_rollback() {
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
     let install_dir = temp_dir.path().join("QmClient");

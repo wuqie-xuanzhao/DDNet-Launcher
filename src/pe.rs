@@ -4,17 +4,33 @@
 //! - VS_FIXEDFILEINFO：二进制版本号（file_version / product_version / 等）
 //! - StringFileInfo：UTF-16 字符串对（CompanyName / ProductName / 等）
 //!
-//! 典型用法：从 DDNet.exe 拿到 CompanyName，判定是官方 DDNet Team 还是第三方。
+//! 典型用法：从 DDNet.exe 拿到 CompanyName 与 ProductName，辅助识别客户端发行方。
 //!
 //! 兼容性：跨平台（pelite 是纯 Rust PE 解析库）。
 
-use crate::options::VersionInfo;
 use std::path::Path;
+
+/// PE VS_VERSION_INFO 资源解析结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VersionInfo {
+    /// CompanyName 字符串。
+    pub company_name: Option<String>,
+    /// ProductName 字符串。
+    pub product_name: Option<String>,
+    /// FileDescription 字符串。
+    pub file_description: Option<String>,
+    /// FileVersion 字符串（StringFileInfo 优先，缺失时取 VS_FIXEDFILEINFO）。
+    pub file_version: Option<String>,
+    /// ProductVersion 字符串（StringFileInfo 优先，缺失时取 VS_FIXEDFILEINFO）。
+    pub product_version: Option<String>,
+    /// OriginalFilename 字符串。
+    pub original_filename: Option<String>,
+}
 
 /// 从 PE 文件读取 VS_VERSION_INFO。
 ///
 /// 失败返回 Err（非 PE / 资源缺失 / pelite 解析失败）。
-/// 调用方按需 fallback（如 FileEntry.size 取文件大小，version_info 设 None）。
+/// 调用方按需 fallback（如 PE 不可用时使用路径匹配）。
 pub fn read_version_info(path: &Path) -> Result<VersionInfo, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     parse_version_info_from_bytes(&bytes)
@@ -38,7 +54,6 @@ pub fn parse_version_info_from_bytes(bytes: &[u8]) -> Result<VersionInfo, String
 
     // 用第一个 translation 的 Language 拿字符串对。
     // 多 translation PE（中英双版）目前取第一个，调用方按业务需求自行 fallback。
-    // v0.2 可加优先级匹配（en-US > zh-CN > first）。
     if let Some(&lang) = version.translation().first() {
         version.strings(lang, |key, value| match key {
             "CompanyName" => vi.company_name = Some(value.to_string()),
@@ -78,14 +93,35 @@ mod tests {
 
     #[test]
     fn rejects_non_pe_bytes() {
-        let bytes = b"not a PE file";
-        assert!(parse_version_info_from_bytes(bytes).is_err());
+        assert!(parse_version_info_from_bytes(b"not a PE file").is_err());
     }
 
     #[test]
     fn rejects_empty_bytes() {
-        let bytes = &[];
-        assert!(parse_version_info_from_bytes(bytes).is_err());
+        assert!(parse_version_info_from_bytes(&[]).is_err());
+    }
+
+    #[test]
+    fn arbitrary_bytes_never_panic() {
+        // 确定性伪随机字节流覆盖解析失败路径，避免依赖外部 fuzz 工具。
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for len in [0usize, 1, 7, 64, 512, 4096] {
+            let mut bytes = Vec::with_capacity(len);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                bytes.push((state >> 33) as u8);
+            }
+            let _ = parse_version_info_from_bytes(&bytes);
+        }
+    }
+
+    #[test]
+    fn mz_prefixed_bytes_never_panic() {
+        let mut bytes = vec![0u8; 256];
+        bytes[0..2].copy_from_slice(b"MZ");
+        let _ = parse_version_info_from_bytes(&bytes);
     }
 
     #[cfg(windows)]
@@ -104,24 +140,5 @@ mod tests {
             "CompanyName should contain 'Microsoft', got: {:?}",
             vi.company_name
         );
-    }
-
-    proptest::proptest! {
-        /// Fuzz：任意字节流不应让 parse_version_info_from_bytes panic。
-        #[test]
-        fn parse_version_info_never_panics(
-            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..4096),
-        ) {
-            let _ = parse_version_info_from_bytes(&bytes);
-        }
-
-        /// Fuzz：以 PE 签名 MZ 起头也不应 panic（pelite 会尝试完整解析）。
-        #[test]
-        fn parse_version_info_with_mz_signature_never_panics(
-            mut bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 64..4096),
-        ) {
-            bytes[0..2].copy_from_slice(b"MZ");
-            let _ = parse_version_info_from_bytes(&bytes);
-        }
     }
 }

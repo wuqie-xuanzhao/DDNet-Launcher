@@ -77,6 +77,8 @@ const LAUNCH_PROBE_TIMEOUT_SECS: u64 = 2;
 pub struct Backend {
     pub(crate) registry: ClientRegistry,
     pub(crate) manager: DownloadManager,
+    pub(crate) download_starts: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    pub(crate) download_start_notify: Arc<tokio::sync::Notify>,
     pub(crate) scan_cancel: Arc<ScanCancelState>,
     pub(crate) prepare_cancel: Arc<PrepareCancelState>,
     pub(crate) cache_dir: PathBuf,
@@ -96,6 +98,21 @@ impl Backend {
         let legacy_database_path = data_root.join(crate::paths::LEGACY_DATABASE_FILE_NAME);
         migrate_legacy_database(&legacy_database_path, &database_path)?;
         let registry = ClientRegistry::open(&database_path)?;
+        #[cfg(target_os = "windows")]
+        {
+            let autostart = registry
+                .load_app_settings()
+                .map(|settings| settings.autostart)
+                .unwrap_or(false);
+            if autostart {
+                // 升级后二进制与自启项已改名，启动时主动刷新登录项，避免等待用户再次保存设置。
+                if let Err(error) = system::set_autostart_registry(true) {
+                    eprintln!("failed to migrate autostart registry entry on startup: {error}");
+                }
+            } else {
+                system::cleanup_legacy_autostart_value();
+            }
+        }
         let manager = DownloadManager::default();
         if let Err(error) = manager.recover_from_registry(&registry) {
             eprintln!("failed to recover download jobs from registry: {error}");
@@ -103,6 +120,8 @@ impl Backend {
         let backend = Self {
             registry,
             manager,
+            download_starts: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            download_start_notify: Arc::new(tokio::sync::Notify::new()),
             scan_cancel: Arc::new(ScanCancelState::default()),
             prepare_cancel: Arc::new(PrepareCancelState::default()),
             cache_dir: cache_dir.to_path_buf(),
@@ -138,10 +157,13 @@ impl Backend {
     }
 
     /// 验证并保存客户端安装记录。
+    ///
+    /// `custom_name` 非空时覆盖自动识别的展示名并记忆为自定义名称。
     pub fn upsert_client_installation(
         &self,
         install_dir: &str,
         is_default: bool,
+        custom_name: Option<&str>,
     ) -> Result<ClientInstallation, ManagerError> {
         let mut client = self.validate_client_dir(Path::new(install_dir))?;
         if client.health != ClientHealth::Ok {
@@ -160,6 +182,31 @@ impl Backend {
             merge_existing_client_state(&mut client, &existing);
         }
         client.is_default = is_default;
+        let custom_name = custom_name.map(str::trim).filter(|name| !name.is_empty());
+        if let Some(name) = custom_name {
+            apply_custom_name(&mut client, name);
+        }
+        self.registry.upsert_client_installation(&client)?;
+        Ok(client)
+    }
+
+    /// 重命名已登记客户端。非空名称持久化为自定义名称。
+    pub fn rename_client_installation(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<ClientInstallation, ManagerError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(ManagerError::Internal("客户端名称不能为空".to_string()));
+        }
+        let mut client = self
+            .registry
+            .client_installation_by_id(id)?
+            .ok_or_else(|| {
+                ManagerError::NotFound(format!("client installation not found: {id}"))
+            })?;
+        apply_custom_name(&mut client, trimmed);
         self.registry.upsert_client_installation(&client)?;
         Ok(client)
     }
@@ -421,25 +468,84 @@ impl Backend {
     }
 }
 
-/// 首次升级到新品牌文件名时复制旧数据库，保留旧文件作为只读备份。
+/// 首次升级到新品牌文件名时用 SQLite `VACUUM INTO` 生成一致快照。
+///
+/// 旧库及其 `-wal` / `-journal` 关联文件先复制到临时库（`-shm` 由 SQLite 重建，
+/// 不直接复制避免共享内存索引陈旧），再导出到临时快照并原子改名；
+/// 原始旧文件保持不变作为备份，避免直接复制主文件丢失未检查点事务。
 fn migrate_legacy_database(legacy: &Path, target: &Path) -> Result<(), ManagerError> {
     if target.exists() || !legacy.exists() {
         return Ok(());
     }
-    let tmp = target.with_extension("sqlite.migrating");
-    let _ = std::fs::remove_file(&tmp);
-    std::fs::copy(legacy, &tmp).map_err(|error| {
-        let _ = std::fs::remove_file(&tmp);
-        ManagerError::Internal(format!("failed to copy legacy database: {error}"))
-    })?;
-    std::fs::rename(&tmp, target).map_err(|error| {
-        let _ = std::fs::remove_file(&tmp);
-        ManagerError::Internal(format!("failed to migrate legacy database: {error}"))
-    })
+    let tmp_db = target.with_extension("sqlite.migrating");
+    let tmp_out = target.with_extension("sqlite.migrating.out");
+    cleanup_migration_temp(&tmp_db, &tmp_out);
+    let result = (|| -> Result<(), ManagerError> {
+        std::fs::copy(legacy, &tmp_db).map_err(|error| {
+            ManagerError::Internal(format!("failed to copy legacy database: {error}"))
+        })?;
+        for suffix in ["-wal", "-journal"] {
+            let source = append_path_suffix(legacy, suffix);
+            if source.exists() {
+                let destination = append_path_suffix(&tmp_db, suffix);
+                std::fs::copy(&source, &destination).map_err(|error| {
+                    ManagerError::Internal(format!(
+                        "failed to copy legacy database sidecar {suffix}: {error}"
+                    ))
+                })?;
+            }
+        }
+        {
+            let connection = rusqlite::Connection::open(&tmp_db).map_err(|error| {
+                ManagerError::Internal(format!("failed to open legacy database copy: {error}"))
+            })?;
+            let output = tmp_out.to_string_lossy().to_string();
+            connection
+                .execute("VACUUM INTO ?1", rusqlite::params![output])
+                .map_err(|error| {
+                    ManagerError::Internal(format!("failed to snapshot legacy database: {error}"))
+                })?;
+        }
+        std::fs::rename(&tmp_out, target).map_err(|error| {
+            ManagerError::Internal(format!("failed to migrate legacy database: {error}"))
+        })
+    })();
+    cleanup_migration_temp(&tmp_db, &tmp_out);
+    result
 }
 
-/// 合并重新验证目录时丢失的运行时状态（启动探测、来源与版本）。
+/// 清理数据库迁移产生的临时库与 SQLite 关联文件。
+fn cleanup_migration_temp(tmp_db: &Path, tmp_out: &Path) {
+    for path in [
+        tmp_db.to_path_buf(),
+        tmp_out.to_path_buf(),
+        append_path_suffix(tmp_db, "-wal"),
+        append_path_suffix(tmp_db, "-shm"),
+        append_path_suffix(tmp_db, "-journal"),
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// 在路径末尾追加 SQLite 关联文件后缀（如 `-wal`）。
+fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
+/// 应用用户自定义展示名称。
+fn apply_custom_name(client: &mut ClientInstallation, name: &str) {
+    client.custom_name = Some(name.to_string());
+    client.display_name = name.to_string();
+}
+
+/// 合并重新验证目录时丢失的运行时状态（自定义名称、启动探测、来源与版本）。
 fn merge_existing_client_state(client: &mut ClientInstallation, existing: &ClientInstallation) {
+    if let Some(custom_name) = existing.custom_name.clone() {
+        client.custom_name = Some(custom_name.clone());
+        client.display_name = custom_name;
+    }
     if client.version.is_none() {
         client.version = existing.version.clone();
     }
@@ -455,32 +561,5 @@ fn merge_existing_client_state(client: &mut ClientInstallation, existing: &Clien
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quick_launch_requires_default_client() {
-        let dir = tempfile::tempdir().expect("临时目录");
-        let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("打开后端");
-        let error = backend
-            .launch_default_client()
-            .expect_err("未设置默认客户端时应拒绝启动");
-        assert!(error.to_string().contains("default client"));
-    }
-
-    #[test]
-    fn migrate_legacy_database_copies_once_without_overwriting_target() {
-        let dir = tempfile::tempdir().expect("临时目录");
-        let legacy = dir.path().join("ddnet-manager.sqlite");
-        let target = dir.path().join("ddnet-launcher.sqlite");
-        std::fs::write(&legacy, b"legacy-db").expect("写入旧数据库");
-
-        migrate_legacy_database(&legacy, &target).expect("迁移旧数据库");
-        assert_eq!(std::fs::read(&target).expect("读取新数据库"), b"legacy-db");
-        assert!(legacy.exists(), "旧数据库应保留作为备份");
-
-        std::fs::write(&target, b"new-db").expect("写入新数据库");
-        migrate_legacy_database(&legacy, &target).expect("不应覆盖已有新数据库");
-        assert_eq!(std::fs::read(&target).expect("读取新数据库"), b"new-db");
-    }
-}
+#[path = "test/service.rs"]
+mod tests;

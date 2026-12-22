@@ -104,7 +104,7 @@ pub const SHA256_BUFFER_SIZE: usize = 256 * 1024;
 /// 调用方实现后在 [`compute_file_sha256_hex_with_progress`] 内部接收读取进度，
 /// 用于 verify 阶段给前端 emit 进度事件（避免校验大文件时 spinner 无反馈）。
 ///
-/// 设计参考 ntfs_search::ProgressSink：trait + 默认 NoopVerifySink 零开销。
+/// 设计参考进度回调 trait（trait + 默认 Noop 实现零开销）。
 pub trait VerifyProgressSink: Send + Sync {
     /// 报告当前读取进度。total 为 0 时表示未知（极端边界，一般不会发生）。
     fn emit(&self, bytes_read: u64, total: u64);

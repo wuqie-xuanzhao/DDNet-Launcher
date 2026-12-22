@@ -283,7 +283,7 @@ fn path_starts_with_install(path: &Path, name: &str) -> bool {
     path.is_dir() && (name.starts_with("install-") || name.starts_with("prepare-"))
 }
 
-/// 枚举某个客户端安装目录对应的所有回滚残留目录，按名称倒序（最新优先）。
+/// 枚举某个客户端安装目录对应的所有回滚残留目录，按修改时间倒序（最新优先）。
 pub(crate) fn list_rollback_dirs_for(install_dir: &Path) -> Vec<PathBuf> {
     let Some(parent) = install_dir.parent() else {
         return Vec::new();
@@ -308,7 +308,13 @@ pub(crate) fn list_rollback_dirs_for(install_dir: &Path) -> Vec<PathBuf> {
                     })
         })
         .collect();
-    dirs.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
+    dirs.sort_by(|left, right| {
+        let left_modified = fs::metadata(left).and_then(|meta| meta.modified()).ok();
+        let right_modified = fs::metadata(right).and_then(|meta| meta.modified()).ok();
+        right_modified
+            .cmp(&left_modified)
+            .then_with(|| right.file_name().cmp(&left.file_name()))
+    });
     dirs
 }
 

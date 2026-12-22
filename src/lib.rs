@@ -28,6 +28,8 @@ pub mod network_route;
 pub mod onboarding;
 /// 本地路径解析。
 pub mod paths;
+/// PE VS_VERSION_INFO 资源解析。
+pub mod pe;
 /// 客户端启动与运行状态检测。
 pub mod process;
 /// SQLite 注册表与持久化。

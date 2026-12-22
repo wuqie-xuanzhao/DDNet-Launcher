@@ -1,17 +1,21 @@
-//! 客户端扫描服务：两阶段扫描常见位置与全盘回退，并实时推送进度。
+//! 客户端扫描服务：只扫描常见安装位置与已记录客户端目录，不进行全盘枚举。
 
 use super::events::{AppEvent, EventBus, ScanPhase, ScanPhaseEvent, ScanProgress};
 use super::Backend;
 use crate::error::ManagerError;
-use crate::models::{ClientHealth, ClientInstallation, ScanClientInstallationsOptions};
+use crate::models::{ClientHealth, ClientInstallation};
 use crate::registry::ClientRegistry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+use walkdir::WalkDir;
 
 /// 默认最多收集的候选数。
 const DEFAULT_SCAN_MAX_RESULTS: usize = 50;
 /// 默认扫描软超时（秒）。
 const DEFAULT_SCAN_TIMEOUT_SECS: u64 = 180;
+/// 常见目录扫描的最大递归深度（根目录为 0，直接子项为 1）。
+const MAX_SCAN_DEPTH: usize = 4;
 
 /// 扫描取消状态：保存 master cancellation token。
 #[derive(Default)]
@@ -54,18 +58,6 @@ impl ScanCancelState {
     }
 }
 
-/// 把 ntfs-search 的进度事件转发到事件总线。
-struct EventScanSink {
-    events: EventBus,
-}
-
-impl ntfs_search::ProgressSink for EventScanSink {
-    fn emit(&self, event: ntfs_search::ProgressEvent) {
-        self.events
-            .emit(AppEvent::ScanProgress(ScanProgress::Backend(event)));
-    }
-}
-
 /// 发送业务层扫描阶段事件。
 fn emit_scan_phase(events: &EventBus, phase: ScanPhase) {
     events.emit(AppEvent::ScanProgress(ScanProgress::Phase(
@@ -79,14 +71,11 @@ impl Backend {
         self.scan_cancel.cancel()
     }
 
-    /// 扫描本机 DDNet 兼容客户端。
+    /// 扫描本机常见位置的 DDNet 兼容客户端。
     ///
-    /// 未指定 roots 时先扫 Steam / Program Files / 用户目录，未达上限再回退全盘。
-    pub async fn scan_clients(
-        &self,
-        options: Option<ScanClientInstallationsOptions>,
-    ) -> Result<Vec<ClientInstallation>, ManagerError> {
-        let options = options.unwrap_or_default();
+    /// 只读取 Steam common、各盘 Games、用户 Downloads/Desktop/Documents 以及已登记
+    /// 客户端目录，限深递归；不会枚举整盘或其他目录。
+    pub async fn scan_clients(&self) -> Result<Vec<ClientInstallation>, ManagerError> {
         let settings = self.registry.load_app_settings()?;
         let excluded: Vec<PathBuf> = settings
             .scan_excluded_paths
@@ -97,7 +86,7 @@ impl Backend {
             .scan_max_results
             .filter(|value| *value > 0)
             .unwrap_or(DEFAULT_SCAN_MAX_RESULTS);
-        let total_timeout = settings
+        let timeout_secs = settings
             .scan_timeout_secs
             .filter(|value| *value > 0)
             .unwrap_or(DEFAULT_SCAN_TIMEOUT_SECS);
@@ -108,243 +97,221 @@ impl Backend {
             ));
         }
         emit_scan_phase(&self.events, ScanPhase::Started);
-        let priority_roots = if options.roots.is_empty() {
-            match tokio::task::spawn_blocking(collect_priority_roots).await {
-                Ok(roots) => roots,
-                Err(error) => {
-                    self.scan_cancel.clear();
-                    return Err(ManagerError::Internal(format!(
-                        "priority_roots join: {error}"
-                    )));
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        let context = TwoPhaseScanContext {
-            backend: self,
-            options: &options,
-            excluded: &excluded,
-            max_results,
-            total_timeout,
-            priority_roots,
-            master_cancel,
-        };
-        let result = run_two_phase_scan(context).await;
+        emit_scan_phase(&self.events, ScanPhase::Scanning);
+        let registry = self.registry.clone();
+        let events = self.events.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            run_local_scan(ScanRunRequest {
+                registry: &registry,
+                events: &events,
+                excluded: &excluded,
+                max_results,
+                timeout_secs,
+                cancel: &master_cancel,
+            })
+        })
+        .await;
         self.scan_cancel.clear();
-        result
+        match result {
+            Ok(outcome) => outcome,
+            Err(error) => Err(ManagerError::Internal(format!("scan join: {error}"))),
+        }
     }
 }
 
-/// 两阶段扫描上下文。
-struct TwoPhaseScanContext<'a> {
-    backend: &'a Backend,
-    options: &'a ScanClientInstallationsOptions,
+/// 单次常见目录扫描的参数。
+struct ScanRunRequest<'a> {
+    registry: &'a ClientRegistry,
+    events: &'a EventBus,
     excluded: &'a [PathBuf],
     max_results: usize,
-    total_timeout: u64,
-    priority_roots: Vec<PathBuf>,
-    master_cancel: CancellationToken,
-}
-
-/// 单次扫描参数。
-struct ScanConfig {
-    roots: Vec<PathBuf>,
-    excluded: Vec<PathBuf>,
-    max_results: usize,
     timeout_secs: u64,
-    include_unhealthy: bool,
-    phase: ScanPhase,
+    cancel: &'a CancellationToken,
 }
 
-/// 单次扫描阶段的结果。
-enum ScanRunOutcome {
-    /// 阶段完成，返回校验后的客户端列表。
-    Found(Vec<ClientInstallation>),
-    /// 阶段超时；调用方保留已找到的结果并继续/结束。
-    TimedOut,
-}
-
-/// 先扫 priority，不足上限再扫 fallback。
-async fn run_two_phase_scan(
-    context: TwoPhaseScanContext<'_>,
-) -> Result<Vec<ClientInstallation>, ManagerError> {
-    let registry = &context.backend.registry;
-    let events = context.backend.events.clone();
-    let mut all: Vec<ClientInstallation> = Vec::new();
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if !context.priority_roots.is_empty() {
-        let phase_timeout = (context.total_timeout / 3).max(1);
-        let outcome = run_scan(
-            ScanConfig {
-                roots: context.priority_roots.clone(),
-                excluded: context.excluded.to_vec(),
-                max_results: context.max_results,
-                timeout_secs: phase_timeout,
-                include_unhealthy: context.options.include_unhealthy,
-                phase: ScanPhase::Priority,
-            },
-            registry,
-            &events,
-            context.master_cancel.clone(),
-        )
-        .await?;
-        match outcome {
-            ScanRunOutcome::Found(found) => {
-                for item in found {
-                    if seen.insert(item.id.clone()) {
-                        upsert_scan_hit(registry, &item, "priority");
-                        all.push(item);
-                    }
-                }
-            }
-            ScanRunOutcome::TimedOut => {
-                events.emit(AppEvent::ScanTimedOut {
-                    phase: ScanPhase::Priority,
-                });
-            }
-        }
-        if all.len() >= context.max_results {
-            return Ok(all);
-        }
+/// 执行一次常见目录扫描并校验候选目录。
+fn run_local_scan(request: ScanRunRequest<'_>) -> Result<Vec<ClientInstallation>, ManagerError> {
+    if request.cancel.is_cancelled() {
+        return Err(scan_canceled_error());
     }
-    let mut roots: Vec<PathBuf> = if context.options.roots.is_empty() {
-        collect_default_drive_roots()
-    } else {
-        context.options.roots.iter().map(PathBuf::from).collect()
+    let roots = collect_scan_roots(request.registry)?;
+    let deadline = Instant::now() + Duration::from_secs(request.timeout_secs.max(1));
+    let mut walker = ScanWalker {
+        excluded: request.excluded,
+        deadline,
+        cancel: request.cancel,
+        events: request.events,
+        max_results: request.max_results,
+        candidates: Vec::new(),
     };
-    if context.options.include_saved_paths {
-        roots.extend(
-            registry
-                .list_client_installations()?
-                .into_iter()
-                .filter_map(|c| PathBuf::from(c.install_dir).parent().map(PathBuf::from)),
-        );
-    }
-    if context.master_cancel.is_cancelled() {
-        return Err(ntfs_search::ScanError::Cancelled.into());
-    }
-    let outcome = run_scan(
-        ScanConfig {
-            roots,
-            excluded: context.excluded.to_vec(),
-            max_results: context.max_results,
-            timeout_secs: context.total_timeout.max(1),
-            include_unhealthy: context.options.include_unhealthy,
-            phase: ScanPhase::Fallback,
-        },
-        registry,
-        &events,
-        context.master_cancel.clone(),
-    )
-    .await?;
-    match outcome {
-        ScanRunOutcome::Found(found) => {
-            for item in found {
-                if seen.insert(item.id.clone()) {
-                    upsert_scan_hit(registry, &item, "fallback");
-                    all.push(item);
-                }
+    let mut timed_out = false;
+    for root in &roots {
+        if request.cancel.is_cancelled() {
+            return Err(scan_canceled_error());
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            break;
+        }
+        match walker.walk_root(root) {
+            WalkStop::Completed => {}
+            WalkStop::LimitReached => break,
+            WalkStop::TimedOut => {
+                timed_out = true;
+                break;
             }
-        }
-        ScanRunOutcome::TimedOut => {
-            events.emit(AppEvent::ScanTimedOut {
-                phase: ScanPhase::Fallback,
-            });
+            WalkStop::Canceled => return Err(scan_canceled_error()),
         }
     }
-    if context.master_cancel.is_cancelled() {
-        return Err(ntfs_search::ScanError::Cancelled.into());
+    if timed_out {
+        request.events.emit(AppEvent::ScanTimedOut {
+            phase: ScanPhase::Scanning,
+        });
     }
-    all.sort_by(|a, b| a.install_dir.cmp(&b.install_dir));
-    Ok(all)
+    validate_candidates(&walker.candidates, request.registry, request.excluded)
 }
 
-/// 单次扫描：调用 ntfs-search 并把路径转成客户端记录。
-async fn run_scan(
-    config: ScanConfig,
-    registry: &ClientRegistry,
-    events: &EventBus,
-    cancel: CancellationToken,
-) -> Result<ScanRunOutcome, ManagerError> {
-    emit_scan_phase(events, config.phase);
-    if cancel.is_cancelled() {
-        return Err(ntfs_search::ScanError::Cancelled.into());
+fn scan_canceled_error() -> ManagerError {
+    ManagerError::Internal("scan cancelled by user".to_string())
+}
+
+/// 常见目录扫描器状态。
+struct ScanWalker<'a> {
+    excluded: &'a [PathBuf],
+    deadline: Instant,
+    cancel: &'a CancellationToken,
+    events: &'a EventBus,
+    max_results: usize,
+    candidates: Vec<PathBuf>,
+}
+
+impl ScanWalker<'_> {
+    /// 扫描单个根目录，命中 `DDNet.exe`/`ddnet.exe` 时记录其父目录。
+    fn walk_root(&mut self, root: &Path) -> WalkStop {
+        let root_path = root.to_path_buf();
+        if is_excluded_path(root, self.excluded) {
+            self.events
+                .emit(AppEvent::ScanProgress(ScanProgress::DirectorySkipped {
+                    root: root_path,
+                    reason: "命中排除路径".to_string(),
+                }));
+            return WalkStop::Completed;
+        }
+        self.events
+            .emit(AppEvent::ScanProgress(ScanProgress::DirectoryStarted {
+                root: root_path.clone(),
+            }));
+        let mut root_scanned = 0usize;
+        let mut stop = WalkStop::Completed;
+        let walker = WalkDir::new(root)
+            .max_depth(MAX_SCAN_DEPTH)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| !is_excluded_path(entry.path(), self.excluded));
+        for entry in walker {
+            if self.cancel.is_cancelled() {
+                stop = WalkStop::Canceled;
+                break;
+            }
+            if Instant::now() >= self.deadline {
+                stop = WalkStop::TimedOut;
+                break;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    if let Some(path) = error.path() {
+                        self.events
+                            .emit(AppEvent::ScanProgress(ScanProgress::DirectorySkipped {
+                                root: path.to_path_buf(),
+                                reason: error.to_string(),
+                            }));
+                    }
+                    continue;
+                }
+            };
+            root_scanned = root_scanned.saturating_add(1);
+            if !entry.file_type().is_file() || !is_ddnet_executable_name(entry.file_name()) {
+                continue;
+            }
+            if let Some(parent) = entry.path().parent() {
+                self.candidates.push(parent.to_path_buf());
+            }
+            self.events
+                .emit(AppEvent::ScanProgress(ScanProgress::FoundChanged {
+                    found: self.candidates.len(),
+                }));
+            if self.candidates.len() >= self.max_results {
+                stop = WalkStop::LimitReached;
+                break;
+            }
+        }
+        self.events
+            .emit(AppEvent::ScanProgress(ScanProgress::DirectoryCompleted {
+                root: root_path,
+                scanned: root_scanned,
+                found: self.candidates.len(),
+            }));
+        stop
     }
-    let opts = ntfs_search::NtfsScanOptions::new(|name| {
+}
+
+/// 单根目录扫描的终止原因。
+enum WalkStop {
+    Completed,
+    LimitReached,
+    TimedOut,
+    Canceled,
+}
+
+fn is_ddnet_executable_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
         ["DDNet.exe", "ddnet.exe"]
             .iter()
             .any(|expected| name.eq_ignore_ascii_case(expected))
     })
-    .with_roots(config.roots)
-    .with_max_results(config.max_results)
-    .with_timeout(std::time::Duration::from_secs(config.timeout_secs.max(1)));
-    let progress: std::sync::Arc<dyn ntfs_search::ProgressSink> =
-        std::sync::Arc::new(EventScanSink {
-            events: events.clone(),
-        });
-    let entries =
-        match ntfs_search::find_files(opts, std::sync::Arc::clone(&progress), cancel.clone()).await
+}
+
+/// 校验候选目录并返回结构完整的客户端安装记录。
+fn validate_candidates(
+    candidates: &[PathBuf],
+    registry: &ClientRegistry,
+    excluded: &[PathBuf],
+) -> Result<Vec<ClientInstallation>, ManagerError> {
+    let mut installations = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for parent in candidates {
+        if crate::client_scan::is_local_smoke_tmp_path(parent) || is_excluded_path(parent, excluded)
         {
-            Ok(entries) => entries,
-            Err(ntfs_search::ScanError::Timeout) => return Ok(ScanRunOutcome::TimedOut),
-            Err(error) => return Err(error.into()),
-        };
-    if cancel.is_cancelled() {
-        return Err(ntfs_search::ScanError::Cancelled.into());
-    }
-    let registry = registry.clone();
-    let excluded = config.excluded;
-    let include_unhealthy = config.include_unhealthy;
-    let progress_for_validation = progress;
-    let installations = tokio::task::spawn_blocking(move || -> Vec<ClientInstallation> {
-        let mut installations = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for entry in entries {
-            let Some(parent) = entry.path.parent() else {
-                continue;
-            };
-            if crate::client_scan::is_local_smoke_tmp_path(parent) {
-                continue;
-            }
-            if is_excluded_path(parent, &excluded) {
-                continue;
-            }
-            let mut installation = match crate::client_scan::validate_client_dir(parent) {
-                Ok(installation) => installation,
-                Err(error) => {
-                    progress_for_validation.emit(ntfs_search::ProgressEvent::EntryError {
-                        path: Some(parent.to_path_buf()),
-                        error: error.to_string(),
-                    });
-                    continue;
-                }
-            };
-            if !include_unhealthy && installation.health != ClientHealth::Ok {
-                continue;
-            }
-            if let Err(error) =
-                upgrade_identity_with_registry_fingerprint(&mut installation, &registry)
-            {
-                progress_for_validation.emit(ntfs_search::ProgressEvent::EntryError {
-                    path: Some(parent.to_path_buf()),
-                    error: error.to_string(),
-                });
-            }
-            if seen.insert(installation.id.clone()) {
-                installations.push(installation);
-            }
+            continue;
         }
-        installations.sort_by(|a, b| a.install_dir.cmp(&b.install_dir));
-        installations
-    })
-    .await
-    .map_err(|error| ManagerError::Internal(format!("scan validation join: {error}")))?;
-    Ok(ScanRunOutcome::Found(installations))
+        let Ok(mut installation) = crate::client_scan::validate_client_dir(parent) else {
+            continue;
+        };
+        if installation.health != ClientHealth::Ok {
+            continue;
+        }
+        if let Err(error) = upgrade_identity_with_registry_fingerprint(&mut installation, registry)
+        {
+            eprintln!(
+                "[scan] fingerprint lookup failed for {}: {error}",
+                installation.install_dir
+            );
+        }
+        let merged = upsert_scan_hit(registry, &installation, "common");
+        if seen.insert(merged.id.clone()) {
+            installations.push(merged);
+        }
+    }
+    installations.sort_by(|a, b| a.install_dir.cmp(&b.install_dir));
+    Ok(installations)
 }
 
 /// 判断候选目录是否命中排除路径（包含其子目录，Windows 下大小写不敏感）。
-fn is_excluded_path(path: &std::path::Path, excluded: &[PathBuf]) -> bool {
+fn is_excluded_path(path: &Path, excluded: &[PathBuf]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
     let normalized = crate::client_scan::normalize_for_compare(path);
     excluded.iter().any(|item| {
         let excluded_path = crate::client_scan::normalize_for_compare(item);
@@ -381,224 +348,133 @@ fn upgrade_identity_with_registry_fingerprint(
     Ok(())
 }
 
-/// 扫描命中落库，保留已有默认标记与启动探测状态。
-fn upsert_scan_hit(registry: &ClientRegistry, installation: &ClientInstallation, label: &str) {
+/// 合并扫描结果与已有记录：保留默认标记、用户自定义名称与启动探测状态。
+fn merge_scan_hit(
+    existing: Option<&ClientInstallation>,
+    installation: &ClientInstallation,
+) -> ClientInstallation {
+    let mut to_upsert = installation.clone();
+    let Some(existing) = existing else {
+        return to_upsert;
+    };
+    to_upsert.is_default = existing.is_default;
+    if to_upsert.version.is_none() {
+        to_upsert.version = existing.version.clone();
+    }
+    if existing.manager_owned {
+        to_upsert.manager_owned = true;
+        to_upsert.install_source = existing.install_source.clone();
+    }
+    if existing.compatibility.launch_verified {
+        to_upsert.compatibility.launch_verified = true;
+        to_upsert.compatibility.last_launch_result =
+            existing.compatibility.last_launch_result.clone();
+        to_upsert.compatibility.status = crate::models::CompatibilityStatus::Verified;
+    }
+    if let Some(custom_name) = existing.custom_name.clone() {
+        to_upsert.display_name = custom_name.clone();
+        to_upsert.custom_name = Some(custom_name);
+    }
+    to_upsert
+}
+
+/// 扫描命中落库，保留已有默认标记、自定义名称与启动探测状态。
+fn upsert_scan_hit(
+    registry: &ClientRegistry,
+    installation: &ClientInstallation,
+    label: &str,
+) -> ClientInstallation {
     if installation.health != ClientHealth::Ok {
-        return;
+        return installation.clone();
     }
     let existing = registry
         .client_installation_by_id(&installation.id)
         .ok()
         .flatten();
-    let keep_default = existing.as_ref().is_some_and(|client| client.is_default);
-    let mut to_upsert = installation.clone();
-    to_upsert.is_default = keep_default;
-    if let Some(existing) = existing {
-        if to_upsert.version.is_none() {
-            to_upsert.version = existing.version;
-        }
-        if existing.manager_owned {
-            to_upsert.manager_owned = true;
-            to_upsert.install_source = existing.install_source;
-        }
-        if existing.compatibility.launch_verified {
-            to_upsert.compatibility.launch_verified = true;
-            to_upsert.compatibility.last_launch_result = existing.compatibility.last_launch_result;
-            to_upsert.compatibility.status = crate::models::CompatibilityStatus::Verified;
-        }
-    }
+    let to_upsert = merge_scan_hit(existing.as_ref(), installation);
     if let Err(error) = registry.upsert_client_installation(&to_upsert) {
         eprintln!(
             "[scan] {label} upsert failed for {}: {error}",
             installation.install_dir
         );
     }
+    to_upsert
 }
 
-/// 优先扫描位置：Steam、Program Files、用户目录与各盘 Games。
-fn collect_priority_roots() -> Vec<PathBuf> {
+/// 扫描根目录：常见安装位置 + 注册表已保存的客户端目录。
+fn collect_scan_roots(registry: &ClientRegistry) -> Result<Vec<PathBuf>, ManagerError> {
+    let mut roots = collect_common_roots();
+    for client in registry.list_client_installations()? {
+        push_existing_dir(&mut roots, PathBuf::from(client.install_dir));
+    }
+    Ok(roots)
+}
+
+/// 收集常见安装位置（只读目录存在性，不递归磁盘）。
+fn collect_common_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    let push = |roots: &mut Vec<PathBuf>, path: PathBuf| {
-        if path.is_dir() && !roots.contains(&path) {
-            roots.push(path);
-        }
-    };
     #[cfg(windows)]
     {
-        push(
-            &mut roots,
-            PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common"),
-        );
-        push(
-            &mut roots,
-            PathBuf::from(r"C:\Program Files\Steam\steamapps\common"),
-        );
         for letter in b'C'..=b'Z' {
-            push(
-                &mut roots,
-                PathBuf::from(format!("{}:\\Steam\\steamapps\\common", letter as char)),
-            );
-        }
-        for env in ["ProgramFiles", "ProgramFiles(x86)"] {
-            if let Some(path) = std::env::var_os(env) {
-                push(&mut roots, PathBuf::from(path));
+            let drive = letter as char;
+            for suffix in [
+                "\\Steam\\steamapps\\common",
+                "\\Program Files (x86)\\Steam\\steamapps\\common",
+                "\\Program Files\\Steam\\steamapps\\common",
+                "\\Games",
+            ] {
+                push_existing_dir(&mut roots, PathBuf::from(format!("{drive}:{suffix}")));
             }
         }
         if let Some(profile) = std::env::var_os("USERPROFILE") {
             let user = PathBuf::from(profile);
             for sub in ["Downloads", "Desktop", "Documents", "Games"] {
-                push(&mut roots, user.join(sub));
+                push_existing_dir(&mut roots, user.join(sub));
             }
-        }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            push(&mut roots, PathBuf::from(local));
-        }
-        for letter in b'C'..=b'Z' {
-            push(
-                &mut roots,
-                PathBuf::from(format!("{}:\\Games", letter as char)),
-            );
         }
     }
     #[cfg(target_os = "linux")]
     {
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
-            push(&mut roots, home.join(".steam/steam/steamapps/common"));
-            push(&mut roots, home.join(".local/share/Steam/steamapps/common"));
+            push_existing_dir(&mut roots, home.join(".steam/steam/steamapps/common"));
+            push_existing_dir(&mut roots, home.join(".local/share/Steam/steamapps/common"));
             for sub in ["Games", "Downloads", "Desktop"] {
-                push(&mut roots, home.join(sub));
+                push_existing_dir(&mut roots, home.join(sub));
             }
-        }
-        for path in ["/usr/share", "/usr/local/share", "/opt"] {
-            push(&mut roots, PathBuf::from(path));
         }
     }
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
-            push(
+            push_existing_dir(
                 &mut roots,
                 home.join("Library/Application Support/Steam/steamapps/common"),
             );
-            push(&mut roots, home.join("Applications"));
-            push(&mut roots, home.join("Games"));
-            push(&mut roots, home.join("Downloads"));
-            push(&mut roots, home.join("Desktop"));
+            for sub in ["Applications", "Games", "Downloads", "Desktop"] {
+                push_existing_dir(&mut roots, home.join(sub));
+            }
         }
-        push(&mut roots, PathBuf::from("/Applications"));
+        push_existing_dir(&mut roots, PathBuf::from("/Applications"));
     }
     roots
 }
 
-/// 默认盘符根目录（C 盘固定，其他盘存在才加入）。
-fn collect_default_drive_roots() -> Vec<PathBuf> {
-    let mut roots = vec![PathBuf::from("C:\\")];
-    #[cfg(windows)]
-    {
-        for letter in b'D'..=b'Z' {
-            let path = PathBuf::from(format!("{}:\\", letter as char));
-            if path.exists() {
-                roots.push(path);
-            }
-        }
+/// 目录存在且未加入时追加到扫描根列表（按归一化路径去重）。
+fn push_existing_dir(roots: &mut Vec<PathBuf>, path: PathBuf) {
+    if !path.is_dir() {
+        return;
     }
-    #[cfg(not(windows))]
-    {
-        roots.clear();
-        roots.push(PathBuf::from("/"));
+    let normalized = crate::client_scan::normalize_for_compare(&path);
+    let duplicate = roots
+        .iter()
+        .any(|root| crate::client_scan::normalize_for_compare(root) == normalized);
+    if !duplicate {
+        roots.push(path);
     }
-    roots
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::{ClientCompatibility, ClientConfidence, ClientInstallSource};
-
-    #[test]
-    fn scan_cancel_state_cancel_returns_false_when_empty() {
-        let state = ScanCancelState::default();
-        assert!(!state.cancel());
-    }
-
-    #[test]
-    fn scan_cancel_state_cancel_returns_true_after_set() {
-        let state = ScanCancelState::default();
-        let token = CancellationToken::new();
-        state.set(token);
-        assert!(state.cancel());
-        assert!(!state.cancel());
-    }
-
-    #[test]
-    fn collect_priority_roots_does_not_panic() {
-        let _ = collect_priority_roots();
-    }
-
-    fn scan_hit_client(id: &str, health: ClientHealth, is_default: bool) -> ClientInstallation {
-        ClientInstallation {
-            id: id.to_string(),
-            client_id: "qmclient".to_string(),
-            display_name: "QmClient".to_string(),
-            install_dir: format!("C:/Games/{id}"),
-            executable_path: format!("C:/Games/{id}/DDNet.exe"),
-            storage_cfg_path: format!("C:/Games/{id}/storage.cfg"),
-            data_dir: format!("C:/Games/{id}/data"),
-            user_data_dir: None,
-            version: None,
-            is_default,
-            health,
-            missing_items: Vec::new(),
-            install_source: ClientInstallSource::Manual,
-            confidence: ClientConfidence::Compatible,
-            manager_owned: false,
-            compatibility: ClientCompatibility::default(),
-            upstream_url: None,
-            pe_company_name: None,
-            pe_product_name: None,
-            pe_file_version: None,
-            exe_sha256: None,
-            last_scanned_at: None,
-        }
-    }
-
-    fn temp_registry() -> (tempfile::TempDir, ClientRegistry) {
-        let dir = tempfile::tempdir().expect("临时目录");
-        let registry =
-            ClientRegistry::open(&dir.path().join("scan-test.sqlite")).expect("注册表应打开成功");
-        (dir, registry)
-    }
-
-    #[test]
-    fn upsert_scan_hit_skips_unhealthy() {
-        let (_dir, registry) = temp_registry();
-        let broken = scan_hit_client("broken-1", ClientHealth::MissingExecutable, false);
-        upsert_scan_hit(&registry, &broken, "priority");
-        assert!(registry
-            .list_client_installations()
-            .expect("读取")
-            .is_empty());
-    }
-
-    #[test]
-    fn upsert_scan_hit_preserves_existing_default() {
-        let (_dir, registry) = temp_registry();
-        let mut initial = scan_hit_client("preserved-1", ClientHealth::Ok, false);
-        registry
-            .upsert_client_installation(&initial)
-            .expect("初始写入");
-        registry
-            .set_default_client("preserved-1")
-            .expect("设置默认");
-        initial.version = Some("1.2.3".to_string());
-        upsert_scan_hit(&registry, &initial, "priority");
-        let after = registry
-            .client_installation_by_id("preserved-1")
-            .expect("查询")
-            .expect("存在");
-        assert!(after.is_default);
-        assert_eq!(after.version.as_deref(), Some("1.2.3"));
-    }
-}
+#[path = "../test/service_scan.rs"]
+mod tests;

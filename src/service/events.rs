@@ -10,12 +10,10 @@ use tokio::sync::broadcast;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanPhase {
-    /// 扫描任务已接收，正在准备根目录。
+    /// 扫描任务已接收，正在准备常见目录。
     Started,
-    /// 优先扫描常见安装位置。
-    Priority,
-    /// 扩展为全盘扫描。
-    Fallback,
+    /// 正在扫描常见安装位置。
+    Scanning,
 }
 
 /// 扫描阶段事件。
@@ -29,13 +27,37 @@ pub enum ScanPhaseEvent {
     },
 }
 
-/// 扫描进度事件：底层驱动事件或业务阶段事件。
+/// 扫描进度事件：扫描阶段切换或常见目录扫描进度。
 #[derive(Debug, Clone)]
 pub enum ScanProgress {
-    /// ntfs-search 底层扫描事件。
-    Backend(ntfs_search::ProgressEvent),
     /// 业务层阶段切换事件。
     Phase(ScanPhaseEvent),
+    /// 开始扫描一个常见目录。
+    DirectoryStarted {
+        /// 待扫描目录。
+        root: std::path::PathBuf,
+    },
+    /// 累计候选数更新。
+    FoundChanged {
+        /// 当前累计命中的可执行文件数。
+        found: usize,
+    },
+    /// 一个目录扫描完成。
+    DirectoryCompleted {
+        /// 完成的目录。
+        root: std::path::PathBuf,
+        /// 该目录下访问的条目数。
+        scanned: usize,
+        /// 当前累计候选数。
+        found: usize,
+    },
+    /// 跳过一个目录。
+    DirectorySkipped {
+        /// 被跳过的目录。
+        root: std::path::PathBuf,
+        /// 跳过原因。
+        reason: String,
+    },
 }
 
 /// 首次下载/准备客户端阶段。

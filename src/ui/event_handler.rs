@@ -57,6 +57,7 @@ impl UiCtx {
                             UpsertClientTarget::AddDialog => {
                                 self.show_add_dialog.set(false);
                                 self.validate_result.set(None);
+                                self.add_dialog_name.set(String::new());
                             }
                             UpsertClientTarget::Locate => {
                                 self.validate_result.set(Some(Ok(client)));
@@ -193,6 +194,7 @@ impl UiCtx {
                 }
             }
             BackendEvent::DownloadStarted(job) => {
+                self.download_starting.set(false);
                 self.verify_progress.set(None);
                 self.download.set(Some(job));
             }
@@ -214,6 +216,9 @@ impl UiCtx {
                 self.notify(ToastTone::Success, message);
             }
             BackendEvent::OperationFailed { message } => {
+                if message.starts_with("无法开始下载") {
+                    self.download_starting.set(false);
+                }
                 // 安装请求在进入 blocking 之前被拒绝时，把本地临时 Installing 卡片复位为失败。
                 if (message.starts_with("无法安装更新") || message.starts_with("安装失败"))
                     && self.download.get_untracked().is_some_and(|job| {
@@ -247,10 +252,8 @@ impl UiCtx {
                     return;
                 }
                 let note = match phase {
-                    crate::service::events::ScanPhase::Priority => {
-                        "常见位置扫描超时，已保留已发现结果，继续扩展扫描…"
-                    }
-                    _ => "扫描超时，已使用已发现的结果。",
+                    crate::service::events::ScanPhase::Scanning => "扫描超时，已使用已发现的结果。",
+                    _ => "扫描已结束。",
                 };
                 self.scan.update(|scan| {
                     scan.note = note.to_string();

@@ -6,8 +6,7 @@
 use crate::error::ManagerError;
 use crate::models::{
     AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck, DownloadJob,
-    DownloadJobRecovery, InstallHistoryRecord, ScanClientInstallationsOptions,
-    StartUpdateDownloadRequest,
+    DownloadJobRecovery, InstallHistoryRecord, StartUpdateDownloadRequest,
 };
 use crate::paths;
 use crate::service::events::AppEvent;
@@ -45,11 +44,8 @@ pub(crate) enum UpsertClientTarget {
 pub(crate) enum BackendRequest {
     /// 重新读取注册表快照。
     RefreshSnapshot,
-    /// 扫描本机客户端。
-    ScanClients {
-        /// 可选扫描选项。
-        options: ScanClientInstallationsOptions,
-    },
+    /// 扫描本机常见位置的客户端。
+    ScanClients,
     /// 取消当前扫描。
     CancelScan,
     /// 校验并临时读取一个客户端目录。
@@ -63,8 +59,17 @@ pub(crate) enum BackendRequest {
         path: String,
         /// 是否设为默认。
         is_default: bool,
+        /// 可选自定义展示名称。
+        custom_name: Option<String>,
         /// 请求来源。
         target: UpsertClientTarget,
+    },
+    /// 重命名已登记客户端。
+    RenameClient {
+        /// 安装记录 ID。
+        id: String,
+        /// 新的展示名称。
+        name: String,
     },
     /// 移除客户端记录（不删除磁盘文件）。
     RemoveClient {
@@ -337,11 +342,11 @@ fn dispatch(
                 );
             });
         }
-        BackendRequest::ScanClients { options } => {
+        BackendRequest::ScanClients => {
             let backend = backend.clone();
             let out = out.clone();
             runtime.spawn(async move {
-                let result = match backend.scan_clients(Some(options)).await {
+                let result = match backend.scan_clients().await {
                     Ok(clients) => Ok(clients.len()),
                     Err(error) => Err(error_text(&error)),
                 };
@@ -373,12 +378,14 @@ fn dispatch(
         BackendRequest::UpsertClient {
             path,
             is_default,
+            custom_name,
             target,
         } => {
             let backend = backend.clone();
             let out = out.clone();
             runtime.spawn_blocking(move || {
-                match backend.upsert_client_installation(&path, is_default) {
+                match backend.upsert_client_installation(&path, is_default, custom_name.as_deref())
+                {
                     Ok(client) => {
                         send(
                             &out,
@@ -401,6 +408,32 @@ fn dispatch(
                     ),
                 }
             });
+        }
+        BackendRequest::RenameClient { id, name } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(
+                move || match backend.rename_client_installation(&id, &name) {
+                    Ok(client) => {
+                        send(
+                            &out,
+                            BackendEvent::OperationSucceeded {
+                                message: format!("已重命名为 {}。", client.display_name),
+                            },
+                        );
+                        send(
+                            &out,
+                            BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                        );
+                    }
+                    Err(error) => send(
+                        &out,
+                        BackendEvent::OperationFailed {
+                            message: format!("重命名客户端失败：{}", error_text(&error)),
+                        },
+                    ),
+                },
+            );
         }
         BackendRequest::RemoveClient { id } => {
             let backend = backend.clone();

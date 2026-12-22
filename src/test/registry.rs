@@ -16,6 +16,7 @@ fn test_client(id: &str, is_default: bool) -> ClientInstallation {
         id: id.to_string(),
         client_id: "qmclient".to_string(),
         display_name: "QmClient".to_string(),
+        custom_name: None,
         install_dir: format!("C:/Games/{id}"),
         executable_path: format!("C:/Games/{id}/DDNet.exe"),
         storage_cfg_path: format!("C:/Games/{id}/storage.cfg"),
