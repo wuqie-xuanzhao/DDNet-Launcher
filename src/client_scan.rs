@@ -16,9 +16,9 @@ const EXE_SHA256_MAX_SIZE: u64 = 1024 * 1024 * 1024;
 
 /// 验证 DDNet 兼容客户端目录，并返回可供前端展示的安装记录。
 ///
-/// 身份识别优先级：sha256 命中 catalog known_hashes > PE VS_VERSION_INFO 元信息 >
-/// 路径关键字匹配 > third_party fallback。所有识别方式失败时 PE 字段仍写入
-/// ClientInstallation 供前端展示。
+/// 身份识别优先级：sha256 命中 catalog known_hashes > 安装目录特征文件 >
+/// PE VS_VERSION_INFO 元信息 > 路径关键字匹配 > third_party fallback。
+/// 所有识别方式失败时 PE 字段仍写入 ClientInstallation 供前端展示。
 pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerError> {
     if !path.is_dir() {
         return Err(ManagerError::NotFound(format!(
@@ -450,6 +450,7 @@ fn confidence_for_identity(identity: &ClientIdentity, health: &ClientHealth) -> 
     }
     match identity.identity_source {
         IdentitySource::HashMatch => ClientConfidence::Verified,
+        IdentitySource::DirectoryMarker => ClientConfidence::Verified,
         IdentitySource::PeMatch(crate::client_catalog::PeMatchStrength::Strong) => {
             ClientConfidence::Verified
         }
@@ -549,12 +550,39 @@ struct ClientIdentity {
 enum IdentitySource {
     /// sha256 命中 catalog known_hashes（最高置信度，不可伪造）。
     HashMatch,
+    /// 安装目录特征文件命中（如 QmClient 安装器/辅助工具文件名）。
+    DirectoryMarker,
     /// PE VS_VERSION_INFO 元信息匹配。
     PeMatch(crate::client_catalog::PeMatchStrength),
     /// 路径关键字匹配（catalog.aliases）。
     PathMatch,
     /// 所有匹配方式都未命中，third_party fallback。
     Unknown,
+}
+
+/// 用 catalog entry 构造客户端身份记录。
+fn identity_from_catalog_entry(
+    entry: &'static crate::client_catalog::ClientCatalogEntry,
+    install_source: ClientInstallSource,
+    version: Option<String>,
+    identity_source: IdentitySource,
+) -> ClientIdentity {
+    ClientIdentity {
+        client_id: entry.client_id.to_string(),
+        display_name: entry.display_name.to_string(),
+        install_source,
+        upstream_url: entry.upstream_url.map(str::to_string),
+        version,
+        identity_source,
+    }
+}
+
+fn install_source_for_path(normalized_lower_path: &str) -> ClientInstallSource {
+    if is_steam_ddnet_path(normalized_lower_path) {
+        ClientInstallSource::Steam
+    } else {
+        ClientInstallSource::Manual
+    }
 }
 
 fn infer_client_identity(
@@ -569,13 +597,8 @@ fn infer_client_identity(
         .and_then(|name| name.to_str())
         .unwrap_or("DDNet Client");
     let haystack = normalize_path(path).to_ascii_lowercase();
-    let install_source = if is_steam_ddnet_path(&haystack) {
-        ClientInstallSource::Steam
-    } else {
-        ClientInstallSource::Manual
-    };
+    let install_source = install_source_for_path(&haystack);
     let fallback_version = pe_file_version.map(str::to_string);
-
     // 1. Steam DDNet 强制识别（路径权威，跳过其他匹配）
     if is_steam_ddnet_path(&haystack) {
         return ClientIdentity {
@@ -583,52 +606,56 @@ fn infer_client_identity(
             display_name: "DDNet".to_string(),
             install_source,
             upstream_url: Some(crate::client_catalog::ddnet_steam_url().to_string()),
-            version: fallback_version.clone(),
+            version: fallback_version,
             identity_source: IdentitySource::PathMatch,
         };
     }
 
     // 2. sha256 命中 catalog known_hashes（最高优先级，不可伪造）
-    if let Some(hash) = exe_sha256 {
-        if let Some((entry, version)) = crate::client_catalog::match_catalog_by_hash(hash) {
-            return ClientIdentity {
-                client_id: entry.client_id.to_string(),
-                display_name: entry.display_name.to_string(),
-                install_source,
-                upstream_url: entry.upstream_url.map(str::to_string),
-                version: Some(version.to_string()),
-                identity_source: IdentitySource::HashMatch,
-            };
-        }
+    if let Some((entry, version)) =
+        exe_sha256.and_then(crate::client_catalog::match_catalog_by_hash)
+    {
+        return identity_from_catalog_entry(
+            entry,
+            install_source,
+            Some(version.to_string()),
+            IdentitySource::HashMatch,
+        );
     }
 
-    // 3. PE VS_VERSION_INFO 元信息匹配（优于路径匹配）
+    // 3. 目录特征文件匹配（QmClient 安装器/辅助工具文件名；目录改名后仍可识别）
+    if let Some(entry) = crate::client_catalog::match_catalog_by_directory_markers(path) {
+        return identity_from_catalog_entry(
+            entry,
+            install_source,
+            fallback_version.clone(),
+            IdentitySource::DirectoryMarker,
+        );
+    }
+
+    // 4. PE VS_VERSION_INFO 元信息匹配（优于路径匹配）
     if let Some((entry, strength)) =
         crate::client_catalog::match_catalog_by_pe(pe_company, pe_product)
     {
-        return ClientIdentity {
-            client_id: entry.client_id.to_string(),
-            display_name: entry.display_name.to_string(),
+        return identity_from_catalog_entry(
+            entry,
             install_source,
-            upstream_url: entry.upstream_url.map(str::to_string),
-            version: fallback_version.clone(),
-            identity_source: IdentitySource::PeMatch(strength),
-        };
+            fallback_version.clone(),
+            IdentitySource::PeMatch(strength),
+        );
     }
 
-    // 4. 路径关键字匹配（fallback）
+    // 5. 路径关键字匹配（fallback）
     if let Some(entry) = crate::client_catalog::match_catalog_entry(&haystack) {
-        return ClientIdentity {
-            client_id: entry.client_id.to_string(),
-            display_name: entry.display_name.to_string(),
+        return identity_from_catalog_entry(
+            entry,
             install_source,
-            upstream_url: entry.upstream_url.map(str::to_string),
-            version: fallback_version.clone(),
-            identity_source: IdentitySource::PathMatch,
-        };
+            fallback_version.clone(),
+            IdentitySource::PathMatch,
+        );
     }
 
-    // 5. third_party fallback
+    // 6. third_party fallback
     ClientIdentity {
         client_id: "third_party".to_string(),
         display_name: trim_app_extension(name).to_string(),

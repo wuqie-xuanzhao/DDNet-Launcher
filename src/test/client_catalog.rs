@@ -1,6 +1,7 @@
 use super::{
-    catalog_entries, catalog_entry_by_id, ddnet_steam_url, match_catalog_by_hash,
-    match_catalog_by_pe, match_catalog_entry, normalize_client_id, third_party_entry,
+    catalog_entries, catalog_entry_by_id, ddnet_steam_url, match_catalog_by_directory_markers,
+    match_catalog_by_hash, match_catalog_by_pe, match_catalog_entry, normalize_client_id,
+    third_party_entry, PeMatchStrength,
 };
 
 #[test]
@@ -75,14 +76,51 @@ fn ddnet_steam_url_points_to_steam_store_app() {
 // ===== PE 元信息匹配 =====
 
 #[test]
-fn match_catalog_by_pe_returns_none_when_all_ddnet_forks_share_pe() {
-    // 真实场景：所有 DDNet 衍生客户端（QmClient/TaterClient/BestClient/Cactus）的 PE
-    // 都继承上游硬编码值 "DDNet Team" / "DDNet"，加上 ddnet 原版共 5 个 entry 都匹配，
+fn match_catalog_by_pe_returns_none_when_ddnet_family_shares_pe() {
+    // 真实场景：DDNet / TaterClient / BestClient / Cactus 的 PE
+    // 都继承上游硬编码值 "DDNet Team" / "DDNet"，多个 entry 同时匹配，
     // PE 元信息无法区分 → 必须返回 None，让识别走路径 + sha256。
     assert!(
         match_catalog_by_pe(Some("DDNet Team"), Some("DDNet")).is_none(),
-        "5 个 entry 都匹配时应返回 None，避免把衍生客户端误识别为 ddnet"
+        "多个 entry 都匹配时应返回 None，避免把衍生客户端误识别为 ddnet"
     );
+}
+
+#[test]
+fn match_catalog_by_pe_identifies_qmclient_strong() {
+    for product in ["QmClient", "QmClient Nightly"] {
+        let (entry, strength) = match_catalog_by_pe(Some("QmClient"), Some(product))
+            .expect("QmClient PE 应唯一匹配 catalog");
+        assert_eq!(entry.client_id, "qmclient");
+        assert_eq!(strength, PeMatchStrength::Strong);
+    }
+}
+
+#[test]
+fn match_catalog_by_pe_marks_single_field_qmclient_as_weak() {
+    let (entry, strength) =
+        match_catalog_by_pe(Some("QmClient"), None).expect("CompanyName 应唯一匹配 qmclient");
+    assert_eq!(entry.client_id, "qmclient");
+    assert_eq!(strength, PeMatchStrength::Weak);
+
+    let (entry, strength) =
+        match_catalog_by_pe(None, Some("QmClient")).expect("ProductName 应唯一匹配 qmclient");
+    assert_eq!(entry.client_id, "qmclient");
+    assert_eq!(strength, PeMatchStrength::Weak);
+}
+
+#[test]
+fn match_catalog_by_pe_returns_none_for_cross_field_ambiguity() {
+    assert!(match_catalog_by_pe(Some("QmClient"), Some("DDNet")).is_none());
+    assert!(match_catalog_by_pe(Some("DDNet Team"), Some("QmClient")).is_none());
+}
+
+#[test]
+fn match_catalog_by_pe_is_case_insensitive() {
+    let (entry, strength) = match_catalog_by_pe(Some("qmclient"), Some("QMCLIENT NIGHTLY"))
+        .expect("大小写不敏感匹配应命中 qmclient");
+    assert_eq!(entry.client_id, "qmclient");
+    assert_eq!(strength, PeMatchStrength::Strong);
 }
 
 #[test]
@@ -98,9 +136,9 @@ fn match_catalog_by_pe_returns_none_when_both_none() {
 
 #[test]
 fn catalog_pe_fields_use_real_ddnet_upstream_values() {
-    // 数据完整性回归：所有 DDNet 衍生客户端 PE 字段必须用真实值 "DDNet Team"/"DDNet"，
+    // 数据完整性回归：继续继承上游 PE 的客户端必须使用真实值 "DDNet Team"/"DDNet"，
     // 而不是按 repo owner 推断的占位值（历史 bug 来源）。
-    let ddnet_family: &[&str] = &["qmclient", "taterclient", "bestclient", "cactusclient"];
+    let ddnet_family: &[&str] = &["taterclient", "bestclient", "cactusclient"];
     for client_id in ddnet_family {
         let entry = catalog_entry_by_id(client_id).expect("catalog entry 应存在");
         assert!(
@@ -118,6 +156,11 @@ fn catalog_pe_fields_use_real_ddnet_upstream_values() {
             "{client_id} 的 pe_product_names 必须包含真实值 'DDNet'"
         );
     }
+
+    // QmClient 已改用独立 PE 元信息，不再继承上游字段，避免与 DDNet 家族混淆。
+    let qmclient = catalog_entry_by_id("qmclient").expect("qmclient catalog entry 应存在");
+    assert_eq!(qmclient.pe_company_names, &["QmClient"]);
+    assert_eq!(qmclient.pe_product_names, &["QmClient", "QmClient Nightly"]);
 }
 
 #[test]

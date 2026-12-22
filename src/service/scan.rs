@@ -134,8 +134,15 @@ fn run_local_scan(request: ScanRunRequest<'_>) -> Result<Vec<ClientInstallation>
     if request.cancel.is_cancelled() {
         return Err(scan_canceled_error());
     }
-    let roots = collect_scan_roots(request.registry)?;
     let deadline = Instant::now() + Duration::from_secs(request.timeout_secs.max(1));
+    let budget = RootCollectBudget {
+        deadline,
+        cancel: request.cancel,
+    };
+    let roots = collect_scan_roots(request.registry, &budget)?;
+    if request.cancel.is_cancelled() {
+        return Err(scan_canceled_error());
+    }
     let mut walker = ScanWalker {
         excluded: request.excluded,
         deadline,
@@ -401,9 +408,28 @@ fn upsert_scan_hit(
     to_upsert
 }
 
+/// 扫描根收集的预算：共享总超时与取消令牌，避免注册表遍历脱离门限。
+struct RootCollectBudget<'a> {
+    deadline: Instant,
+    cancel: &'a CancellationToken,
+}
+
+impl RootCollectBudget<'_> {
+    fn expired(&self) -> bool {
+        self.cancel.is_cancelled() || Instant::now() >= self.deadline
+    }
+}
+
 /// 扫描根目录：常见安装位置 + 注册表已保存的客户端目录。
-fn collect_scan_roots(registry: &ClientRegistry) -> Result<Vec<PathBuf>, ManagerError> {
+fn collect_scan_roots(
+    registry: &ClientRegistry,
+    budget: &RootCollectBudget<'_>,
+) -> Result<Vec<PathBuf>, ManagerError> {
     let mut roots = collect_common_roots();
+    #[cfg(windows)]
+    for path in collect_registry_roots(budget) {
+        push_existing_dir(&mut roots, path);
+    }
     for client in registry.list_client_installations()? {
         push_existing_dir(&mut roots, PathBuf::from(client.install_dir));
     }
@@ -422,8 +448,20 @@ fn collect_common_roots() -> Vec<PathBuf> {
                 "\\Program Files (x86)\\Steam\\steamapps\\common",
                 "\\Program Files\\Steam\\steamapps\\common",
                 "\\Games",
+                "\\QmClient",
+                "\\DDNet",
+                "\\Program Files\\QmClient",
+                "\\Program Files (x86)\\QmClient",
+                "\\Program Files\\DDNet",
+                "\\Program Files (x86)\\DDNet",
             ] {
                 push_existing_dir(&mut roots, PathBuf::from(format!("{drive}:{suffix}")));
+            }
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let programs = PathBuf::from(local).join("Programs");
+            for name in ["QmClient", "DDNet"] {
+                push_existing_dir(&mut roots, programs.join(name));
             }
         }
         if let Some(profile) = std::env::var_os("USERPROFILE") {

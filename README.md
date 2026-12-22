@@ -10,7 +10,7 @@ DDNet Launcher 是面向 DDNet 玩家的第三方桌面启动器与客户端管�
 
 ### 核心能力
 
-- 客户端管理：识别本机 QmClient、DDNet Vanilla、QmClient Nightly 和其他兼容客户端，支持常见安装位置扫描与手动目录登记。
+- 客户端管理：识别本机 QmClient、DDNet Vanilla、QmClient Nightly 和其他兼容客户端，支持常见安装位置、QmClient 安装特征文件、Windows 卸载注册表目录扫描与手动目录登记。
 - 启动管理：保存默认客户端、校验启动路径、启动客户端并检测运行状态。
 - 更新下载：通过自维护 manifest、官网或显式配置的镜像检查更新。
 - 安装管理：下载任务、sha256 校验、解压、安装事务、安装历史与回滚、失败恢复。
@@ -74,6 +74,10 @@ make check-lint
 DDNet Launcher is a third-party desktop launcher and client manager for DDNet players.
 
 A pure Rust desktop application: the UI is built on `nsh`.
+
+### Core Capabilities
+
+- Client management: detects local QmClient, DDNet Vanilla, QmClient Nightly, and other compatible clients via common install locations, QmClient installation markers, Windows uninstall registry entries, and manual directory registration.
 
 ### Tech Stack
 

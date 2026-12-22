@@ -269,6 +269,71 @@ fn infer_client_identity_prefers_qmclient_under_ddnet_parent() {
 }
 
 #[test]
+fn infer_client_identity_identifies_qmclient_by_pe_metadata() {
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("D:/Games/RandomClient"),
+        Some("QmClient"),
+        Some("QmClient"),
+        None,
+        Some("4.0"),
+    );
+    assert_eq!(identity.client_id, "qmclient");
+    assert_eq!(identity.display_name, "QmClient");
+    assert_eq!(identity.version.as_deref(), Some("4.0"));
+    assert_eq!(
+        scan::confidence_for_identity(&identity, &crate::models::ClientHealth::Ok),
+        crate::models::ClientConfidence::Verified
+    );
+
+    let nightly = scan::infer_client_identity(
+        std::path::Path::new("D:/Games/NightlyStaging"),
+        Some("QmClient"),
+        Some("QmClient Nightly"),
+        None,
+        Some("4.0-preview.204"),
+    );
+    assert_eq!(nightly.client_id, "qmclient");
+    assert_eq!(nightly.version.as_deref(), Some("4.0-preview.204"));
+    assert_eq!(
+        scan::confidence_for_identity(&nightly, &crate::models::ClientHealth::Ok),
+        crate::models::ClientConfidence::Verified
+    );
+}
+
+#[test]
+fn infer_client_identity_keeps_legacy_qmclient_path_fallback() {
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("D:/Games/QmClient"),
+        Some("DDNet Team"),
+        Some("DDNet"),
+        None,
+        Some("4.0"),
+    );
+    assert_eq!(identity.client_id, "qmclient");
+    assert_eq!(identity.version.as_deref(), Some("4.0"));
+    assert_eq!(
+        scan::confidence_for_identity(&identity, &crate::models::ClientHealth::Ok),
+        crate::models::ClientConfidence::Compatible
+    );
+}
+
+#[test]
+fn infer_client_identity_marks_single_pe_field_as_compatible() {
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("D:/Games/RandomClient"),
+        Some("QmClient"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(identity.client_id, "qmclient");
+    assert_eq!(
+        scan::confidence_for_identity(&identity, &crate::models::ClientHealth::Ok),
+        crate::models::ClientConfidence::Compatible
+    );
+}
+
+#[test]
 fn infer_client_identity_uses_pe_file_version_fallback() {
     let identity = scan::infer_client_identity(
         std::path::Path::new("D:/Games/QmClient"),
@@ -314,8 +379,9 @@ fn infer_client_identity_falls_back_to_third_party_for_unknown_path() {
 
 #[test]
 fn infer_client_identity_falls_back_to_path_when_pe_indistinguishable() {
-    // 真实场景：PE 元信息是 "DDNet Team"/"DDNet"（5 个 entry 都匹配，match_catalog_by_pe
-    // 返回 None），路径同时含 "tclient" 与 "bestclient" → 按最长 alias 命中 bestclient。
+    // 真实场景：PE 元信息是 "DDNet Team"/"DDNet"（DDNet 家族 4 个 entry 都匹配，
+    // match_catalog_by_pe 返回 None），路径同时含 "tclient" 与 "bestclient" →
+    // 按最长 alias 命中 bestclient。
     // 历史反例：旧逻辑会把任何 PE="DDNet Team" 的客户端识别为 ddnet 原版，导致
     // QmClient/TaterClient/BestClient/Cactus 全部误判。
     let identity = scan::infer_client_identity(
@@ -334,7 +400,7 @@ fn infer_client_identity_falls_back_to_path_when_pe_indistinguishable() {
 
 #[test]
 fn infer_client_identity_returns_third_party_when_pe_indistinguishable_and_path_misses() {
-    // 路径无任何 alias 命中，PE 元信息 5 个 entry 都匹配（"DDNet Team"/"DDNet"）
+    // 路径无任何 alias 命中，PE 元信息 DDNet 家族 4 个 entry 都匹配（"DDNet Team"/"DDNet"）
     // → match_catalog_by_pe 返回 None → 路径无命中 → third_party fallback。
     // 历史反例：旧逻辑会把这种场景识别为 ddnet，错误归属。
     let identity = scan::infer_client_identity(

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 /// 表示 catalog 中按平台分组的可执行文件候选。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PlatformExecutableCandidates {
@@ -64,6 +66,11 @@ pub struct ClientCatalogEntry {
     pub pe_company_names: &'static [&'static str],
     /// PE VS_VERSION_INFO 中 ProductName 字段的候选值（忽略大小写匹配）。
     pub pe_product_names: &'static [&'static str],
+    /// 目录内用于确认客户端身份的特征文件名（命中数达到 `min(2, 标记总数)` 才计为命中）。
+    ///
+    /// 用于安装目录被重命名或路径不含客户端名时仍能识别客户端。只填写安装包或
+    /// 客户端独有的文件名；空 `&[]` 表示该客户端没有目录特征文件。
+    pub identity_markers: &'static [&'static str],
     /// 已知 release sha256 列表：(version, sha256_hex) 元组。
     ///
     /// 用于扫描时识别"用户自己装过的"或"内置 known-good"客户端。
@@ -94,11 +101,11 @@ const CATALOG: &[ClientCatalogEntry] = &[
         aliases: &["ddnet", "ddnet vanilla", "ddnet-vanilla"],
         executable_candidates: COMMON_EXECUTABLES,
         required_markers: REQUIRED_MARKERS,
-        // DDNet 官方上游 build 脚本里硬编码的 VS_VERSION_INFO。
-        // 注意：所有衍生客户端（QmClient/TaterClient/BestClient/Cactus）都继承这组值，
-        // match_catalog_by_pe 在多客户端共享同一 PE 时返回 None，识别走路径 + sha256。
+        // 上游 DDNet 的 VS_VERSION_INFO；TaterClient/BestClient/Cactus 等仍继承这组值，
+        // 这些 PE 无法互相区分，match_catalog_by_pe 返回 None，识别走路径 + sha256。
         pe_company_names: &["DDNet Team", "ddnet-team", "ddnet team"],
         pe_product_names: &["DDNet", "DDNet Client"],
+        identity_markers: &[],
         known_hashes: &[],
         update_source: UpdateSourceDescriptor::DdnetOfficial,
         upstream_url: Some("https://ddnet.org/downloads/"),
@@ -109,13 +116,22 @@ const CATALOG: &[ClientCatalogEntry] = &[
         aliases: &["qmclient", "qm-client"],
         executable_candidates: COMMON_EXECUTABLES,
         required_markers: REQUIRED_MARKERS,
-        // 实测值（E:\个人资料\Game\DDnet\客户端\QmClient\DDNet.exe）：
-        // CompanyName="DDNet Team", ProductName="DDNet"。
-        // DDNet 上游 CMakeLists.txt 硬编码 VS_VERSION_INFO，所有衍生客户端都继承，
-        // PE 元信息无法区分衍生客户端，仅用于识别"DDNet 家族"。
-        // 具体客户端识别靠路径 + sha256 指纹。
-        pe_company_names: &["DDNet Team"],
-        pe_product_names: &["DDNet"],
+        // QmClient 已使用独立 VS_VERSION_INFO：
+        // CompanyName=QmClient，ProductName=QmClient（预览版 QmClient Nightly）。
+        // 旧版本仍通过目录特征文件、路径别名和 sha256 识别，不依赖 LegalCopyright。
+        pe_company_names: &["QmClient"],
+        pe_product_names: &["QmClient", "QmClient Nightly"],
+        // QmClient setup 安装目录独有文件；即使目录被改名也能据此确认身份。
+        identity_markers: &[
+            "QmClient-Setup.ini",
+            "QmClient-Updater.exe",
+            "QmClient-Uninstaller.exe",
+            "qm-nmt-helper.exe",
+            "qm-music-helper.exe",
+            "qm-soda-helper.exe",
+            "qm-nmt-bootstrap.dll",
+            "qm-nmt-hook64.dll",
+        ],
         known_hashes: &[],
         update_source: UpdateSourceDescriptor::GithubRelease {
             owner: "wxj881027",
@@ -138,6 +154,7 @@ const CATALOG: &[ClientCatalogEntry] = &[
         // PE 元信息无法区分衍生客户端，仅用于识别"DDNet 家族"。
         pe_company_names: &["DDNet Team"],
         pe_product_names: &["DDNet"],
+        identity_markers: &[],
         known_hashes: &[],
         update_source: UpdateSourceDescriptor::GithubRelease {
             owner: "TaterClient",
@@ -160,6 +177,7 @@ const CATALOG: &[ClientCatalogEntry] = &[
         // PE 元信息无法区分衍生客户端，仅用于识别"DDNet 家族"。
         pe_company_names: &["DDNet Team"],
         pe_product_names: &["DDNet"],
+        identity_markers: &[],
         known_hashes: &[],
         update_source: UpdateSourceDescriptor::GithubRelease {
             owner: "BestProjectTeam",
@@ -182,6 +200,7 @@ const CATALOG: &[ClientCatalogEntry] = &[
         // PE 元信息无法区分衍生客户端，仅用于识别"DDNet 家族"。
         pe_company_names: &["DDNet Team"],
         pe_product_names: &["DDNet"],
+        identity_markers: &[],
         known_hashes: &[],
         update_source: UpdateSourceDescriptor::Website {
             url: "https://cactusss.vercel.app/",
@@ -206,6 +225,7 @@ pub fn third_party_entry() -> ClientCatalogEntry {
         required_markers: REQUIRED_MARKERS,
         pe_company_names: &[],
         pe_product_names: &[],
+        identity_markers: &[],
         known_hashes: &[],
         update_source: UpdateSourceDescriptor::None,
         upstream_url: None,
@@ -244,25 +264,21 @@ pub fn match_catalog_entry(path_text: &str) -> Option<&'static ClientCatalogEntr
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeMatchStrength {
     /// CompanyName + ProductName 都匹配（最高置信度）。
-    ///
-    /// 注意：在当前 catalog 下永远不会返回 Strong —— 因为所有 DDNet 衍生客户端
-    /// 共享同一组 PE 值（"DDNet Team" / "DDNet"），任何"双字段匹配"都会让
-    /// 多个 entry 同时命中，`match_catalog_by_pe` 会直接返回 None。保留此变体
-    /// 是为了未来若出现 PE 唯一可识别的客户端时使用。
     Strong,
-    /// 只匹配 CompanyName 或 ProductName 之一，或当前 catalog 下唯一匹配的 entry。
+    /// 只匹配 CompanyName 或 ProductName 之一。
     Weak,
 }
 
 /// 根据 PE VS_VERSION_INFO 字段匹配 catalog entry。
 ///
 /// **关键设计**：当 ≥ 2 个 catalog entry 都匹配同一组 PE 值时（即 PE 元信息无法
-/// 区分这些客户端，典型场景：所有 DDNet 衍生客户端 PE 都是 "DDNet Team"/"DDNet"），
-/// 返回 `None`，让识别走到路径匹配 + sha256 指纹。这是为了避免把 QmClient /
-/// TaterClient / BestClient / Cactus 等衍生客户端误识别为 ddnet 原版。
+/// 区分这些客户端，典型场景：DDNet / TaterClient / BestClient / Cactus 都使用
+/// "DDNet Team"/"DDNet"），返回 `None`，让识别走到路径匹配 + sha256 指纹。
+/// 这是为了避免把多客户端共享的 PE 误识别为某个具体客户端。
 ///
-/// 只有当 PE 唯一匹配单个 entry 时（其他 entry 都不匹配），才返回 `(entry, Weak)`。
-/// `None` 表示 PE 元信息不可用或无法区分，应 fallback 到路径匹配。
+/// 唯一匹配单个 entry 时返回该 entry：CompanyName + ProductName 都匹配为
+/// `Strong`，仅单字段匹配为 `Weak`。`None` 表示 PE 元信息不可用或无法区分，
+/// 应 fallback 到路径匹配。
 pub fn match_catalog_by_pe(
     company_name: Option<&str>,
     product_name: Option<&str>,
@@ -270,7 +286,7 @@ pub fn match_catalog_by_pe(
     let company_lower = company_name.map(|s| s.to_ascii_lowercase());
     let product_lower = product_name.map(|s| s.to_ascii_lowercase());
 
-    let mut matches: Vec<&'static ClientCatalogEntry> = Vec::new();
+    let mut matches: Vec<(&'static ClientCatalogEntry, bool, bool)> = Vec::new();
     for entry in CATALOG.iter().filter(|e| e.client_id != "third_party") {
         // 跳过没有 PE 元信息规则的客户端（避免空候选误匹配）
         if entry.pe_company_names.is_empty() && entry.pe_product_names.is_empty() {
@@ -289,14 +305,20 @@ pub fn match_catalog_by_pe(
                 .any(|n| n.to_ascii_lowercase() == *p)
         });
         if company_match || product_match {
-            matches.push(entry);
+            matches.push((entry, company_match, product_match));
         }
     }
 
-    // 关键：≥2 个 entry 匹配意味着 PE 元信息无法区分这些客户端（如所有 DDNet 衍生
-    // 客户端 PE 都是 "DDNet Team"/"DDNet"），返回 None 让识别走到路径匹配 + sha256。
+    // 关键：≥2 个 entry 匹配意味着 PE 元信息无法区分这些客户端
+    // （如 DDNet 与多个衍生客户端共享 "DDNet Team"/"DDNet"），返回 None。
     if matches.len() == 1 {
-        Some((matches[0], PeMatchStrength::Weak))
+        let (entry, company_match, product_match) = matches[0];
+        let strength = if company_match && product_match {
+            PeMatchStrength::Strong
+        } else {
+            PeMatchStrength::Weak
+        };
+        Some((entry, strength))
     } else {
         None
     }
