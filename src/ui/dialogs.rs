@@ -179,11 +179,15 @@ fn dialog_header(label: &'static str) -> View {
 fn add_dialog(ctx: &UiCtx) -> View {
     let ctx_cancel = ctx.clone();
     let ctx_input = ctx.clone();
-    let input = text_input(ctx.add_dialog_path, "例如 D:/Games/DDNet", move |value| {
-        ctx_input.add_dialog_path.set(value);
-        ctx_input.validate_result.set(None);
-        ctx_input.validating.set(false);
-    });
+    let input = text_input(
+        ctx.add_dialog_path,
+        "可粘贴路径，或点击右侧选择文件夹",
+        move |value| {
+            ctx_input.add_dialog_path.set(value);
+            ctx_input.validate_result.set(None);
+            ctx_input.validating.set(false);
+        },
+    );
     let ctx_name = ctx.clone();
     let name_input = text_input(
         ctx.add_dialog_name,
@@ -205,7 +209,32 @@ fn add_dialog(ctx: &UiCtx) -> View {
                 .gap_2()
                 .w_full()
                 .child(t_body("客户端目录", 12.5).text_color(TEXT))
-                .child(input)
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .child(view().flex_1().child(dir_input))
+                        .child(dynamic({
+                            let ctx = ctx.clone();
+                            move || -> Vec<AnyElement> {
+                                let ctx_pick = ctx.clone();
+                                vec![if ctx.picking_directory.get() {
+                                    btn_secondary_disabled(text("选择中…")).into_element()
+                                } else if ctx.validating.get() || ctx.upsert_pending.get().is_some()
+                                {
+                                    btn_secondary_disabled(text("选择文件夹…")).into_element()
+                                } else {
+                                    btn_secondary(text("选择文件夹…"), move || {
+                                        ctx_pick.pick_add_dialog_directory();
+                                    })
+                                    .into_element()
+                                }]
+                            }
+                        })),
+                )
                 .child(t_dim(
                     "目录中需要包含 DDNet.exe（或 ddnet.exe）、storage.cfg 和 data 目录。",
                     11.0,

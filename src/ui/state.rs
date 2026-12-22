@@ -767,7 +767,7 @@ impl UiCtx {
 
     /// 校验添加弹窗里的目录。
     pub fn validate_add_dialog(&self) {
-        if self.upsert_pending.get_untracked().is_some() {
+        if self.upsert_pending.get_untracked().is_some() || self.picking_directory.get_untracked() {
             return;
         }
         let path = self.add_dialog_path.get_untracked().trim().to_string();
@@ -782,7 +782,7 @@ impl UiCtx {
 
     /// 保存添加弹窗里的客户端，等待后端校验结果后再关闭弹窗。
     pub fn save_add_dialog(&self) {
-        if self.upsert_pending.get_untracked().is_some() {
+        if self.upsert_pending.get_untracked().is_some() || self.picking_directory.get_untracked() {
             return;
         }
         let path = self.add_dialog_path.get_untracked().trim().to_string();

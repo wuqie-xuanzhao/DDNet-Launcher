@@ -304,59 +304,66 @@ pub(crate) fn cleanup_legacy_autostart_value() {
 /// 同步开机自启注册表项（仅 Windows）。
 #[cfg(target_os = "windows")]
 pub(crate) fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> {
-    let exe_path = std::env::current_exe().map_err(|error| {
-        ManagerError::Internal(format!("Failed to get current exe path: {error}"))
-    })?;
-    let exe_str = exe_path.to_string_lossy().to_string();
-    // Run 项包含空格的路径必须加引号，否则启动命令会被错误解析。
-    let quoted_exe = format!("\"{exe_str}\"");
-    let output = if enabled {
-        let mut command = std::process::Command::new("reg");
-        command.args([
-            "add",
-            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            "/v",
-            "DDNetLauncher",
-            "/t",
-            "REG_SZ",
-            "/d",
-            &quoted_exe,
-            "/f",
-        ]);
-        hide_console_window(&mut command);
-        command.output()
-    } else {
-        let mut command = std::process::Command::new("reg");
-        command.args([
-            "delete",
-            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            "/v",
-            "DDNetLauncher",
-            "/f",
-        ]);
-        hide_console_window(&mut command);
-        command.output()
-    };
-    match output {
-        Ok(output) if output.status.success() => {
-            cleanup_legacy_autostart_value();
-            Ok(())
-        }
-        Ok(output) if !enabled => {
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stderr),
-                String::from_utf8_lossy(&output.stdout)
-            );
-            if reg_delete_indicates_value_missing(&combined) {
-                cleanup_legacy_autostart_value();
-                Ok(())
-            } else {
-                Err(ManagerError::Internal(format!(
-                    "reg delete failed (exit {:?}): {combined}",
-                    output.status.code()
-                )))
+    if enabled {
+        let exe_path = std::env::current_exe()
+            .map_err(|error| ManagerError::Internal(format!("无法获取当前程序路径：{error}")))?;
+        let exe_str = exe_path.to_string_lossy().to_string();
+        // Run 项包含空格的路径必须加引号，否则启动命令会被错误解析。
+        let quoted_exe = format!("\"{exe_str}\"");
+        let key = open_run_key()?;
+        key.set_value("DDNetLauncher", &quoted_exe)
+            .map_err(|error| ManagerError::Internal(format!("写入开机自启项失败：{error}")))?;
+    } else if let Some(key) = open_existing_run_key()? {
+        match key.delete_value("DDNetLauncher") {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(ManagerError::Internal(format!(
+                    "删除开机自启项失败：{error}"
+                )));
             }
+        }
+    }
+    cleanup_legacy_autostart_value();
+    Ok(())
+}
+
+/// Windows 11 现代文件夹选择器（rfd 封装 IFileOpenDialog，遵循系统 DPI 与主题）。
+#[cfg(target_os = "windows")]
+fn pick_directory_windows(initial: Option<&str>) -> Result<Option<String>, ManagerError> {
+    let mut dialog = rfd::FileDialog::new().set_title("选择 DDNet 客户端目录");
+    if let Some(initial) = initial.filter(|value| !value.trim().is_empty()) {
+        dialog = dialog.set_directory(initial);
+    }
+    Ok(dialog
+        .pick_folder()
+        .map(|path| path.to_string_lossy().to_string()))
+}
+
+/// 打开系统文件夹选择对话框；取消时返回 `None`。
+pub fn pick_directory(initial: Option<&str>) -> Result<Option<String>, ManagerError> {
+    #[cfg(target_os = "windows")]
+    {
+        pick_directory_windows(initial)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let initial = initial.map(PathBuf::from);
+        let mut command = std::process::Command::new("zenity");
+        command.args([
+            "--file-selection",
+            "--directory",
+            "--title=选择 DDNet 客户端目录",
+        ]);
+        if let Some(path) = initial.as_ref() {
+            command.arg(format!("--filename={}/", path.display()));
+        }
+        let output = command.output().map_err(|error| {
+            ManagerError::Internal(format!("无法启动目录选择程序 zenity：{error}"))
+        })?;
+        if output.status.success() {
+            let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return Ok((!selected.is_empty()).then_some(selected));
         }
         if output.status.code() == Some(4) {
             return Ok(None);

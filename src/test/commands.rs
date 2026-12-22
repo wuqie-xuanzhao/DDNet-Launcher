@@ -410,4 +410,3 @@ fn download_throttle_handles_zero_total_gracefully() {
         "total=0 且时间窗未满，即使字节增长也不应 emit"
     );
 }
-
