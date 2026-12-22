@@ -48,7 +48,7 @@ pub(crate) fn AppRoot() -> impl IntoElement {
     title_bar.height = Some(px(titlebar::TITLE_BAR_HEIGHT));
     title_bar.controls = TitleBarControls::App;
     let mut attributes = WindowAttributes::default();
-    attributes.title = Some("DDNet Manager".to_string());
+    attributes.title = Some("DDNet Launcher".to_string());
     attributes.title_bar = Some(title_bar);
     attributes.frame = Some(WindowFrameStyle::None);
     attributes.transparent = Some(false);
@@ -60,7 +60,7 @@ pub(crate) fn AppRoot() -> impl IntoElement {
     let ctx_close = ctx.clone();
     app_window()
         .id("main")
-        .title("DDNet Manager")
+        .title("DDNet Launcher")
         .default_size(size(px(1280.0), px(720.0)))
         .attributes(attributes)
         .on_close_press(move |_| {
@@ -161,7 +161,11 @@ fn drain_events(ctx: &UiCtx, events: &Rc<RefCell<Receiver<BackendEvent>>>) {
 }
 
 fn expire_toast(ctx: &UiCtx) {
-    if ctx.toast.get_untracked().is_none() {
+    let Some(toast) = ctx.toast.get_untracked() else {
+        return;
+    };
+    // 错误提示不自动消失，避免用户错过失败原因；点击提示条可手动关闭。
+    if toast.tone == ToastTone::Error {
         return;
     }
     let expired = ctx
@@ -182,8 +186,16 @@ fn maybe_auto_check_update(ctx: &UiCtx) {
         return;
     };
     let launcher = ctx.launcher.get_untracked();
+    let request_id = ctx.client_update_seq.with(|seq| {
+        *seq += 1;
+        *seq
+    });
+    ctx.channel.set("stable".to_string());
+    ctx.pending_update_target
+        .set(Some((client.id.clone(), "stable".to_string())));
     ctx.update_checking.set(true);
     ctx.request(BackendRequest::CheckClientUpdate {
+        request_id,
         request: CheckClientUpdateRequest {
             client_id: client.client_id.clone(),
             channel: "stable".to_string(),

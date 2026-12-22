@@ -111,7 +111,7 @@ impl super::Backend for LocateBackend {
         }
 
         // 二次过滤：只保留在 root 下且匹配 matcher 的路径
-        let matcher = opts.matcher.as_ref();
+        let matcher: &dyn Fn(&str) -> bool = opts.matcher.as_ref();
         let mut entries: Vec<FileEntry> = Vec::new();
 
         for path in all_paths {
@@ -127,17 +127,16 @@ impl super::Backend for LocateBackend {
             // matcher 过滤
             let file_name = path.file_name().and_then(|n| n.to_str());
             if let Some(name) = file_name {
-                if matcher.matches(name) {
-                    entries.push(FileEntry {
-                        path: path.clone(),
-                        backend: BackendKind::Locate,
-                        attributes: None,
-                        version_info: None,
-                    });
+                if matcher(name) {
+                    let Ok(meta) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    let mut entry = FileEntry::from_metadata(path, &meta);
+                    entry.backend = BackendKind::Locate;
+                    entries.push(entry);
 
                     if let Some(max) = opts.max_results {
                         if entries.len() >= max {
-                            cancel.cancel();
                             break;
                         }
                     }

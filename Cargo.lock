@@ -615,7 +615,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ddnet-manager"
+name = "ddnet-launcher"
 version = "0.1.0"
 dependencies = [
  "dirs",

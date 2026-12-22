@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 const PORTABLE_MARKER: &str = ".portable";
 
 /// 客户端管理器数据文件名。
-const DATABASE_FILE: &str = "ddnet-manager.sqlite";
+pub const DATABASE_FILE_NAME: &str = "ddnet-launcher.sqlite";
+/// 旧品牌数据文件名，用于首次启动时迁移已有注册表。
+pub const LEGACY_DATABASE_FILE_NAME: &str = "ddnet-manager.sqlite";
 
 /// 首次引导与界面状态文件名。
 const LAUNCHER_STATE_FILE: &str = "launcher-state.json";
@@ -28,8 +30,8 @@ pub fn is_portable() -> bool {
 
 /// 返回应用数据根目录。
 ///
-/// 便携模式使用 `<exe_dir>/data`；普通模式沿用旧版 `dirs::data_dir()` 根目录，
-/// 以兼容已有 `ddnet-manager.sqlite`。
+/// 便携模式使用 `<exe_dir>/data`；普通模式沿用 `dirs::data_dir()` 根目录，
+/// 首次迁移旧版 `ddnet-manager.sqlite` 后使用 `ddnet-launcher.sqlite`。
 pub fn data_root() -> PathBuf {
     if let Some(dir) = executable_dir().filter(|_| is_portable()) {
         return dir.join("data");
@@ -41,19 +43,24 @@ pub fn data_root() -> PathBuf {
 
 /// 返回应用缓存根目录。
 ///
-/// 便携模式缓存跟随数据目录；普通模式使用系统缓存目录下的 `ddnet-manager`。
+/// 便携模式缓存跟随数据目录；普通模式使用系统缓存目录下的 `ddnet-launcher`。
 pub fn cache_root() -> PathBuf {
     if is_portable() {
         return data_root().join("cache");
     }
     dirs::cache_dir()
         .unwrap_or_else(data_root)
-        .join("ddnet-manager")
+        .join("ddnet-launcher")
 }
 
 /// 返回 SQLite 注册表路径。
 pub fn database_path() -> PathBuf {
-    data_root().join(DATABASE_FILE)
+    data_root().join(DATABASE_FILE_NAME)
+}
+
+/// 返回旧品牌 SQLite 注册表路径。
+pub fn legacy_database_path() -> PathBuf {
+    data_root().join(LEGACY_DATABASE_FILE_NAME)
 }
 
 /// 返回首次引导与界面状态文件路径。
@@ -85,7 +92,7 @@ mod tests {
     #[test]
     fn state_and_database_share_data_root() {
         let root = data_root();
-        assert_eq!(database_path(), root.join(DATABASE_FILE));
+        assert_eq!(database_path(), root.join(DATABASE_FILE_NAME));
         assert_eq!(launcher_state_path(), root.join(LAUNCHER_STATE_FILE));
     }
 

@@ -9,7 +9,7 @@ const GITHUB_API_BASE: &str = "https://api.github.com/repos";
 
 /// 返回带当前包版本号的 User-Agent 字符串。
 fn user_agent() -> String {
-    format!("DDNet-Manager/{}", env!("CARGO_PKG_VERSION"))
+    format!("DDNet-Launcher/{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// 表示 GitHub API 返回的 Release 数据结构。

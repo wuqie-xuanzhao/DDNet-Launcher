@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# DDNet Manager 代码合规性检查脚本（纯 Rust / nsh 工程）
+# DDNet Launcher 代码合规性检查脚本（纯 Rust / nsh 工程）
 # 用法: bash scripts/check_lint.sh [--fix] [--diff <ref>] [--github-actions]
 #   --fix              自动执行 cargo fmt（默认仅报告）
 #   --diff <ref>       增量模式，结构性检查只扫描 git diff 的文件

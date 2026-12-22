@@ -9,15 +9,17 @@ pub fn install_staged_client(
     install_dir: &Path,
     rollback_dir: &Path,
 ) -> Result<(), ManagerError> {
+    if rollback_dir.exists() {
+        // 回滚目录可能是上一次失败安装留下的唯一旧版本备份，绝不能在这里静默删除。
+        return Err(ManagerError::Internal(format!(
+            "rollback directory already exists: {}",
+            rollback_dir.display()
+        )));
+    }
     let replacement_dir = replacement_dir_for(install_dir);
     if replacement_dir.exists() {
         fs::remove_dir_all(&replacement_dir).map_err(|error| {
             ManagerError::Internal(format!("failed to clear replacement dir: {error}"))
-        })?;
-    }
-    if rollback_dir.exists() {
-        fs::remove_dir_all(rollback_dir).map_err(|error| {
-            ManagerError::Internal(format!("failed to clear rollback dir: {error}"))
         })?;
     }
     if let Some(parent) = rollback_dir.parent() {
@@ -250,7 +252,7 @@ fn path_is_protected(path: &Path, protected: &HashSet<PathBuf>) -> bool {
 /// 但未完成 install，残留会逐步累积磁盘占用。启动时无活跃安装任务，所有
 /// `install-*` 子目录都可安全删除。
 ///
-/// 仅清理 `install-` 前缀的子目录，保留 staging_root 本身与其他名字的目录。
+/// 仅清理 `install-` 与 `prepare-` 前缀的子目录，保留 staging_root 本身与其他名字的目录。
 pub fn cleanup_stale_staging(staging_root: &Path) -> Result<usize, ManagerError> {
     if !staging_root.exists() {
         return Ok(0);
@@ -278,7 +280,36 @@ pub fn cleanup_stale_staging(staging_root: &Path) -> Result<usize, ManagerError>
 }
 
 fn path_starts_with_install(path: &Path, name: &str) -> bool {
-    path.is_dir() && name.starts_with("install-")
+    path.is_dir() && (name.starts_with("install-") || name.starts_with("prepare-"))
+}
+
+/// 枚举某个客户端安装目录对应的所有回滚残留目录，按名称倒序（最新优先）。
+pub(crate) fn list_rollback_dirs_for(install_dir: &Path) -> Vec<PathBuf> {
+    let Some(parent) = install_dir.parent() else {
+        return Vec::new();
+    };
+    let Some(name) = install_dir.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.ddnet-manager-rollback-");
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|entry_name| {
+                        entry_name.starts_with(&prefix) && is_install_artifact_name(entry_name)
+                    })
+        })
+        .collect();
+    dirs.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
+    dirs
 }
 
 fn replacement_dir_for(install_dir: &Path) -> PathBuf {

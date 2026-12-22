@@ -4,6 +4,7 @@ mod app;
 mod backend_bridge;
 mod clients;
 mod dialogs;
+mod event_handler;
 mod fatal;
 mod home;
 mod icons;
@@ -18,15 +19,15 @@ mod tour;
 mod updates;
 mod window_ops;
 
-/// 启动 DDNet Manager 图形界面。
+/// 启动 DDNet Launcher 图形界面。
 pub fn run() {
     use nsh_core::platform::Appearance;
     use nsh_platform_windows::{run_app, AppOptions, AppSource, Root};
 
     let root = Root::new::<app::AppRoot>(|| ());
     let options = AppOptions {
-        app_id: "com.ddnet.manager".to_string(),
-        title: "DDNet Manager".to_string(),
+        app_id: "com.ddnet.launcher".to_string(),
+        title: "DDNet Launcher".to_string(),
         size: (1280, 720),
         transparent: false,
         appearance: Appearance::Dark,

@@ -43,7 +43,7 @@ pub enum UpdateSourceDescriptor {
     None,
 }
 
-/// 表示 DDNet Manager 内置客户端目录中的一个客户端定义。
+/// 表示 DDNet Launcher 内置客户端目录中的一个客户端定义。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ClientCatalogEntry {
     /// 客户端类型标识。
@@ -219,17 +219,25 @@ pub fn catalog_entry_by_id(client_id: &str) -> Option<&'static ClientCatalogEntr
 }
 
 /// 根据路径文本匹配最可能的 catalog entry。
+///
+/// 选择命中的最长 alias，避免宽泛的 `ddnet` 父目录名把 `QmClient` 等衍生客户端
+/// 误识别成官方 DDNet。
 pub fn match_catalog_entry(path_text: &str) -> Option<&'static ClientCatalogEntry> {
     let haystack = path_text.to_ascii_lowercase();
     CATALOG
         .iter()
         .filter(|entry| entry.client_id != "third_party")
-        .find(|entry| {
-            entry
+        .filter_map(|entry| {
+            let best_alias = entry
                 .aliases
                 .iter()
-                .any(|alias| haystack.contains(&alias.to_ascii_lowercase()))
+                .map(|alias| alias.to_ascii_lowercase())
+                .filter(|alias| !alias.is_empty() && haystack.contains(alias.as_str()))
+                .max_by_key(String::len)?;
+            Some((best_alias.len(), entry))
         })
+        .max_by_key(|(alias_len, _)| *alias_len)
+        .map(|(_, entry)| entry)
 }
 
 /// PE 元信息匹配强度。

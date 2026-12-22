@@ -98,8 +98,11 @@ impl Backend {
             }
         }
         let job = prepared.job;
-        self.registry.upsert_download_job(&job)?;
         self.manager.insert(job.clone())?;
+        if let Err(error) = self.registry.upsert_download_job(&job) {
+            self.manager.remove(&job.id);
+            return Err(error);
+        }
         spawn_download_task(DownloadTaskRuntime {
             events: self.events.clone(),
             manager: self.manager.clone(),
@@ -265,18 +268,30 @@ async fn run_download_loop(runtime: &DownloadTaskRuntime) -> Result<(), ManagerE
         },
     )
     .await;
-    result.and_then(|_| {
-        let sink = BackendVerifySink::new(
-            runtime.events.clone(),
-            runtime.job.client_installation_id.clone(),
-        );
-        crate::download::verify::verify_downloaded_file_with_progress(
-            Path::new(&runtime.job.cache_path),
-            &runtime.job.sha256,
-            runtime.job.size,
-            &sink,
-        )
-    })
+    result?;
+    let canceled = runtime
+        .manager
+        .get(&runtime.job.id)
+        .ok()
+        .flatten()
+        .is_some_and(|job| job.status == DownloadJobStatus::Canceled);
+    if canceled {
+        let _ = std::fs::remove_file(&runtime.job.cache_path);
+        return Err(ManagerError::Internal("download canceled".to_string()));
+    }
+    runtime.manager.mark_verifying(&runtime.job.id);
+    let sink = BackendVerifySink::new(
+        runtime.events.clone(),
+        runtime.job.client_installation_id.clone(),
+    );
+    let verify_result = crate::download::verify::verify_downloaded_file_with_progress(
+        Path::new(&runtime.job.cache_path),
+        &runtime.job.sha256,
+        runtime.job.size,
+        &sink,
+    );
+    runtime.manager.clear_verifying(&runtime.job.id);
+    verify_result
 }
 
 /// 根据结果切换任务状态并广播事件。
@@ -322,10 +337,11 @@ fn handle_download_failure(runtime: &DownloadTaskRuntime, error: ManagerError) {
         .manager
         .get(&job_id)
         .is_ok_and(|job| job.is_some_and(|job| job.status == DownloadJobStatus::Canceled));
+    // 取消发生在缓存 finalize 之后时也要删除缓存，避免 UI 声称清理却留下文件。
+    let _ = std::fs::remove_file(&runtime.job.cache_path);
     if canceled {
         return;
     }
-    let _ = std::fs::remove_file(&runtime.job.cache_path);
     if let Ok(job) = runtime.manager.update(&job_id, |job| {
         job.status = DownloadJobStatus::Failed;
         job.error = Some(error.to_string());
@@ -421,17 +437,13 @@ pub(crate) fn enter_installing_snapshot(
     registry: &ClientRegistry,
     job_id: &str,
 ) -> Result<DownloadJob, ManagerError> {
-    let previous = manager
+    let _ = manager
         .get(job_id)?
         .ok_or_else(|| ManagerError::NotFound(format!("download job not found: {job_id}")))?;
-    let job = manager.update(job_id, |job| {
-        job.status = DownloadJobStatus::Installing;
-    })?;
+    let (previous, job) = manager.begin_install(job_id)?;
     if let Err(error) = registry.upsert_download_job(&job) {
-        let restore = manager.update(job_id, |job| {
-            *job = previous;
-        });
-        if let Err(restore_error) = restore {
+        let restore_error = manager.restore_job(job_id, previous);
+        if let Err(restore_error) = restore_error {
             return Err(ManagerError::Internal(format!(
                 "{error}; failed to restore in-memory download job: {restore_error}"
             )));
@@ -479,6 +491,16 @@ pub(crate) fn list_download_job_recoveries_from_registry(
     registry
         .list_download_jobs(client_installation_id)?
         .into_iter()
+        .filter(|job| {
+            matches!(
+                job.status,
+                crate::models::DownloadJobStatus::Pending
+                    | crate::models::DownloadJobStatus::Downloading
+                    | crate::models::DownloadJobStatus::Installing
+                    | crate::models::DownloadJobStatus::Verified
+                    | crate::models::DownloadJobStatus::Failed
+            )
+        })
         .map(|job| crate::download::build_download_job_recovery(&job))
         .collect()
 }

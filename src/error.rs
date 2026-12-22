@@ -117,6 +117,7 @@ impl From<ntfs_search::ScanError> for ManagerError {
         use ntfs_search::ScanError;
         match e {
             ScanError::Cancelled => Self::Internal("scan cancelled by user".to_string()),
+            ScanError::Timeout => Self::Internal("scan timed out".to_string()),
             ScanError::InvalidRoot(msg) => Self::NotFound(format!("invalid scan root: {msg}")),
             ScanError::NoBackendAvailable { root } => {
                 Self::NotFound(format!("no scan backend available for {root}"))

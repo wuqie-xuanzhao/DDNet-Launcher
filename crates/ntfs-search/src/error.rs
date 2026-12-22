@@ -34,6 +34,12 @@ pub enum ScanError {
     #[error("scan cancelled by user")]
     Cancelled,
 
+    /// 扫描超过配置的超时时间。
+    ///
+    /// 超时由 `find_files` 主动触发并广播取消信号，不再伪装成空结果成功。
+    #[error("scan timed out")]
+    Timeout,
+
     /// inspect 单条扩展查询失败。`inspect_many` 不传播该错误，而是用 `InspectOutcome::Failed` 标记。
     #[error("inspect failed for {path}: {detail}")]
     InspectFailed { path: PathBuf, detail: String },

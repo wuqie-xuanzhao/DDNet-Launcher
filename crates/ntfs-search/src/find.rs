@@ -31,10 +31,12 @@ pub async fn find_files(
 
     let roots = opts.roots.clone();
     let timeout = opts.timeout;
+    // 使用子 token：超时只取消本次扫描，不会污染调用方共享的取消令牌。
+    let scan_cancel = cancel.child_token();
 
     let result = tokio::time::timeout(
         timeout,
-        scan_all_roots(roots, opts, Arc::clone(&progress), cancel.clone()),
+        scan_all_roots(roots, opts, Arc::clone(&progress), scan_cancel.clone()),
     )
     .await;
 
@@ -43,13 +45,11 @@ pub async fn find_files(
         Err(_elapsed) => {
             tracing::warn!(
                 timeout_secs = timeout.as_secs(),
-                "scan timed out, signaling cancel and returning empty"
+                "scan timed out, signaling cancel and returning timeout"
             );
-            // 广播 cancel，让 backend 内的 spawn_blocking 在下次循环检查时退出
-            cancel.cancel();
-            // v0.1 限制：timeout 后 scan_all_roots future 已被 drop，无法取回部分结果
-            // 调用方按空 vec 处理；progress 事件流可能仍有延迟到达的 DriveCompleted
-            Ok(Vec::new())
+            // 广播取消让 backend 内的 spawn_blocking 在下次循环检查时退出。
+            scan_cancel.cancel();
+            Err(ScanError::Timeout)
         }
     }
 }
@@ -120,11 +120,13 @@ mod tests {
             .with_root(tmp.path().to_path_buf())
             .with_timeout(Duration::from_millis(1)); // 几乎立即超时
 
-        let entries = find_files(opts, Arc::new(crate::NoopSink), CancellationToken::new())
-            .await
-            .unwrap();
-        // 超时后返回空 vec 或部分结果都可接受
-        let _ = entries.len();
+        let result = find_files(opts, Arc::new(crate::NoopSink), CancellationToken::new()).await;
+        // 超时必须显式返回 Timeout，或极快磁盘上在超时前完成返回部分/全部结果。
+        match result {
+            Err(ScanError::Timeout) => {}
+            Ok(entries) => assert!(entries.len() <= 10),
+            Err(error) => panic!("expected Timeout or Ok, got: {error}"),
+        }
     }
 
     #[tokio::test]

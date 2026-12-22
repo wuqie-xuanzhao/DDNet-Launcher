@@ -137,6 +137,7 @@ impl Backend for MftBackend {
 
         match result {
             Ok(entries) => Ok(entries),
+            Err(ScanError::Cancelled) => Err(ScanError::Cancelled),
             Err(e) => {
                 fallback_to_usn_or_walkdir(
                     root,
@@ -409,6 +410,10 @@ async fn scan_via_mft(
             }
         }
 
+        if cancel.is_cancelled() {
+            return Err(ScanError::Cancelled);
+        }
+
         if let Some(kind) = limit_kind {
             progress.emit(ProgressEvent::ScanLimitHit {
                 limit_kind: kind,
@@ -422,14 +427,15 @@ async fn scan_via_mft(
     .map_err(|e| ScanError::Internal(format!("MFT spawn_blocking join: {e}")))?
 }
 
-/// 路径重建 + FileEntry 构造。从 scan_via_mft 抽出，让 spawn_blocking closure
-/// 单函数 < 80 行（CLAUDE.md 限制），且便于 M4 inspect 阶段复用。
+/// 路径重建 + FileEntry 构造。大量路径重建失败时返回错误以触发 USN/Walkdir 回退。
 fn finish_mft_scan(
     map: HashMap<u64, RecordInfo>,
     matched: Vec<MatchedMft>,
     drive: char,
     progress: &dyn ProgressSink,
 ) -> Result<Vec<FileEntry>, ScanError> {
+    let total = matched.len();
+    let mut failed = 0usize;
     let mut entries: Vec<FileEntry> = Vec::with_capacity(matched.len());
     for m in matched {
         match rebuild_path(&map, m.file_ref) {
@@ -448,12 +454,19 @@ fn finish_mft_scan(
                 });
             }
             Err(e) => {
+                failed += 1;
                 progress.emit(ProgressEvent::EntryError {
                     path: None,
                     error: format!("rebuild_path for ref {} failed: {:?}", m.file_ref, e),
                 });
             }
         }
+    }
+    if total > 0 && failed * 2 >= total {
+        return Err(ScanError::MftReadFailed {
+            root: format!("{}:", drive.to_ascii_uppercase()),
+            detail: format!("path rebuild failed for {failed}/{total} MFT matches"),
+        });
     }
     Ok(entries)
 }

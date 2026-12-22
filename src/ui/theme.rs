@@ -160,12 +160,32 @@ pub(crate) fn btn_primary<L: IntoElement>(label: L, on_press: impl Fn() + 'stati
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::SEMIBOLD)
+        .window_drag(false)
         .on_press(on_press)
         .hover(|s| s.bg(ACCENT_HOVER))
         .active(|s| s.bg(rgb(0xd2d2d6)).scale(0.98))
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
+        .child(label)
+}
+
+/// 主按钮禁用/加载态。
+pub(crate) fn btn_primary_disabled<L: IntoElement>(label: L) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(42.0))
+        .px(px(22.0))
+        .rounded_full()
+        .bg(rgba(0xe9e9ec33))
+        .text_color(MUTED)
+        .text_size(px(13.5))
+        .font_family(FONT_BODY)
+        .font_weight(FontWeight::SEMIBOLD)
+        .window_drag(false)
         .child(label)
 }
 
@@ -186,12 +206,34 @@ pub(crate) fn btn_secondary<L: IntoElement>(label: L, on_press: impl Fn() + 'sta
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::MEDIUM)
+        .window_drag(false)
         .on_press(on_press)
         .hover(|s| s.bg(PANEL_HOVER))
         .active(|s| s.bg(rgb(0x22242a)).scale(0.98))
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
+        .child(label)
+}
+
+/// 次按钮禁用/加载态。
+pub(crate) fn btn_secondary_disabled<L: IntoElement>(label: L) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(42.0))
+        .px(px(20.0))
+        .rounded_full()
+        .bg(BG_DEEP)
+        .border_1()
+        .border_color(BORDER)
+        .text_color(MUTED)
+        .text_size(px(13.5))
+        .font_family(FONT_BODY)
+        .font_weight(FontWeight::MEDIUM)
+        .window_drag(false)
         .child(label)
 }
 
@@ -212,6 +254,7 @@ pub(crate) fn btn_danger<L: IntoElement>(label: L, on_press: impl Fn() + 'static
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::SEMIBOLD)
+        .window_drag(false)
         .on_press(on_press)
         .hover(|s| s.bg(rgba(0xff8a8033)))
         .active(|s| s.scale(0.98))
@@ -234,6 +277,7 @@ pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static)
         .text_color(MUTED)
         .text_size(px(12.5))
         .font_family(FONT_BODY)
+        .window_drag(false)
         .on_press(on_press)
         .hover(|s| s.bg(rgba(0xffffff0d)).text_color(TEXT))
         .transition()
@@ -288,6 +332,7 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
                 } else {
                     FontWeight::MEDIUM
                 })
+                .window_drag(false)
                 .on_press(on_press)
                 .hover(|s| if active { s } else { s.bg(rgba(0xffffff0a)) })
                 .transition_colors()
@@ -305,6 +350,7 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
         .bg(BG_DEEP)
         .border_1()
         .border_color(BORDER)
+        .window_drag(false)
         .child(
             view()
                 .absolute()
@@ -359,6 +405,7 @@ pub(crate) fn toggle_switch(checked: bool, on_toggle: impl Fn() + 'static) -> Vi
         .border_1()
         .border_color(if checked { CYAN_LINE } else { BORDER_STRONG })
         .bg(if checked { CYAN_TINT } else { BG_DEEP })
+        .window_drag(false)
         .on_press(on_toggle)
         .transition_colors()
         .duration(MOTION_BASE)
@@ -440,6 +487,7 @@ pub(crate) fn text_input(
         .text_color(TEXT)
         .text_size(px(13.0))
         .font_family(FONT_BODY)
+        .window_drag(false)
         .on_change(move |text: &str| on_change(text.to_string()))
 }
 
@@ -463,6 +511,7 @@ pub(crate) fn text_area(
         .text_color(TEXT)
         .text_size(px(12.0))
         .font_family(FONT_MONO)
+        .window_drag(false)
         .on_change(move |text: &str| on_change(text.to_string()))
 }
 

@@ -13,21 +13,21 @@ tracing = "0.1"
 thiserror = "2.0"
 
 [package]
-name = "ddnet-manager"
+name = "ddnet-launcher"
 version = "0.1.0"
-description = "DDNet Manager - third-party DDNet launcher and client manager"
-authors = ["DDNet Manager Team"]
+description = "DDNet Launcher - third-party DDNet launcher and client manager"
+authors = ["DDNet Launcher Team"]
 edition = "2021"
 rust-version = "1.97"
 license = "MIT"
-default-run = "ddnet-manager"
+default-run = "ddnet-launcher"
 
 [lib]
-name = "ddnet_manager"
+name = "ddnet_launcher"
 path = "src/lib.rs"
 
 [[bin]]
-name = "ddnet-manager"
+name = "ddnet-launcher"
 path = "src/main.rs"
 
 [dependencies]

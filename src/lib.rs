@@ -1,4 +1,4 @@
-//! DDNet Manager 纯 Rust 应用库。
+//! DDNet Launcher 纯 Rust 应用库。
 //!
 //! 领域与服务层统一放在库里，二进制入口只负责装配界面与运行时。
 

@@ -129,9 +129,12 @@ fn update_check_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
             let client_for_button = client.clone();
             let channel_for_check = channel.clone();
             let check_button = if checking {
-                btn_secondary(text("正在检查更新…"), || {})
+                btn_secondary_disabled(text("正在检查更新…"))
             } else {
                 btn_primary(text("检查更新"), move || {
+                    if ctx_check.update_checking.get_untracked() {
+                        return;
+                    }
                     start_client_update_check(&ctx_check, &client_for_button, &channel_for_check);
                 })
             };
@@ -189,6 +192,10 @@ fn channel_selector(ctx: &UiCtx, current: &str) -> View {
                 "稳定版",
                 current == "stable",
                 Box::new(move || {
+                    if ctx_stable.update_checking.get_untracked() {
+                        ctx_stable.update_checking.set(false);
+                        ctx_stable.pending_update_target.set(None);
+                    }
                     ctx_stable.channel.set("stable".to_string());
                     ctx_stable.update_result.set(None);
                 }),
@@ -197,6 +204,10 @@ fn channel_selector(ctx: &UiCtx, current: &str) -> View {
                 "夜间构建",
                 current == "nightly",
                 Box::new(move || {
+                    if ctx_nightly.update_checking.get_untracked() {
+                        ctx_nightly.update_checking.set(false);
+                        ctx_nightly.pending_update_target.set(None);
+                    }
                     ctx_nightly.channel.set("nightly".to_string());
                     ctx_nightly.update_result.set(None);
                 }),
@@ -206,11 +217,21 @@ fn channel_selector(ctx: &UiCtx, current: &str) -> View {
 }
 
 fn start_client_update_check(ctx: &UiCtx, client: &ClientInstallation, channel: &str) {
+    if ctx.update_checking.get_untracked() {
+        return;
+    }
     let launcher = ctx.launcher.get_untracked();
     let settings = ctx.snapshot.get_untracked().settings;
+    let request_id = ctx.client_update_seq.with(|seq| {
+        *seq += 1;
+        *seq
+    });
     ctx.update_result.set(None);
     ctx.update_checking.set(true);
+    ctx.pending_update_target
+        .set(Some((client.id.clone(), channel.to_string())));
     ctx.request(BackendRequest::CheckClientUpdate {
+        request_id,
         request: CheckClientUpdateRequest {
             client_id: client.client_id.clone(),
             channel: channel.to_string(),
@@ -244,6 +265,16 @@ fn update_result_view(
             } else {
                 check.latest_version.clone()
             };
+            let up_to_date = check.is_up_to_date();
+            let badge_view = if check.needs_update {
+                badge("需要更新", YELLOW, YELLOW_TINT)
+            } else if up_to_date {
+                badge("已是最新", GREEN, GREEN_TINT)
+            } else if check.reason != UpdateCheckReason::None {
+                badge("无法自动更新", YELLOW, YELLOW_TINT)
+            } else {
+                badge("可手动处理", TEXT_SOFT, PANEL_ALT)
+            };
             let mut content: Vec<AnyElement> = Vec::new();
             content.push(
                 view()
@@ -253,11 +284,7 @@ fn update_result_view(
                     .gap_2()
                     .child(t_section(format!("最新版本 {latest_text}")))
                     .child(badge(source_label(check.source_kind), TEXT_SOFT, PANEL_ALT))
-                    .child(if check.needs_update {
-                        badge("需要更新", YELLOW, YELLOW_TINT).into_element()
-                    } else {
-                        badge("已是最新", GREEN, GREEN_TINT).into_element()
-                    })
+                    .child(badge_view)
                     .into_element(),
             );
             if let Some(message) = &check.message {
@@ -308,7 +335,7 @@ fn update_result_view(
                         );
                     }
                 }
-                UpdateAction::None if !check.needs_update => {
+                UpdateAction::None if up_to_date => {
                     content.push(
                         notice_box(
                             "当前已是最新版本，不需要更新。".to_string(),
@@ -344,6 +371,20 @@ fn update_result_view(
 }
 
 fn start_download_request(ctx: &UiCtx, client_installation_id: &str, channel: &str) {
+    if ctx.download.get_untracked().is_some_and(|job| {
+        matches!(
+            job.status,
+            DownloadJobStatus::Pending
+                | DownloadJobStatus::Downloading
+                | DownloadJobStatus::Installing
+        )
+    }) {
+        ctx.notify(
+            super::state::ToastTone::Info,
+            "已有下载或安装任务进行中，请等待当前任务结束。".to_string(),
+        );
+        return;
+    }
     let launcher = ctx.launcher.get_untracked();
     let settings = ctx.snapshot.get_untracked().settings;
     ctx.download.set(None);
@@ -369,12 +410,21 @@ fn download_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
     let recoveries: Vec<&DownloadJobRecovery> = snapshot
         .recoveries
         .iter()
-        .filter(|recovery| Some(&recovery.job.id) != active_id.as_ref())
+        .filter(|recovery| {
+            Some(&recovery.job.id) != active_id.as_ref()
+                && (recovery.can_install || recovery.can_retry)
+        })
         .collect();
+    let active_recovery = active_id.as_ref().and_then(|job_id| {
+        snapshot
+            .recoveries
+            .iter()
+            .find(|recovery| recovery.job.id == *job_id)
+    });
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(t_section("下载与安装").into_element());
     match active {
-        Some(job) => children.push(download_job_card(ctx, &job).into_element()),
+        Some(job) => children.push(download_job_card(ctx, &job, active_recovery).into_element()),
         None => children.push(
             t_dim(
                 "当前没有活动下载任务。检查到新版本后，点击「下载更新」开始。",
@@ -385,7 +435,7 @@ fn download_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
     }
     if !recoveries.is_empty() {
         children.push(t_section("可恢复任务").into_element());
-        for recovery in recoveries.into_iter().take(5) {
+        for recovery in recoveries {
             children.push(recovery_row(ctx, recovery).into_element());
         }
     }
@@ -396,8 +446,16 @@ fn download_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
         .children(children)
 }
 
-fn download_job_card(ctx: &UiCtx, job: &DownloadJob) -> View {
+fn download_job_card(
+    ctx: &UiCtx,
+    job: &DownloadJob,
+    recovery: Option<&DownloadJobRecovery>,
+) -> View {
     let mut children: Vec<AnyElement> = Vec::new();
+    let verify_progress = ctx
+        .verify_progress
+        .get()
+        .filter(|(client_id, _, _)| *client_id == job.client_installation_id);
     children.push(
         view()
             .flex()
@@ -480,14 +538,53 @@ fn download_job_card(ctx: &UiCtx, job: &DownloadJob) -> View {
                                 ),
                                 11.0,
                             ))
-                            .child(btn_quiet(text("取消下载"), move || {
-                                ctx_cancel.request(BackendRequest::CancelDownload {
-                                    job_id: job_id.clone(),
-                                });
-                            })),
+                            .child(if verify_progress.is_some() {
+                                t_dim("正在校验，暂时无法取消", 11.0).into_element()
+                            } else {
+                                btn_quiet(text("取消下载"), move || {
+                                    ctx_cancel.request(BackendRequest::CancelDownload {
+                                        job_id: job_id.clone(),
+                                    });
+                                })
+                                .into_element()
+                            }),
                     )
                     .into_element(),
             );
+            if let Some((_, bytes_read, total)) = verify_progress {
+                let verified_bytes = bytes_read;
+                let verify_total = total;
+                let verify_fraction = if verify_total > 0 {
+                    (verified_bytes as f32 / verify_total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                children.push(
+                    view()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
+                        .child(
+                            view()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .w_full()
+                                .child(t_body("正在校验安装包 sha256…", 12.0).text_color(CYAN))
+                                .child(
+                                    text(format!("{:.0}%", verify_fraction * 100.0))
+                                        .font_family(FONT_MONO)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(13.0))
+                                        .text_color(CYAN),
+                                ),
+                        )
+                        .child(progress_bar(move || verify_fraction, CYAN, 4.0))
+                        .into_element(),
+                );
+            }
         }
         DownloadJobStatus::Verified => {
             let ctx_install = ctx.clone();
@@ -508,9 +605,7 @@ fn download_job_card(ctx: &UiCtx, job: &DownloadJob) -> View {
                     .items_center()
                     .gap_3()
                     .child(btn_primary(text("安装更新"), move || {
-                        ctx_install.request(BackendRequest::InstallDownloadedUpdate {
-                            job_id: job_id.clone(),
-                        });
+                        ctx_install.request_install_update(&job_id);
                     }))
                     .into_element(),
             );
@@ -565,6 +660,8 @@ fn download_job_card(ctx: &UiCtx, job: &DownloadJob) -> View {
             let ctx_retry = ctx.clone();
             let target = job.client_installation_id.clone();
             let channel = job.channel.clone();
+            let can_install_cached = recovery.is_some_and(|item| item.can_install);
+            let can_retry = recovery.is_none_or(|item| item.can_retry);
             children.push(
                 notice_box(
                     format!(
@@ -577,11 +674,33 @@ fn download_job_card(ctx: &UiCtx, job: &DownloadJob) -> View {
                 )
                 .into_element(),
             );
+            let mut actions: Vec<AnyElement> = Vec::new();
+            if can_install_cached {
+                let ctx_install = ctx.clone();
+                let job_for_install = job.clone();
+                actions.push(
+                    btn_primary(text("使用缓存重试安装"), move || {
+                        ctx_install.request_install_recovery(&job_for_install);
+                    })
+                    .into_element(),
+                );
+            }
+            if can_retry {
+                actions.push(
+                    btn_secondary(text("重新下载"), move || {
+                        start_download_request(&ctx_retry, &target, &channel);
+                    })
+                    .into_element(),
+                );
+            }
             children.push(
-                btn_secondary(text("重新下载"), move || {
-                    start_download_request(&ctx_retry, &target, &channel);
-                })
-                .into_element(),
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .children(actions)
+                    .into_element(),
             );
         }
     }
@@ -597,7 +716,7 @@ fn recovery_row(ctx: &UiCtx, recovery: &DownloadJobRecovery) -> View {
     let job = &recovery.job;
     let ctx_install = ctx.clone();
     let ctx_retry = ctx.clone();
-    let job_id = job.id.clone();
+    let job_for_install = job.clone();
     let target = job.client_installation_id.clone();
     let channel = job.channel.clone();
     panel()
@@ -642,11 +761,9 @@ fn recovery_row(ctx: &UiCtx, recovery: &DownloadJobRecovery) -> View {
                         .child(if recovery.can_install {
                             btn_primary(text("安装缓存"), {
                                 let ctx_install = ctx_install.clone();
-                                let job_id = job_id.clone();
+                                let job_for_install = job_for_install.clone();
                                 move || {
-                                    ctx_install.request(BackendRequest::InstallDownloadedUpdate {
-                                        job_id: job_id.clone(),
-                                    });
+                                    ctx_install.request_install_recovery(&job_for_install);
                                 }
                             })
                             .into_element()
@@ -693,8 +810,17 @@ fn history_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
 
 fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
     let ctx_rollback = ctx.clone();
-    let can_rollback =
-        record.status == InstallHistoryStatus::Completed && record.rollback_path.is_some();
+    let can_rollback = record.status == InstallHistoryStatus::Completed
+        && ctx
+            .snapshot
+            .get_untracked()
+            .clients
+            .iter()
+            .any(|client| client.id == record.client_installation_id)
+        && record
+            .rollback_path
+            .as_deref()
+            .is_some_and(|path| std::path::Path::new(path).exists());
     panel()
         .w_full()
         .bg(rgba(0xffffff07))
@@ -757,8 +883,7 @@ fn status_steps(status: &DownloadJobStatus) -> View {
     let steps = ["下载", "校验", "安装", "完成"];
     let current = match status {
         DownloadJobStatus::Pending | DownloadJobStatus::Downloading => 0,
-        DownloadJobStatus::Verified => 1,
-        DownloadJobStatus::Installing => 2,
+        DownloadJobStatus::Verified | DownloadJobStatus::Installing => 2,
         DownloadJobStatus::Completed => 3,
         DownloadJobStatus::Canceled | DownloadJobStatus::Failed => 0,
     };

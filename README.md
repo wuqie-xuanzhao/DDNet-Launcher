@@ -1,10 +1,10 @@
-# DDNet Manager
+# DDNet Launcher
 
 [中文](#中文) | [English](#english)
 
 ## 中文
 
-DDNet Manager 是面向 DDNet / QmClient 玩家的第三方桌面启动器与客户端管理器。项目不替代 QmClient 的开发、构建或发布流程，而是为最终用户提供客户端发现、注册、启动、更新下载、安装与回滚管理。
+DDNet Launcher 是面向 DDNet / QmClient 玩家的第三方桌面启动器与客户端管理器。项目不替代 QmClient 的开发、构建或发布流程，而是为最终用户提供客户端发现、注册、启动、更新下载、安装与回滚管理。
 
 当前已迁移为纯 Rust 桌面应用：界面基于 `nsh`（`nsh-core` / `nsh-base` / `nsh-platform-windows` 0.10.1），业务层继续复用原有 Rust 服务、注册表与下载安装事务，不再依赖 Tauri、React、TypeScript、Bun 或系统 WebView。
 
@@ -28,7 +28,7 @@ DDNet Manager 是面向 DDNet / QmClient 玩家的第三方桌面启动器与客
 ### 目录结构
 
 ```text
-DDNet-Manager/
+DDNet-Launcher/
 ├── src/
 │   ├── main.rs              # 二进制入口（Windows GUI 子系统，无控制台）
 │   ├── lib.rs               # 库入口与模块导出
@@ -70,13 +70,22 @@ make check-lint
 
 该命令统一运行 Rust 格式检查、Clippy、Rust 测试、依赖安全审计（可选）、结构扫描、公共 API 文档检查与占位符扫描。只要汇总中 `FAIL: 0`，即视为门禁通过；新增的 WARN 应在提交前处理或说明。
 
+### 设计与流程文档
+
+- UI 设计规范：`docs/DESIGN_SYSTEM.md`
+- 启动器使用流程与恢复路径：`docs/UX_FLOWS.md`
+
+### 数据迁移
+
+首次启动新命名版本时，如果数据目录存在旧版 `ddnet-manager.sqlite` 且尚无 `ddnet-launcher.sqlite`，启动器会先复制到临时文件再原子迁移，并保留旧数据库作为备份；安装残留目录的 `.ddnet-manager-rollback-*` 等历史标记继续兼容识别。
+
 ### 关联项目
 
-- QmClient：`E:\Coding\DDNet\QmClient`
+- QmClient 源码独立维护，不作为启动器的发布源。
 
 ## English
 
-DDNet Manager is a third-party desktop launcher and client manager for DDNet / QmClient players. It does not replace the QmClient development, build, or release workflow. It provides end-user client discovery, registration, launch, update downloads, installation, and rollback management.
+DDNet Launcher is a third-party desktop launcher and client manager for DDNet / QmClient players. It does not replace the QmClient development, build, or release workflow. It provides end-user client discovery, registration, launch, update downloads, installation, and rollback management.
 
 The application has been migrated to pure Rust: the UI is built on `nsh` (`nsh-core` / `nsh-base` / `nsh-platform-windows` 0.10.1), while the existing Rust service, registry, download, and installation layers are reused. Tauri, React, TypeScript, Bun, and system WebView are no longer required.
 
@@ -110,4 +119,4 @@ It runs Rust formatting, Clippy, Rust tests, optional dependency audit, structur
 
 ### Related Projects
 
-- QmClient: `E:\Coding\DDNet\QmClient`
+- QmClient is maintained independently and is not used as a launcher release source.

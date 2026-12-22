@@ -32,6 +32,15 @@ pub(crate) struct AppSnapshot {
     pub default_running: bool,
 }
 
+/// `UpsertClient` 请求来源，用于结果返回后决定关闭弹窗还是推进引导。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpsertClientTarget {
+    /// 客户端管理页的“添加客户端”弹窗。
+    AddDialog,
+    /// 首次引导的 Locate 页。
+    Locate,
+}
+
 /// UI 发给后端的请求。
 pub(crate) enum BackendRequest {
     /// 重新读取注册表快照。
@@ -54,6 +63,8 @@ pub(crate) enum BackendRequest {
         path: String,
         /// 是否设为默认。
         is_default: bool,
+        /// 请求来源。
+        target: UpsertClientTarget,
     },
     /// 移除客户端记录（不删除磁盘文件）。
     RemoveClient {
@@ -81,6 +92,8 @@ pub(crate) enum BackendRequest {
     CheckClientUpdate {
         /// 更新检查请求。
         request: CheckClientUpdateRequest,
+        /// 请求序号，用于丢弃过期响应。
+        request_id: u64,
     },
     /// 检查启动器自身更新。
     CheckAppUpdate,
@@ -139,8 +152,22 @@ pub(crate) enum BackendEvent {
         /// 成功时返回解析出的客户端记录。
         result: Result<ClientInstallation, String>,
     },
+    /// 保存客户端目录结果。
+    UpsertClientFinished {
+        /// 请求来源。
+        target: UpsertClientTarget,
+        /// 成功时返回保存后的客户端记录。
+        result: Result<ClientInstallation, String>,
+    },
+    /// 设置保存结果。
+    SettingsSaved {
+        /// 成功或错误信息。
+        result: Result<(), String>,
+    },
     /// 客户端更新检查结果。
     ClientUpdateFinished {
+        /// 对应请求序号。
+        request_id: u64,
         /// 检查结果或错误。
         result: Result<ClientUpdateCheck, String>,
     },
@@ -259,12 +286,8 @@ fn build_snapshot(backend: &Backend) -> AppSnapshot {
     let clients = backend.list_clients().unwrap_or_default();
     let default_client = backend.default_client().ok().flatten();
     let settings = backend.load_settings().unwrap_or_default();
-    let mut history: Vec<InstallHistoryRecord> = Vec::new();
-    for client in &clients {
-        if let Ok(mut records) = backend.list_install_history(&client.id) {
-            history.append(&mut records);
-        }
-    }
+    let mut history: Vec<InstallHistoryRecord> =
+        backend.list_all_install_history().unwrap_or_default();
     history.sort_by(|left, right| right.completed_at.cmp(&left.completed_at));
     let recoveries = backend
         .list_download_job_recoveries(None)
@@ -347,7 +370,11 @@ fn dispatch(
                 send(&out, BackendEvent::ValidateFinished { result });
             });
         }
-        BackendRequest::UpsertClient { path, is_default } => {
+        BackendRequest::UpsertClient {
+            path,
+            is_default,
+            target,
+        } => {
             let backend = backend.clone();
             let out = out.clone();
             runtime.spawn_blocking(move || {
@@ -355,8 +382,9 @@ fn dispatch(
                     Ok(client) => {
                         send(
                             &out,
-                            BackendEvent::OperationSucceeded {
-                                message: format!("已保存客户端：{}", client.display_name),
+                            BackendEvent::UpsertClientFinished {
+                                target,
+                                result: Ok(client),
                             },
                         );
                         send(
@@ -366,8 +394,9 @@ fn dispatch(
                     }
                     Err(error) => send(
                         &out,
-                        BackendEvent::OperationFailed {
-                            message: format!("保存客户端失败：{}", error_text(&error)),
+                        BackendEvent::UpsertClientFinished {
+                            target,
+                            result: Err(error_text(&error)),
                         },
                     ),
                 }
@@ -459,12 +488,7 @@ fn dispatch(
             let out = out.clone();
             runtime.spawn_blocking(move || match backend.save_settings(&settings) {
                 Ok(_) => {
-                    send(
-                        &out,
-                        BackendEvent::OperationSucceeded {
-                            message: "设置已保存。".to_string(),
-                        },
-                    );
+                    send(&out, BackendEvent::SettingsSaved { result: Ok(()) });
                     send(
                         &out,
                         BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
@@ -472,13 +496,16 @@ fn dispatch(
                 }
                 Err(error) => send(
                     &out,
-                    BackendEvent::OperationFailed {
-                        message: format!("保存设置失败：{}", error_text(&error)),
+                    BackendEvent::SettingsSaved {
+                        result: Err(error_text(&error)),
                     },
                 ),
             });
         }
-        BackendRequest::CheckClientUpdate { request } => {
+        BackendRequest::CheckClientUpdate {
+            request,
+            request_id,
+        } => {
             let backend = backend.clone();
             let out = out.clone();
             runtime.spawn(async move {
@@ -486,7 +513,10 @@ fn dispatch(
                     .check_client_update(request)
                     .await
                     .map_err(|error| error_text(&error));
-                send(&out, BackendEvent::ClientUpdateFinished { result });
+                send(
+                    &out,
+                    BackendEvent::ClientUpdateFinished { request_id, result },
+                );
             });
         }
         BackendRequest::CheckAppUpdate => {

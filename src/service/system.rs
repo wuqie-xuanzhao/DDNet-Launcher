@@ -126,7 +126,9 @@ pub fn create_shortcuts(request: CreateShortcutsRequest) -> Result<(), ManagerEr
     #[cfg(target_os = "macos")]
     {
         let _ = request;
-        Ok(())
+        Err(ManagerError::Internal(
+            "create_shortcuts: macOS 暂不支持自动创建快捷方式".to_string(),
+        ))
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
@@ -145,37 +147,93 @@ fn windows_known_dir(resolver: fn() -> Option<PathBuf>) -> Result<PathBuf, Manag
 }
 
 #[cfg(target_os = "windows")]
+/// 隐藏子进程控制台窗口，避免 GUI 应用弹出黑框。
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(target_os = "windows")]
+/// Windows 子进程统一附加 `CREATE_NO_WINDOW`。
+pub(crate) fn hide_console_window(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(target_os = "windows")]
 fn create_windows_shortcuts_batch(
     exe: &str,
     workdir: &str,
     name: &str,
     target_dirs: &[PathBuf],
 ) -> Result<(), ManagerError> {
-    let mut script = String::from("$ws = New-Object -ComObject WScript.Shell; ");
+    let shortcut_name = sanitize_shortcut_file_name(name)?;
     for dir in target_dirs {
         std::fs::create_dir_all(dir).map_err(|error| {
             ManagerError::Internal(format!("create target dir failed: {error}"))
         })?;
-        let lnk_path = dir.join(format!("{name}.lnk"));
-        script.push_str(&format!(
-            "$s = $ws.CreateShortcut(\"{}\"); $s.TargetPath = \"{}\"; $s.WorkingDirectory = \"{}\"; $s.Save(); ",
-            lnk_path.to_string_lossy().replace('"', "`\""),
-            exe.replace('"', "`\""),
-            workdir.replace('"', "`\"")
-        ));
-    }
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map_err(|error| ManagerError::Internal(format!("powershell launch failed: {error}")))?;
-    if !output.status.success() {
-        return Err(ManagerError::Internal(format!(
-            "powershell exit {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        )));
+        let lnk_path = dir.join(format!("{shortcut_name}.lnk"));
+        // 通过环境变量传值，脚本本身是常量，避免路径/名称中的 PowerShell 展开语法造成注入。
+        let script = "$ws = New-Object -ComObject WScript.Shell; \
+            $s = $ws.CreateShortcut($env:DDNET_LNK); \
+            $s.TargetPath = $env:DDNET_EXE; \
+            $s.WorkingDirectory = $env:DDNET_WORKDIR; \
+            $s.Save();";
+        let mut command = std::process::Command::new("powershell");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("DDNET_LNK", &lnk_path)
+            .env("DDNET_EXE", exe)
+            .env("DDNET_WORKDIR", workdir);
+        hide_console_window(&mut command);
+        let output = command.output().map_err(|error| {
+            ManagerError::Internal(format!("powershell launch failed: {error}"))
+        })?;
+        if !output.status.success() {
+            return Err(ManagerError::Internal(format!(
+                "powershell exit {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn sanitize_shortcut_file_name(name: &str) -> Result<String, ManagerError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ManagerError::Internal(
+            "shortcut name must not be empty".to_string(),
+        ));
+    }
+    let sanitized: String = trimmed
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let sanitized = sanitized.trim_matches(['.', ' ']).to_string();
+    if sanitized.is_empty() {
+        return Err(ManagerError::Internal(
+            "shortcut name has no usable characters".to_string(),
+        ));
+    }
+    Ok(sanitized)
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_entry_escape(value: &str) -> String {
+    let sanitized: String = value.chars().filter(|ch| !ch.is_control()).collect();
+    let escaped = sanitized
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('`', "\\`")
+        .replace('$', "\\$");
+    format!("\"{escaped}\"")
 }
 
 #[cfg(target_os = "linux")]
@@ -191,8 +249,11 @@ fn create_linux_desktop_file(
         .to_ascii_lowercase()
         .replace(|c: char| !c.is_alphanumeric(), "-");
     let path = target_dir.join(format!("{file_name}.desktop"));
+    let display_name: String = name.chars().filter(|ch| !ch.is_control()).collect();
     let content = format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nExec={exe}\nPath={workdir}\nTerminal=false\nCategories=Game;\n"
+        "[Desktop Entry]\nType=Application\nName={display_name}\nExec={}\nPath={}\nTerminal=false\nCategories=Game;\n",
+        desktop_entry_escape(exe),
+        desktop_entry_escape(workdir)
     );
     std::fs::write(&path, content)
         .map_err(|error| ManagerError::Internal(format!("write .desktop failed: {error}")))?;
@@ -206,6 +267,21 @@ pub(crate) fn reg_delete_indicates_value_missing(output: &str) -> bool {
     output.contains("unable to find") || output.contains("找不到")
 }
 
+/// 清理旧品牌 `DDNetManager` 自启项，避免升级后新旧两个自启项同时存在。
+#[cfg(target_os = "windows")]
+fn cleanup_legacy_autostart_value() {
+    let mut command = std::process::Command::new("reg");
+    command.args([
+        "delete",
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+        "/v",
+        "DDNetManager",
+        "/f",
+    ]);
+    hide_console_window(&mut command);
+    let _ = command.output();
+}
+
 /// 同步开机自启注册表项（仅 Windows）。
 #[cfg(target_os = "windows")]
 pub(crate) fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> {
@@ -213,33 +289,40 @@ pub(crate) fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> 
         ManagerError::Internal(format!("Failed to get current exe path: {error}"))
     })?;
     let exe_str = exe_path.to_string_lossy().to_string();
+    // Run 项包含空格的路径必须加引号，否则启动命令会被错误解析。
+    let quoted_exe = format!("\"{exe_str}\"");
     let output = if enabled {
-        std::process::Command::new("reg")
-            .args([
-                "add",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v",
-                "DDNetManager",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &exe_str,
-                "/f",
-            ])
-            .output()
+        let mut command = std::process::Command::new("reg");
+        command.args([
+            "add",
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "/v",
+            "DDNetLauncher",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &quoted_exe,
+            "/f",
+        ]);
+        hide_console_window(&mut command);
+        command.output()
     } else {
-        std::process::Command::new("reg")
-            .args([
-                "delete",
-                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                "/v",
-                "DDNetManager",
-                "/f",
-            ])
-            .output()
+        let mut command = std::process::Command::new("reg");
+        command.args([
+            "delete",
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "/v",
+            "DDNetLauncher",
+            "/f",
+        ]);
+        hide_console_window(&mut command);
+        command.output()
     };
     match output {
-        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) if output.status.success() => {
+            cleanup_legacy_autostart_value();
+            Ok(())
+        }
         Ok(output) if !enabled => {
             let combined = format!(
                 "{}{}",
@@ -247,6 +330,7 @@ pub(crate) fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> 
                 String::from_utf8_lossy(&output.stdout)
             );
             if reg_delete_indicates_value_missing(&combined) {
+                cleanup_legacy_autostart_value();
                 Ok(())
             } else {
                 Err(ManagerError::Internal(format!(

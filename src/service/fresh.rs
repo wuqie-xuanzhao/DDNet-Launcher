@@ -220,7 +220,7 @@ async fn prepare_and_install(
     .await?;
     verify_package(context, &asset).await?;
     extract_package(context, &asset).await?;
-    finalize_package(context).await
+    finalize_package(context, &asset.version).await
 }
 
 /// 目标目录必须不存在或为空，避免误覆盖用户文件。
@@ -381,6 +381,7 @@ async fn extract_package(
 /// 把 staging 安装到目标目录并写入注册表。
 async fn finalize_package(
     context: &PrepareContext<'_>,
+    version: &str,
 ) -> Result<ClientInstallation, ManagerError> {
     emit_stage(
         context.backend,
@@ -388,24 +389,64 @@ async fn finalize_package(
         0.90,
         "正在完成客户端配置…",
     );
+    // 安装一旦开始落盘就不允许取消，避免留下未登记的半成品目录。
+    ensure_not_canceled(&context.cancel)?;
+    // 下载/解压期间用户可能向目标目录写入内容，落盘前再确认一次。
+    ensure_target_dir_available(context.target_dir)?;
     let staging = context.staging_dir.clone();
     let target = context.target_dir.to_path_buf();
-    let rollback = crate::download::install::rollback_dir_for(
-        &target,
-        &format!("prepare-{}", std::process::id()),
+    let target_existed = target.exists();
+    let rollback_id = format!(
+        "prepare-{}-{}",
+        std::process::id(),
+        time::OffsetDateTime::now_utc().unix_timestamp_nanos()
     );
-    tokio::task::spawn_blocking(move || -> Result<(), ManagerError> {
+    let rollback = crate::download::install::rollback_dir_for(&target, &rollback_id);
+    let target_for_install = target.clone();
+    let install_result = tokio::task::spawn_blocking(move || -> Result<(), ManagerError> {
         let staged = crate::download::find_staged_client_dir(&staging)?;
-        crate::download::install::install_staged_client(&staged, &target, &rollback)
+        crate::download::install::install_staged_client(&staged, &target_for_install, &rollback)
     })
     .await
-    .map_err(|error| ManagerError::Internal(format!("安装任务异常：{error}")))??;
-    ensure_not_canceled(&context.cancel)?;
+    .map_err(|error| ManagerError::Internal(format!("安装任务异常：{error}")))?;
+    // install_staged_client 自身已处理回滚/恢复；这里不清空 target，避免误删恢复内容。
+    install_result?;
+
     let target_text = context.target_dir.to_string_lossy().replace('\\', "/");
-    let is_default = context.backend.registry.get_default_client()?.is_none();
+    let registered = register_prepared_client(context, &target_text, version);
+    if let Err(error) = registered {
+        // 仅当目标目录不是本次准备之前就存在时才清理，避免误删用户目录。
+        if !target_existed {
+            let _ = std::fs::remove_dir_all(&target);
+        }
+        return Err(error);
+    }
+    registered
+}
+
+/// 校验安装结果并写入注册表；新下载客户端强制带上版本与来源标记。
+fn register_prepared_client(
+    context: &PrepareContext<'_>,
+    target_text: &str,
+    version: &str,
+) -> Result<ClientInstallation, ManagerError> {
+    let mut client = crate::client_scan::validate_client_dir(context.target_dir)?;
+    if client.health != crate::models::ClientHealth::Ok {
+        return Err(ManagerError::Internal(format!(
+            "已解压的客户端结构不完整：{:?}",
+            client.health
+        )));
+    }
+    client.version = Some(version.to_string());
+    client.install_source = crate::models::ClientInstallSource::OfficialDownload;
+    client.manager_owned = true;
+    client.is_default = context.backend.registry.get_default_client()?.is_none();
+    client.install_dir = target_text.to_string();
     context
         .backend
-        .upsert_client_installation(&target_text, is_default)
+        .registry
+        .upsert_client_installation(&client)?;
+    Ok(client)
 }
 
 /// 确保缓存父目录存在。

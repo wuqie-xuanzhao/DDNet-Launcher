@@ -31,7 +31,7 @@ struct InstallContext {
 struct InstallHistoryInput<'a> {
     job: &'a DownloadJob,
     client: &'a ClientInstallation,
-    rollback_dir: &'a Path,
+    rollback_dir: Option<&'a Path>,
     status: InstallHistoryStatus,
     error: Option<String>,
 }
@@ -69,13 +69,6 @@ impl Backend {
                 recovery.cache_state
             )));
         }
-        let mut client = match load_install_target(&self.registry, &job) {
-            Ok(client) => client,
-            Err(error) => {
-                record_install_prepare_failure(&self.registry, &job, &error.to_string());
-                return Err(error);
-            }
-        };
         let context = InstallContext {
             manager: self.manager.clone(),
             registry: self.registry.clone(),
@@ -84,14 +77,33 @@ impl Backend {
             job_id: job_id.to_string(),
             job,
         };
+        // 先原子抢占 Installing 状态，避免双击并发操作同一 staging/rollback 目录。
         enter_installing_state(&context)?;
+        let mut client = match load_install_target(&self.registry, &context.job) {
+            Ok(client) => client,
+            Err(error) => {
+                return finish_install_failure(&context, error, None);
+            }
+        };
+        let job_id_owned = job_id.to_string();
         let result =
-            tokio::task::spawn_blocking(move || run_install_blocking(context, &mut client))
-                .await
-                .map_err(|error| {
-                    ManagerError::Internal(format!("install blocking task panicked: {error}"))
-                })?;
-        result
+            tokio::task::spawn_blocking(move || run_install_blocking(context, &mut client)).await;
+        match result {
+            Ok(install_result) => install_result,
+            Err(error) => {
+                let panic_error =
+                    ManagerError::Internal(format!("install blocking task panicked: {error}"));
+                let failed = self.manager.update(&job_id_owned, |job| {
+                    job.status = DownloadJobStatus::Failed;
+                    job.error = Some(panic_error.to_string());
+                });
+                if let Ok(job) = failed {
+                    let _ = self.registry.upsert_download_job(&job);
+                    self.events.emit(AppEvent::InstallFailed(job));
+                }
+                Err(panic_error)
+            }
+        }
     }
 
     /// 回滚一次已完成的安装事务。
@@ -131,10 +143,15 @@ fn run_install_blocking(
     client: &mut ClientInstallation,
 ) -> Result<DownloadJob, ManagerError> {
     let cache_path = PathBuf::from(&context.job.cache_path);
-    let install_id = format!("install-{}", context.job.id);
-    let staging_dir = context.cache_dir.join("staging").join(&install_id);
+    // 每次尝试使用独立 install id，避免重试时覆盖上一次失败安装留下的回滚备份。
+    let attempt_id = format!(
+        "install-{}-{}",
+        context.job.id,
+        OffsetDateTime::now_utc().unix_timestamp_nanos()
+    );
+    let staging_dir = context.cache_dir.join("staging").join(&attempt_id);
     let rollback_dir =
-        crate::download::install::rollback_dir_for(Path::new(&client.install_dir), &install_id);
+        crate::download::install::rollback_dir_for(Path::new(&client.install_dir), &attempt_id);
     let package_kind = crate::download::package_kind_for_asset_url(&context.job.asset_url);
     let install_result: Result<(), ManagerError> =
         crate::download::auto_install_guard(package_kind)
@@ -168,27 +185,9 @@ fn run_install_blocking(
         }
         Err(error) => {
             let _ = std::fs::remove_dir_all(&staging_dir);
-            finish_install_failure(context, error)
+            finish_install_failure(&context, error, Some(&rollback_dir))
         }
     }
-}
-
-/// 安装准备阶段失败时记录历史。
-fn record_install_prepare_failure(registry: &ClientRegistry, job: &DownloadJob, error: &str) {
-    let Ok(Some(client)) = registry.client_installation_by_id(&job.client_installation_id) else {
-        return;
-    };
-    let rollback_dir = crate::download::install::rollback_dir_for(
-        Path::new(&client.install_dir),
-        &format!("install-{}", job.id),
-    );
-    let _ = registry.record_install_history(&install_history_record(InstallHistoryInput {
-        job,
-        client: &client,
-        rollback_dir: &rollback_dir,
-        status: InstallHistoryStatus::Failed,
-        error: Some(error.to_string()),
-    }));
 }
 
 /// 安装前读取并复检目标客户端。
@@ -233,7 +232,6 @@ fn finish_install_success(
     let previous_executable_path = client.executable_path.clone();
     client.version = Some(context.job.version.clone());
     client.health = ClientHealth::Ok;
-    let _ = record_fingerprint_after_install(&context, client);
     if let Err(error) = context.registry.upsert_client_installation(client) {
         let restore_message = match crate::download::install::restore_rollback(
             Path::new(&client.install_dir),
@@ -246,21 +244,24 @@ fn finish_install_success(
             }
             Err(restore_error) => format!("rollback restore failed: {restore_error}"),
         };
+        let preserved_rollback = rollback_dir.exists().then_some(rollback_dir);
         return finish_install_failure(
-            context,
+            &context,
             ManagerError::Internal(format!(
                 "registry update failed after file replacement: {error}; {restore_message}; rollback_dir={}",
                 rollback_dir.display()
             )),
+            preserved_rollback,
         );
     }
+    let _ = record_fingerprint_after_install(&context, client);
     let job = complete_download_job_snapshot(&context.manager, &context.registry, &context.job_id)?;
     let _ = context
         .registry
         .record_install_history(&install_history_record(InstallHistoryInput {
             job: &context.job,
             client,
-            rollback_dir,
+            rollback_dir: rollback_dir.exists().then_some(rollback_dir),
             status: InstallHistoryStatus::Completed,
             error: None,
         }));
@@ -278,10 +279,14 @@ fn record_fingerprint_after_install(
         Ok(info) => (info.company_name, info.product_name),
         Err(_) => (None, None),
     };
+    let exe_sha256 =
+        crate::download::verify::compute_file_sha256_hex(exe_path).map_err(|error| {
+            ManagerError::Internal(format!("failed to hash installed executable: {error}"))
+        })?;
     context
         .registry
         .record_client_fingerprint(FingerprintRecord {
-            sha256: &context.job.sha256,
+            sha256: &exe_sha256,
             client_id: &client.client_id,
             display_name: &client.display_name,
             version: Some(context.job.version.as_str()),
@@ -292,20 +297,20 @@ fn record_fingerprint_after_install(
 
 /// 安装失败：写历史、更新任务状态并广播事件。
 fn finish_install_failure(
-    context: InstallContext,
+    context: &InstallContext,
     error: ManagerError,
+    rollback_dir: Option<&Path>,
 ) -> Result<DownloadJob, ManagerError> {
-    if let Ok(client) = load_install_target(&context.registry, &context.job) {
-        let rollback_dir = crate::download::install::rollback_dir_for(
-            Path::new(&client.install_dir),
-            &format!("install-{}", context.job.id),
-        );
+    if let Ok(Some(client)) = context
+        .registry
+        .client_installation_by_id(&context.job.client_installation_id)
+    {
         let _ = context
             .registry
             .record_install_history(&install_history_record(InstallHistoryInput {
                 job: &context.job,
                 client: &client,
-                rollback_dir: &rollback_dir,
+                rollback_dir,
                 status: InstallHistoryStatus::Failed,
                 error: Some(error.to_string()),
             }));
@@ -326,6 +331,10 @@ fn install_history_record(input: InstallHistoryInput<'_>) -> InstallHistoryRecor
         .format(&Rfc3339)
         .ok()
         .or_else(|| Some("1970-01-01T00:00:00Z".to_string()));
+    let rollback_path = input
+        .rollback_dir
+        .filter(|path| path.exists())
+        .map(|path| path.to_string_lossy().replace('\\', "/"));
     InstallHistoryRecord {
         id: format!("install-{}", input.job.id),
         job_id: input.job.id.clone(),
@@ -337,7 +346,7 @@ fn install_history_record(input: InstallHistoryInput<'_>) -> InstallHistoryRecor
             .as_str()
             .to_string(),
         status: input.status,
-        rollback_path: Some(input.rollback_dir.to_string_lossy().replace('\\', "/")),
+        rollback_path,
         error: input.error,
         completed_at,
     }

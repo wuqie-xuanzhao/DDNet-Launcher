@@ -20,7 +20,7 @@ mod platform {
     };
 
     /// 主窗口标题，与 `AppOptions.title` 保持一致。
-    const WINDOW_TITLE: &str = "DDNet Manager";
+    const WINDOW_TITLE: &str = "DDNet Launcher";
 
     /// 枚举当前进程主窗口时的中间状态。
     struct MainWindowSearch {

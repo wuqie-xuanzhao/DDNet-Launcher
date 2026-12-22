@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 /// HTTP 重定向上限，避免客户端陷入无限循环。
 const MAX_DOWNLOAD_REDIRECTS: usize = 5;
+/// 下载流空闲超时：服务端长时间不下发数据时主动失败，避免任务永久挂起。
+const DOWNLOAD_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 受信任的下载资产 host 白名单；其他 host 一律拒绝直连。
 const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
@@ -368,27 +370,32 @@ where
     let mut downloaded = start_offset;
 
     loop {
-        // 在等待下一个 chunk 的同时监听 cancel，让取消信号在 chunk 边界之间也能即时生效。
-        let next_chunk = match control.cancel {
-            Some(token) => {
-                tokio::select! {
-                    biased;
-                    _ = token.cancelled() => {
-                        let _ = fs::remove_file(part_path);
-                        return Err(ManagerError::Internal("download canceled".to_string()));
-                    }
-                    chunk = response.chunk() => chunk,
+        // 在等待下一个 chunk 的同时监听 cancel 与空闲超时，让取消信号即时生效，
+        // 也避免服务端停流后任务永久挂起。
+        let chunk_outcome = match control.cancel {
+            Some(token) => tokio::select! {
+                biased;
+                _ = token.cancelled() => {
+                    let _ = fs::remove_file(part_path);
+                    return Err(ManagerError::Internal("download canceled".to_string()));
                 }
-            }
-            None => response.chunk().await,
+                outcome = tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, response.chunk()) => outcome,
+            },
+            None => tokio::time::timeout(DOWNLOAD_IDLE_TIMEOUT, response.chunk()).await,
         };
-        let next_chunk = match next_chunk {
-            Ok(chunk) => chunk,
-            Err(error) => {
+        let next_chunk = match chunk_outcome {
+            Ok(Ok(chunk)) => chunk,
+            Ok(Err(error)) => {
                 let _ = fs::remove_file(part_path);
                 return Err(ManagerError::Internal(format!(
                     "failed to read download stream: {error}"
                 )));
+            }
+            Err(_) => {
+                let _ = fs::remove_file(part_path);
+                return Err(ManagerError::Internal(
+                    "download stream timed out while waiting for data".to_string(),
+                ));
             }
         };
         let Some(chunk) = next_chunk else {

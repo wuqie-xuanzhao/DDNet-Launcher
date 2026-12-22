@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_MANIFEST_BYTES: usize = 1_048_576;
-const TRUSTED_MANIFEST_HOSTS: &[&str] = &["raw.githubusercontent.com"];
+const MAX_MANIFEST_REDIRECTS: usize = 5;
 const TRUSTED_ASSET_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
@@ -90,28 +90,12 @@ pub async fn fetch_manifest_with_route(
     let final_url = build_manifest_url_with_route(url, route)?;
     let cache_path = cache_dir.map(|dir| manifest_cache_path(dir, url));
 
-    let fetch_result = async {
-        let client = crate::network_route::build_routed_client(
-            route,
-            Some(Duration::from_secs(15)),
-            None,
-            true,
-        )?;
-        let response = client
-            .get(final_url)
-            .send()
-            .await
-            .and_then(|response| response.error_for_status())
-            .map_err(|error| {
-                ManagerError::ManifestUnreachable(format!("failed to fetch manifest: {error}"))
-            })?;
-        read_limited_manifest_response(response).await
-    }
-    .await;
+    let fetch_result = fetch_manifest_text(route, final_url).await;
 
     match fetch_result {
         Ok(text) => {
-            // 写缓存不影响主流程，失败只打日志。
+            // 先解析校验，再写入缓存，避免坏响应覆盖最后一次可用 manifest。
+            let manifest = parse_manifest(&text)?;
             if let Some(path) = &cache_path {
                 if let Err(error) = write_manifest_cache(path, &text) {
                     eprintln!(
@@ -120,7 +104,7 @@ pub async fn fetch_manifest_with_route(
                     );
                 }
             }
-            parse_manifest(&text)
+            Ok(manifest)
         }
         Err(network_error) => {
             // 网络失败 → 回退到本地缓存。
@@ -140,6 +124,97 @@ pub async fn fetch_manifest_with_route(
             Err(network_error)
         }
     }
+}
+
+/// 抓取 manifest 文本：手动跟随重定向并逐跳校验 host 与解析后的 IP，避免重定向绕过 SSRF 校验。
+async fn fetch_manifest_text(
+    route: Option<&NetworkRouteConfig>,
+    initial_url: Url,
+) -> Result<String, ManagerError> {
+    let client = crate::network_route::build_routed_client(
+        route,
+        Some(Duration::from_secs(15)),
+        None,
+        false,
+    )?;
+    let mut current_url = initial_url;
+    for _ in 0..=MAX_MANIFEST_REDIRECTS {
+        validate_manifest_url(&current_url)?;
+        validate_manifest_resolved_host(&current_url).await?;
+        let response = client
+            .get(current_url.clone())
+            .send()
+            .await
+            .map_err(|error| {
+                ManagerError::ManifestUnreachable(format!("failed to fetch manifest: {error}"))
+            })?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .ok_or_else(|| {
+                    ManagerError::ManifestUnreachable(
+                        "manifest redirect missing Location header".to_string(),
+                    )
+                })?
+                .to_str()
+                .map_err(|error| {
+                    ManagerError::ManifestUnreachable(format!(
+                        "invalid manifest redirect location: {error}"
+                    ))
+                })?;
+            current_url = current_url.join(location).map_err(|error| {
+                ManagerError::ManifestUnreachable(format!(
+                    "invalid manifest redirect target: {error}"
+                ))
+            })?;
+            continue;
+        }
+        let response = response.error_for_status().map_err(|error| {
+            ManagerError::ManifestUnreachable(format!("failed to fetch manifest: {error}"))
+        })?;
+        return read_limited_manifest_response(response).await;
+    }
+    Err(ManagerError::ManifestUnreachable(format!(
+        "manifest redirected more than {MAX_MANIFEST_REDIRECTS} times"
+    )))
+}
+
+/// 校验 manifest 域名解析结果均为公网地址，降低 DNS 指向内网的风险。
+async fn validate_manifest_resolved_host(url: &Url) -> Result<(), ManagerError> {
+    let Some(host) = url.host_str() else {
+        return Ok(());
+    };
+    if local_smoke::allows_local_smoke_url(url.scheme(), host) {
+        return Ok(());
+    }
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let port = url.port_or_known_default().unwrap_or(443);
+    let addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|error| {
+            ManagerError::ManifestUnreachable(format!(
+                "failed to resolve manifest host {host}: {error}"
+            ))
+        })?;
+    let mut resolved = false;
+    for addr in addrs {
+        resolved = true;
+        local_smoke::validate_public_ip(addr.ip()).map_err(|_| {
+            ManagerError::NetworkHostNotTrusted(
+                "manifest host resolves to a non-public address".to_string(),
+            )
+        })?;
+    }
+    if !resolved {
+        return Err(ManagerError::ManifestUnreachable(format!(
+            "manifest host {host} resolved to no addresses"
+        )));
+    }
+    Ok(())
 }
 
 /// 从已校验的 manifest 中选择指定客户端、渠道与平台的更新资产。
@@ -257,12 +332,9 @@ fn validate_manifest_url(url: &Url) -> Result<(), ManagerError> {
         return Ok(());
     }
 
-    let host = validate_public_https_url(url)?;
-    validate_trusted_host(
-        &host,
-        TRUSTED_MANIFEST_HOSTS,
-        "manifest url host is not trusted",
-    )
+    // manifest 由用户显式配置，允许任意公开 HTTPS host；仍拒绝 HTTP、localhost、
+    // 私网/回环 IP 与歧义数字 host，避免 SSRF。
+    validate_public_https_url(url).map(|_| ())
 }
 
 fn validate_asset_url(url: &Url) -> Result<(), ManagerError> {
@@ -361,15 +433,22 @@ fn fnv1a_64(data: &[u8]) -> u64 {
     hash
 }
 
-/// 把 manifest 原文写入本地缓存文件，父目录不存在则自动创建。
+/// 把 manifest 原文原子写入本地缓存文件，父目录不存在则自动创建。
 fn write_manifest_cache(path: &Path, content: &str) -> Result<(), ManagerError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             ManagerError::Internal(format!("failed to create manifest cache dir: {error}"))
         })?;
     }
-    std::fs::write(path, content)
-        .map_err(|error| ManagerError::Internal(format!("failed to write manifest cache: {error}")))
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, content).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        ManagerError::Internal(format!("failed to write manifest cache: {error}"))
+    })?;
+    std::fs::rename(&tmp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        ManagerError::Internal(format!("failed to replace manifest cache: {error}"))
+    })
 }
 
 async fn read_limited_manifest_response(

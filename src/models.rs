@@ -25,7 +25,7 @@ pub enum ClientInstallSource {
     /// 用户手动添加的外部安装。
     #[default]
     Manual,
-    /// DDNet Manager 管理目录中的安装。
+    /// DDNet Launcher 管理目录中的安装。
     Manager,
 }
 
@@ -173,7 +173,7 @@ pub struct ClientInstallation {
     /// 当前记录的识别可信度。
     #[serde(default)]
     pub confidence: ClientConfidence,
-    /// 是否由 DDNet Manager 管理安装目录。
+    /// 是否由 DDNet Launcher 管理安装目录。
     #[serde(default)]
     pub manager_owned: bool,
     /// 当前机器对该客户端的启动兼容性诊断。
@@ -248,7 +248,7 @@ impl NetworkRouteConfig {
     }
 }
 
-/// 表示 DDNet Manager 的 MVP 应用设置。
+/// 表示 DDNet Launcher 的应用设置。
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct AppSettings {
     /// 用户显式启用的网络代理或镜像路由。
@@ -277,9 +277,6 @@ pub struct AppSettings {
     /// 关闭主窗口的行为。
     #[serde(default = "default_close_behavior")]
     pub close_behavior: String,
-    /// 是否允许静默更新。
-    #[serde(default = "default_allow_silent_update")]
-    pub allow_silent_update: bool,
     /// 用户显式信任的额外下载 host 列表（如公共反代域名），补充基线白名单。
     /// 保留 SSRF 防护：仍拒绝 IP 直连和私网地址。
     #[serde(default)]
@@ -327,7 +324,6 @@ impl Default for AppSettings {
             autostart: default_autostart(),
             exit_game_show_launcher: default_exit_game_show_launcher(),
             close_behavior: default_close_behavior(),
-            allow_silent_update: default_allow_silent_update(),
             extra_trusted_hosts: Vec::new(),
             mirror_prefixes: Vec::new(),
             has_scanned_clients: false,
@@ -349,10 +345,6 @@ fn default_exit_game_show_launcher() -> bool {
 
 fn default_close_behavior() -> String {
     "ask".to_string()
-}
-
-fn default_allow_silent_update() -> bool {
-    true
 }
 
 /// 表示一次 Manager-owned 安装历史的最终状态。
@@ -435,6 +427,18 @@ pub struct ClientUpdateCheck {
     /// `None`（默认）表示检查成功有可执行动作或已是最新版。
     #[serde(default)]
     pub reason: UpdateCheckReason,
+}
+
+impl ClientUpdateCheck {
+    /// 是否已确认处于最新状态。
+    ///
+    /// 部分来源在没有更新时仍返回 `action = Download`，因此不能只看 `action == None`；
+    /// 只有 `reason == None` 且不是手动打开下载页时才视为已是最新。
+    pub fn is_up_to_date(&self) -> bool {
+        !self.needs_update
+            && self.reason == UpdateCheckReason::None
+            && self.action != UpdateAction::OpenUrl
+    }
 }
 
 /// 表示检查客户端更新的请求。

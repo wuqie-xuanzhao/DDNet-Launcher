@@ -133,6 +133,7 @@ fn nav_item(
         })
         .role(AccessibilityRole::Button)
         .label(label)
+        .window_drag(false)
         .on_press(move || {
             if !tour_mode {
                 on_press();

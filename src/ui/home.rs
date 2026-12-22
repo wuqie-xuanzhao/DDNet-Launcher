@@ -99,7 +99,9 @@ fn default_client_hero(
         .child(hero_launch_button(ctx, client, launching, running))
         .child(
             t_dim(
-                if !client.compatibility.can_launch {
+                if client.health != crate::models::ClientHealth::Ok {
+                    "目录结构不完整，请到「客户端管理」重新校验或重新添加客户端。"
+                } else if !client.compatibility.can_launch {
                     "兼容性诊断提示：当前平台可能无法启动这个客户端，请检查目录或重新验证。"
                 } else {
                     "点击启动会按当前注册信息重新验证目录，再打开 DDNet 客户端。"
@@ -204,10 +206,16 @@ fn hero_launch_button(
         "正在启动…"
     } else if running {
         "游戏运行中"
+    } else if client.health != crate::models::ClientHealth::Ok {
+        "目录不完整"
     } else {
         "启动游戏"
     };
-    if launching || running || !client.compatibility.can_launch {
+    if launching
+        || running
+        || client.health != crate::models::ClientHealth::Ok
+        || !client.compatibility.can_launch
+    {
         return disabled_action(label).into_element();
     }
     let ctx_launch = ctx.clone();
@@ -459,6 +467,7 @@ fn quick_card(
         .bg(rgba(0xffffff06))
         .border_1()
         .border_color(BORDER)
+        .window_drag(false)
         .on_press(on_press)
         .hover(|s| s.bg(PANEL_HOVER).border_color(BORDER_STRONG))
         .active(|s| s.scale(0.99))

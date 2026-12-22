@@ -12,10 +12,10 @@ build-release:
 	$(CARGO) build --workspace --release
 
 run:
-	$(CARGO) run --bin ddnet-manager
+	$(CARGO) run --bin ddnet-launcher
 
 dev:
-	$(CARGO) run --bin ddnet-manager
+	$(CARGO) run --bin ddnet-launcher
 
 check:
 	$(CARGO) check --workspace --all-targets

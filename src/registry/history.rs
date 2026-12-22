@@ -60,32 +60,70 @@ impl ClientRegistry {
         &self,
         client_installation_id: &str,
     ) -> Result<Vec<InstallHistoryRecord>, ManagerError> {
+        self.query_install_history(Some(client_installation_id))
+    }
+
+    /// 返回全部客户端的安装历史，最新记录排在前面。
+    pub fn list_all_install_history(&self) -> Result<Vec<InstallHistoryRecord>, ManagerError> {
+        self.query_install_history(None)
+    }
+
+    fn query_install_history(
+        &self,
+        client_installation_id: Option<&str>,
+    ) -> Result<Vec<InstallHistoryRecord>, ManagerError> {
         let conn = self.lock_conn()?;
-        let mut statement = conn
-            .prepare(
-                "SELECT record_json
-                 FROM install_history
-                 WHERE client_installation_id = ?1
-                 ORDER BY completed_at DESC, id DESC",
-            )
-            .map_err(|error| {
-                ManagerError::Internal(format!("failed to query install history: {error}"))
-            })?;
-        let rows = statement
-            .query_map(params![client_installation_id], |row| {
-                row.get::<_, String>(0)
-            })
-            .map_err(|error| {
-                ManagerError::Internal(format!("failed to read install history: {error}"))
-            })?;
         let mut history = Vec::new();
-        for row in rows {
-            let record_json = row.map_err(|error| {
-                ManagerError::Internal(format!("failed to read install history row: {error}"))
-            })?;
-            history.push(serde_json::from_str(&record_json).map_err(|error| {
-                ManagerError::Internal(format!("failed to parse install history: {error}"))
-            })?);
+        match client_installation_id {
+            Some(client_id) => {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT record_json
+                         FROM install_history
+                         WHERE client_installation_id = ?1
+                         ORDER BY completed_at DESC, id DESC",
+                    )
+                    .map_err(|error| {
+                        ManagerError::Internal(format!("failed to query install history: {error}"))
+                    })?;
+                let rows = statement
+                    .query_map(params![client_id], |row| row.get::<_, String>(0))
+                    .map_err(|error| {
+                        ManagerError::Internal(format!("failed to read install history: {error}"))
+                    })?;
+                for row in rows {
+                    let record_json = row.map_err(|error| {
+                        ManagerError::Internal(format!(
+                            "failed to read install history row: {error}"
+                        ))
+                    })?;
+                    history.push(parse_install_history(&record_json)?);
+                }
+            }
+            None => {
+                let mut statement = conn
+                    .prepare(
+                        "SELECT record_json
+                         FROM install_history
+                         ORDER BY completed_at DESC, id DESC",
+                    )
+                    .map_err(|error| {
+                        ManagerError::Internal(format!("failed to query install history: {error}"))
+                    })?;
+                let rows = statement
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|error| {
+                        ManagerError::Internal(format!("failed to read install history: {error}"))
+                    })?;
+                for row in rows {
+                    let record_json = row.map_err(|error| {
+                        ManagerError::Internal(format!(
+                            "failed to read install history row: {error}"
+                        ))
+                    })?;
+                    history.push(parse_install_history(&record_json)?);
+                }
+            }
         }
         Ok(history)
     }
@@ -149,4 +187,10 @@ impl ClientRegistry {
         }
         Ok(())
     }
+}
+
+fn parse_install_history(record_json: &str) -> Result<InstallHistoryRecord, ManagerError> {
+    serde_json::from_str(record_json).map_err(|error| {
+        ManagerError::Internal(format!("failed to parse install history: {error}"))
+    })
 }

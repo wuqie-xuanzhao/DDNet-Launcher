@@ -10,7 +10,7 @@
 
 use crate::error::ManagerError;
 use crate::models::{ClientUpdateCheck, DownloadJob, DownloadJobStatus};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
@@ -103,6 +103,7 @@ pub struct DownloadFileRequest<'a> {
 pub struct DownloadManager {
     jobs: Arc<Mutex<HashMap<String, DownloadJob>>>,
     cancellers: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    verifying: Arc<Mutex<HashSet<String>>>,
 }
 
 /// 同时活跃下载任务的上限，防止带宽或连接资源耗尽。
@@ -165,16 +166,101 @@ impl DownloadManager {
 
     /// 标记下载任务已取消，并触发对应的 [`CancellationToken`]。
     ///
-    /// 取消信号通过 `select!` 立即唤醒下载循环，无需等待下一个 chunk 边界。
+    /// 仅允许取消尚未完成下载的活跃任务；进入校验/安装/完成状态后拒绝取消，
+    /// 避免与安装事务并发修改同一任务状态。
     pub fn cancel(&self, job_id: &str) -> Result<DownloadJob, ManagerError> {
+        if self
+            .verifying
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?
+            .contains(job_id)
+        {
+            return Err(ManagerError::Internal(
+                "download job is verifying checksum; wait for verification to finish".to_string(),
+            ));
+        }
+        let job = self.update(job_id, |job| {
+            if matches!(
+                job.status,
+                DownloadJobStatus::Pending | DownloadJobStatus::Downloading
+            ) {
+                job.status = DownloadJobStatus::Canceled;
+            }
+        })?;
+        if job.status != DownloadJobStatus::Canceled {
+            return Err(ManagerError::Internal(format!(
+                "download job cannot be cancelled in status {:?}",
+                job.status
+            )));
+        }
         if let Ok(cancellers) = self.cancellers.lock() {
             if let Some(token) = cancellers.get(job_id) {
                 token.cancel();
             }
         }
-        self.update(job_id, |job| {
-            job.status = DownloadJobStatus::Canceled;
-        })
+        Ok(job)
+    }
+
+    /// 原子地把任务从 `Verified`/`Failed` 切换为 `Installing`。
+    ///
+    /// 返回 `(previous, installing)`；并发的第二个调用会因状态不再是可安装状态而失败。
+    pub fn begin_install(&self, job_id: &str) -> Result<(DownloadJob, DownloadJob), ManagerError> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let job = jobs
+            .get_mut(job_id)
+            .ok_or_else(|| ManagerError::NotFound(format!("download job not found: {job_id}")))?;
+        if !matches!(
+            job.status,
+            DownloadJobStatus::Verified | DownloadJobStatus::Failed
+        ) {
+            return Err(ManagerError::Internal(format!(
+                "download job must be verified before install: {:?}",
+                job.status
+            )));
+        }
+        let previous = job.clone();
+        job.status = DownloadJobStatus::Installing;
+        Ok((previous, job.clone()))
+    }
+
+    /// 在状态持久化失败时把任务恢复为切换前的快照。
+    pub fn restore_job(&self, job_id: &str, previous: DownloadJob) -> Result<(), ManagerError> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        jobs.insert(job_id.to_string(), previous);
+        Ok(())
+    }
+
+    /// 标记任务进入哈希校验阶段，此阶段拒绝取消以免状态与缓存不一致。
+    pub fn mark_verifying(&self, job_id: &str) {
+        if let Ok(mut verifying) = self.verifying.lock() {
+            verifying.insert(job_id.to_string());
+        }
+    }
+
+    /// 清除任务的哈希校验标记。
+    pub fn clear_verifying(&self, job_id: &str) {
+        if let Ok(mut verifying) = self.verifying.lock() {
+            verifying.remove(job_id);
+        }
+    }
+
+    /// 从内存状态移除任务并释放对应取消令牌。
+    pub fn remove(&self, job_id: &str) {
+        if let Ok(mut jobs) = self.jobs.lock() {
+            jobs.remove(job_id);
+        }
+        if let Ok(mut cancellers) = self.cancellers.lock() {
+            cancellers.remove(job_id);
+        }
+        if let Ok(mut verifying) = self.verifying.lock() {
+            verifying.remove(job_id);
+        }
     }
 
     /// 克隆指定下载任务的取消令牌，供后台下载任务在 `select!` 中监听。

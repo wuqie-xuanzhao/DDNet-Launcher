@@ -106,6 +106,10 @@ fn namespace_priority(namespace: u8) -> u8 {
     }
 }
 
+/// NTFS File Reference 中低 48 位为 MFT record 序号，高 16 位为 sequence number；
+/// 路径重建的 map key 只使用 record 序号，因此解析 parent reference 时必须掩码。
+pub(crate) const FILE_REF_RECORD_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+
 /// 解析一条 MFT FILE record 字节流。返回 `None` 表示 record 不可解析。
 ///
 /// **不**抛 panic——所有越界访问返回 None。USA mismatch / 字段越界用宽容策略
@@ -123,6 +127,10 @@ pub(crate) fn parse_mft_record(bytes: &[u8]) -> Option<ParsedMftRecord> {
 
     let first_attr_offset = u16::from_le_bytes(fixed[20..22].try_into().ok()?) as usize;
     let flags = u32::from_le_bytes(fixed[22..26].try_into().ok()?);
+    // 0x01 = in-use；已删除/待复用记录不参与匹配。
+    if flags & 0x01 == 0 {
+        return None;
+    }
     let is_directory = (flags & 0x02) != 0;
 
     let mut result = ParsedMftRecord {
@@ -311,7 +319,8 @@ fn extract_file_name(attr: &RawAttribute<'_>, result: &mut ParsedMftRecord) {
         return;
     }
 
-    let parent_ref = u64::from_le_bytes(content[0..8].try_into().unwrap_or([0u8; 8]));
+    let parent_ref =
+        u64::from_le_bytes(content[0..8].try_into().unwrap_or([0u8; 8])) & FILE_REF_RECORD_MASK;
     let name_len_chars = content[64] as usize;
     let namespace = content[65];
     let name_bytes = name_len_chars * 2;

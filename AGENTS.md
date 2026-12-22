@@ -4,7 +4,7 @@
 
 ## 项目定位
 
-DDNet Manager 是面向 DDNet / QmClient 玩家的第三方游戏启动器与管理器。第一版以 QmClient 为主线，但架构预留多第三方客户端。
+DDNet Launcher 是面向 DDNet / QmClient 玩家的第三方游戏启动器与管理器。第一版以 QmClient 为主线，但架构预留多第三方客户端。
 
 核心职责：
 
@@ -81,7 +81,7 @@ make check-lint
 ## 架构概览
 
 ```text
-DDNet-Manager/
+DDNet-Launcher/
 ├── src/
 │   ├── main.rs              # 二进制入口：装配 nsh 应用
 │   ├── lib.rs               # 库入口与模块导出
@@ -100,7 +100,9 @@ DDNet-Manager/
 ├── theme.json               # 设计令牌参考
 ├── scripts/check_lint.sh    # 统一工程门禁
 ├── Makefile                 # 统一命令入口
-└── docs/superpowers/        # 历史 PRD、调研与计划
+├── docs/DESIGN_SYSTEM.md    # UI 设计规范与 token 约束
+├── docs/UX_FLOWS.md         # PCL 类启动器流程规范
+└── docs/superpowers/        # 历史 PRD、调研与计划（旧命名归档）
 ```
 
 模块组织不要使用 `mod.rs`：使用 `name.rs` + `name/` 子目录模式。测试模块按现有 `#[path = "test/..."]` / `src/test/` 布局维护。
@@ -175,7 +177,8 @@ make check-lint
 
 桌面 UI 没有浏览器预览；验证方式为实际运行应用：
 
-- 通过 `make run` 或后台启动 `target\debug\ddnet-manager.exe`，确认无控制台窗口弹出。
+- 通过 `make run` 或后台启动 `target\debug\ddnet-launcher.exe`，确认无控制台窗口弹出。
+- 新增交互控件必须复用 `theme.rs` 组件（已统一 `window_drag(false)`），弹窗保存/危险操作需等待后端结果或禁止遮罩误关闭。
 - 使用窗口句柄/截图或人工交互检查实际界面；涉及高 DPI 时注意系统缩放（应用按逻辑点布局）。
 - 验证后如需保留应用给用户查看，可后台常驻启动；不要无故关闭用户正在查看的窗口。
 

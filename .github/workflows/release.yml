@@ -54,8 +54,14 @@ jobs:
         shell: powershell
         run: |
           $tag = "${{ github.ref_name }}"
-          $archive = "ddnet-manager-$tag-windows-x64.zip"
-          Compress-Archive -Path 'target\release\ddnet-manager.exe' -DestinationPath $archive -Force
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne $tag) {
+            throw "Tag $tag does not match Cargo.toml version $version"
+          }
+          $archive = "ddnet-launcher-$tag-windows-x64.zip"
+          Compress-Archive -Path 'target\release\ddnet-launcher.exe' -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          "$hash  $archive" | Set-Content "$archive.sha256" -Encoding ascii
 
       - name: Publish GitHub Release
         shell: powershell
@@ -63,10 +69,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $archive = "ddnet-manager-$tag-windows-x64.zip"
+          $archive = "ddnet-launcher-$tag-windows-x64.zip"
+          $checksum = "$archive.sha256"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $archive --clobber
+            gh release upload $tag $archive $checksum --clobber
           } else {
-            gh release create $tag $archive --title "DDNet Manager $tag" --generate-notes
+            gh release create $tag $archive $checksum --title "DDNet Launcher $tag" --generate-notes
           }

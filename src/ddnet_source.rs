@@ -8,7 +8,7 @@ const DDNET_SHA256_URL: &str = "https://ddnet.org/downloads/sha256sums.txt";
 
 /// 返回带当前包版本号的 User-Agent 字符串。
 fn user_agent() -> String {
-    format!("DDNet-Manager/{}", env!("CARGO_PKG_VERSION"))
+    format!("DDNet-Launcher/{}", env!("CARGO_PKG_VERSION"))
 }
 
 /// 表示 DDNet 官方下载页解析出的候选资产。

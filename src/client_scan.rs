@@ -38,12 +38,18 @@ pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerErr
     let pe_info = read_pe_version_info_safe(&executable_path);
     // 计算 sha256（仅 ≤ 1 GB，避免巨型文件耗时）
     let exe_sha256 = compute_exe_sha256_if_small(&executable_path);
+    let pe_file_version = pe_info
+        .as_ref()
+        .and_then(|value| value.file_version.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("unknown"));
 
     let identity = infer_client_identity(
         path,
         pe_info.as_ref().and_then(|v| v.company_name.as_deref()),
         pe_info.as_ref().and_then(|v| v.product_name.as_deref()),
         exe_sha256.as_deref(),
+        pe_file_version,
     );
 
     let health = detect_client_health(&executable_path, &storage_cfg_path, &data_dir);
@@ -235,12 +241,14 @@ fn platform_name() -> &'static str {
 /// 判断当前系统是否为 64 位 Windows。非 Windows 平台按编译目标指针宽度判断。
 #[cfg(windows)]
 fn is_64bit_windows() -> bool {
-    std::env::var("PROCESSOR_ARCHITECTURE")
-        .map(|v| v.eq_ignore_ascii_case("AMD64") || v.eq_ignore_ascii_case("IA64"))
-        .unwrap_or(false)
-        || std::env::var("PROCESSOR_ARCHITEW6432")
-            .map(|v| v.eq_ignore_ascii_case("AMD64"))
-            .unwrap_or(false)
+    fn is_64bit_arch(value: Option<String>) -> bool {
+        value.is_some_and(|value| {
+            let upper = value.to_ascii_uppercase();
+            upper == "AMD64" || upper == "IA64" || upper.starts_with("ARM64")
+        })
+    }
+    is_64bit_arch(std::env::var("PROCESSOR_ARCHITECTURE").ok())
+        || is_64bit_arch(std::env::var("PROCESSOR_ARCHITEW6432").ok())
 }
 
 #[cfg(not(windows))]
@@ -553,6 +561,7 @@ fn infer_client_identity(
     pe_company: Option<&str>,
     pe_product: Option<&str>,
     exe_sha256: Option<&str>,
+    pe_file_version: Option<&str>,
 ) -> ClientIdentity {
     let name = path
         .file_name()
@@ -564,6 +573,7 @@ fn infer_client_identity(
     } else {
         ClientInstallSource::Manual
     };
+    let fallback_version = pe_file_version.map(str::to_string);
 
     // 1. Steam DDNet 强制识别（路径权威，跳过其他匹配）
     if is_steam_ddnet_path(&haystack) {
@@ -572,7 +582,7 @@ fn infer_client_identity(
             display_name: "DDNet".to_string(),
             install_source,
             upstream_url: Some(crate::client_catalog::ddnet_steam_url().to_string()),
-            version: None,
+            version: fallback_version.clone(),
             identity_source: IdentitySource::PathMatch,
         };
     }
@@ -600,7 +610,7 @@ fn infer_client_identity(
             display_name: entry.display_name.to_string(),
             install_source,
             upstream_url: entry.upstream_url.map(str::to_string),
-            version: None,
+            version: fallback_version.clone(),
             identity_source: IdentitySource::PeMatch(strength),
         };
     }
@@ -612,7 +622,7 @@ fn infer_client_identity(
             display_name: entry.display_name.to_string(),
             install_source,
             upstream_url: entry.upstream_url.map(str::to_string),
-            version: None,
+            version: fallback_version.clone(),
             identity_source: IdentitySource::PathMatch,
         };
     }
@@ -623,7 +633,7 @@ fn infer_client_identity(
         display_name: trim_app_extension(name).to_string(),
         install_source,
         upstream_url: None,
-        version: pe_company.map(|_| "unknown".to_string()).or(None),
+        version: fallback_version,
         identity_source: IdentitySource::Unknown,
     }
 }

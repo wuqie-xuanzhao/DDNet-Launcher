@@ -248,7 +248,7 @@ fn offer_view(ctx: &UiCtx) -> View {
         (
             Icon::Sparkles,
             "认识启动器",
-            "了解 DDNet Manager 能做什么，以及它替你管理哪些东西。",
+            "了解 DDNet Launcher 能做什么，以及它替你管理哪些东西。",
         ),
         (
             Icon::Target,
@@ -276,7 +276,7 @@ fn offer_view(ctx: &UiCtx) -> View {
     }
     onboarding_frame(
         None,
-        "欢迎来到 DDNet Manager",
+        "欢迎来到 DDNet Launcher",
         "一分钟完成首次设置：找到或准备好客户端，然后按你的习惯启动游戏。",
         "首次设置 · 约 1 分钟",
         view()

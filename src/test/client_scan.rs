@@ -238,8 +238,13 @@ fn stable_installation_id_uses_fixed_fnv1a64_value() {
 
 #[test]
 fn infer_client_identity_matches_qmclient_path() {
-    let identity =
-        scan::infer_client_identity(std::path::Path::new("D:/Games/QmClient"), None, None, None);
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("D:/Games/QmClient"),
+        None,
+        None,
+        None,
+        None,
+    );
     assert_eq!(identity.client_id, "qmclient");
     assert_eq!(identity.display_name, "QmClient");
     assert_eq!(identity.install_source, ClientInstallSource::Manual);
@@ -247,9 +252,36 @@ fn infer_client_identity_matches_qmclient_path() {
 }
 
 #[test]
+fn infer_client_identity_prefers_qmclient_under_ddnet_parent() {
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("E:/Games/DDnet/客户端/QmClient"),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(identity.client_id, "qmclient");
+    assert_eq!(identity.display_name, "QmClient");
+}
+
+#[test]
+fn infer_client_identity_uses_pe_file_version_fallback() {
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("D:/Games/QmClient"),
+        None,
+        None,
+        None,
+        Some("18.9.1"),
+    );
+    assert_eq!(identity.client_id, "qmclient");
+    assert_eq!(identity.version.as_deref(), Some("18.9.1"));
+}
+
+#[test]
 fn infer_client_identity_marks_steam_ddnet_as_steam_source() {
     let identity = scan::infer_client_identity(
         std::path::Path::new("C:/Steam/steamapps/common/ddnet"),
+        None,
         None,
         None,
         None,
@@ -266,6 +298,7 @@ fn infer_client_identity_falls_back_to_third_party_for_unknown_path() {
         None,
         None,
         None,
+        None,
     );
     assert_eq!(identity.client_id, "third_party");
     assert_eq!(identity.display_name, "random-game");
@@ -278,7 +311,7 @@ fn infer_client_identity_falls_back_to_third_party_for_unknown_path() {
 #[test]
 fn infer_client_identity_falls_back_to_path_when_pe_indistinguishable() {
     // 真实场景：PE 元信息是 "DDNet Team"/"DDNet"（5 个 entry 都匹配，match_catalog_by_pe
-    // 返回 None），路径含 "tclient" 子串 → 走路径匹配识别为 taterclient。
+    // 返回 None），路径同时含 "tclient" 与 "bestclient" → 按最长 alias 命中 bestclient。
     // 历史反例：旧逻辑会把任何 PE="DDNet Team" 的客户端识别为 ddnet 原版，导致
     // QmClient/TaterClient/BestClient/Cactus 全部误判。
     let identity = scan::infer_client_identity(
@@ -286,11 +319,11 @@ fn infer_client_identity_falls_back_to_path_when_pe_indistinguishable() {
         Some("DDNet Team"),
         Some("DDNet"),
         None,
+        None,
     );
-    // 路径 "tclient" 命中 taterclient alias（顺序优先于 "bestclient"，因为 taterclient
-    // 在 CATALOG 中先定义），且 PE 不可区分不再覆盖路径匹配。
+    // 路径按最长 alias 匹配，bestclient 比 tclient 更具体，且 PE 不可区分不覆盖路径匹配。
     assert_eq!(
-        identity.client_id, "taterclient",
+        identity.client_id, "bestclient",
         "PE 不可区分时应 fallback 到路径匹配"
     );
 }
@@ -305,6 +338,7 @@ fn infer_client_identity_returns_third_party_when_pe_indistinguishable_and_path_
         Some("DDNet Team"),
         Some("DDNet"),
         None,
+        None,
     );
     assert_eq!(identity.client_id, "third_party");
 }
@@ -316,6 +350,7 @@ fn infer_client_identity_falls_back_to_path_when_pe_does_not_match() {
         std::path::Path::new("D:/Games/QmClient"),
         Some("Unknown Studio"),
         Some("Custom Fork"),
+        None,
         None,
     );
     assert_eq!(
@@ -331,6 +366,7 @@ fn infer_client_identity_falls_back_to_third_party_when_both_pe_and_path_miss() 
         Some("Unknown Studio"),
         Some("Some Game"),
         None,
+        None,
     );
     assert_eq!(identity.client_id, "third_party");
 }
@@ -342,6 +378,7 @@ fn infer_client_identity_steam_path_overrides_pe_match() {
         std::path::Path::new("C:/Steam/steamapps/common/ddnet"),
         Some("Custom Studio"),
         Some("Custom Fork"),
+        None,
         None,
     );
     assert_eq!(identity.client_id, "ddnet");

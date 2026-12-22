@@ -350,15 +350,19 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
             })
             .into_element()
         } else {
-            btn_secondary(text("无法启动"), || {}).into_element()
+            btn_secondary_disabled(text("无法启动")).into_element()
         })
-        .child(if !client.is_default && healthy {
-            btn_primary(text("设为默认"), move || {
-                ctx_default.request(BackendRequest::SetDefaultClient {
-                    id: client_id.clone(),
-                });
-            })
-            .into_element()
+        .child(if !client.is_default {
+            if can_launch {
+                btn_primary(text("设为默认"), move || {
+                    ctx_default.request(BackendRequest::SetDefaultClient {
+                        id: client_id.clone(),
+                    });
+                })
+                .into_element()
+            } else {
+                btn_secondary_disabled(text("不可设为默认")).into_element()
+            }
         } else if client.is_default {
             badge("当前默认", GREEN, GREEN_TINT).into_element()
         } else {

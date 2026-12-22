@@ -95,11 +95,11 @@ fn build_manifest_url_accepts_public_https_url() {
 }
 
 #[test]
-fn build_manifest_url_rejects_untrusted_host() {
-    let error = build_manifest_url("https://example.com/manifest.json")
-        .expect_err("非 allowlist host 应被拒绝");
+fn build_manifest_url_accepts_public_https_host() {
+    let url = build_manifest_url("https://example.com/manifest.json")
+        .expect("用户配置的公开 HTTPS host 应被接受");
 
-    assert_eq!(error.to_string(), "manifest url host is not trusted");
+    assert_eq!(url.as_str(), "https://example.com/manifest.json");
 }
 
 #[test]

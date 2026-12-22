@@ -84,27 +84,21 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
         if ctx.show_add_dialog.get() {
             let ctx_backdrop = ctx.clone();
             return vec![modal_backdrop(&ctx, add_dialog(&ctx), move || {
-                if !ctx_backdrop.validating.get_untracked() {
-                    ctx_backdrop.show_add_dialog.set(false);
+                if ctx_backdrop.validating.get_untracked()
+                    || ctx_backdrop.upsert_pending.get_untracked().is_some()
+                {
+                    return;
                 }
+                ctx_backdrop.show_add_dialog.set(false);
             })
             .into_element()];
         }
         if let Some(client) = ctx.confirm_remove.get() {
-            let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(&ctx, remove_dialog(&ctx, &client), move || {
-                ctx_backdrop.confirm_remove.set(None);
-            })
-            .into_element()];
+            // 危险确认弹窗不响应遮罩点击，避免误触关闭。
+            return vec![modal_backdrop(&ctx, remove_dialog(&ctx, &client), || {}).into_element()];
         }
         if let Some(record) = ctx.confirm_rollback.get() {
-            let ctx_backdrop = ctx.clone();
-            return vec![
-                modal_backdrop(&ctx, rollback_dialog(&ctx, &record), move || {
-                    ctx_backdrop.confirm_rollback.set(None);
-                })
-                .into_element(),
-            ];
+            return vec![modal_backdrop(&ctx, rollback_dialog(&ctx, &record), || {}).into_element()];
         }
         if ctx.close_confirm.get() {
             let ctx_backdrop = ctx.clone();
@@ -176,7 +170,6 @@ fn dialog_header(label: &'static str) -> View {
 
 fn add_dialog(ctx: &UiCtx) -> View {
     let ctx_cancel = ctx.clone();
-    let ctx_save = ctx.clone();
     let ctx_input = ctx.clone();
     let input = text_input(ctx.add_dialog_path, "例如 D:/Games/DDNet", move |value| {
         ctx_input.add_dialog_path.set(value);
@@ -233,25 +226,55 @@ fn add_dialog(ctx: &UiCtx) -> View {
                 .gap(px(10.0))
                 .w_full()
                 .child(btn_secondary(text("取消"), move || {
-                    ctx_cancel.show_add_dialog.set(false)
-                }))
-                .child(btn_secondary(text("校验目录"), {
-                    let ctx = ctx.clone();
-                    move || ctx.validate_add_dialog()
-                }))
-                .child(btn_primary(text("添加客户端"), move || {
-                    if ctx_save.validating.get_untracked() {
-                        return;
+                    if ctx_cancel.upsert_pending.get_untracked().is_none() {
+                        ctx_cancel.show_add_dialog.set(false);
                     }
-                    match ctx_save.validate_result.get_untracked() {
-                        Some(Ok(_)) => ctx_save.save_add_dialog(),
-                        _ => ctx_save.validate_add_dialog(),
+                }))
+                .child(if ctx.validate_result.get().is_some() {
+                    let ctx_validate = ctx.clone();
+                    btn_secondary(text("重新校验"), move || {
+                        ctx_validate.validate_add_dialog()
+                    })
+                } else {
+                    let ctx_validate = ctx.clone();
+                    btn_secondary(text("校验目录"), move || {
+                        ctx_validate.validate_add_dialog()
+                    })
+                })
+                .child(dynamic({
+                    let ctx = ctx.clone();
+                    move || -> Vec<AnyElement> {
+                        if ctx.upsert_pending.get().is_some() {
+                            return vec![btn_primary_disabled(text("正在保存…")).into_element()];
+                        }
+                        if ctx.validating.get() {
+                            return vec![btn_secondary_disabled(text("校验中…")).into_element()];
+                        }
+                        let ready_to_save = matches!(
+                            ctx.validate_result.get(),
+                            Some(Ok(client))
+                                if client.health == crate::models::ClientHealth::Ok
+                                    && client.compatibility.can_launch
+                        );
+                        let ctx_save = ctx.clone();
+                        vec![if ready_to_save {
+                            btn_primary(text("添加客户端"), move || ctx_save.save_add_dialog())
+                                .into_element()
+                        } else {
+                            btn_primary(text("校验目录"), move || {
+                                ctx_save.validate_add_dialog()
+                            })
+                            .into_element()
+                        }]
                     }
                 })),
         )
 }
 
 fn validation_area(ctx: &UiCtx) -> Vec<AnyElement> {
+    if ctx.upsert_pending.get().is_some() {
+        return vec![t_dim("正在保存客户端记录…", 11.5).into_element()];
+    }
     if ctx.validating.get() {
         return vec![t_dim("正在校验目录…", 11.5).into_element()];
     }
@@ -266,31 +289,51 @@ fn validation_area(ctx: &UiCtx) -> Vec<AnyElement> {
             rgba(0xff8a8055),
         )
         .into_element()],
-        Some(Ok(client)) => vec![notice_box(
-            format!(
-                "校验通过：{} {} · {}。{}",
-                client.display_name,
-                client.version.as_deref().unwrap_or("版本未知"),
-                client.install_dir,
-                if client.compatibility.can_launch {
-                    "结构完整，可以启动。"
-                } else {
-                    "但兼容性诊断未通过，可能无法启动。"
-                }
-            ),
-            if client.compatibility.can_launch {
-                GREEN
+        Some(Ok(client)) => {
+            let healthy = client.health == crate::models::ClientHealth::Ok;
+            let launchable = healthy && client.compatibility.can_launch;
+            let detail = if !healthy {
+                "目录结构不完整，不能保存为客户端。"
+            } else if !launchable {
+                "兼容性诊断未通过，可能无法启动。"
             } else {
+                "结构完整，可以启动。"
+            };
+            let fg = if !healthy {
+                RED
+            } else if !launchable {
                 YELLOW
-            },
-            if client.compatibility.can_launch {
-                GREEN_TINT
             } else {
+                GREEN
+            };
+            let bg = if !healthy {
+                RED_TINT
+            } else if !launchable {
                 YELLOW_TINT
-            },
-            rgba(0x6fe3a155),
-        )
-        .into_element()],
+            } else {
+                GREEN_TINT
+            };
+            let border = if !healthy {
+                rgba(0xff8a8055)
+            } else if !launchable {
+                rgba(0xffcc6655)
+            } else {
+                rgba(0x6fe3a155)
+            };
+            vec![notice_box(
+                format!(
+                    "校验结果：{} {} · {}。{}",
+                    client.display_name,
+                    client.version.as_deref().unwrap_or("版本未知"),
+                    client.install_dir,
+                    detail
+                ),
+                fg,
+                bg,
+                border,
+            )
+            .into_element()]
+        }
     }
 }
 

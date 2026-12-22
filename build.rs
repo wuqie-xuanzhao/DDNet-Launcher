@@ -8,11 +8,14 @@ fn main() {
         return;
     }
 
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon("assets/icon.ico");
-    resource.set("ProductName", "DDNet Manager");
-    resource.set("FileDescription", "DDNet Manager");
-    resource.set("CompanyName", "DDNet Manager Team");
+    resource.set("ProductName", "DDNet Launcher");
+    resource.set("FileDescription", "DDNet Launcher");
+    resource.set("CompanyName", "DDNet Launcher Team");
+    resource.set("FileVersion", &version);
+    resource.set("ProductVersion", &version);
     resource.set("LegalCopyright", "MIT License");
     if let Err(error) = resource.compile() {
         eprintln!("failed to compile Windows resources: {error}");

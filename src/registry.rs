@@ -73,6 +73,18 @@ impl ClientRegistry {
 
         let conn = Connection::open(path)
             .map_err(|error| ManagerError::Internal(format!("failed to open registry: {error}")))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|error| {
+                ManagerError::Internal(format!("failed to set registry busy timeout: {error}"))
+            })?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA user_version = 1;",
+        )
+        .map_err(|error| {
+            ManagerError::Internal(format!("failed to configure registry pragmas: {error}"))
+        })?;
         let registry = Self {
             conn: Arc::new(Mutex::new(conn)),
         };

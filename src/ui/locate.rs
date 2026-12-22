@@ -289,6 +289,9 @@ fn existing_tab(ctx: &UiCtx) -> View {
             ctx.locate_path,
             "例如 D:/Games/DDNet",
             move |value| {
+                if ctx_input.upsert_pending.get_untracked().is_some() {
+                    return;
+                }
                 ctx_input.locate_path.set(value);
                 ctx_input.validate_result.set(None);
                 ctx_input.validating.set(false);
@@ -310,20 +313,35 @@ fn existing_tab(ctx: &UiCtx) -> View {
                     )
                     .into_element()],
                     Some(Ok(client)) => {
-                        let warning = if !client.compatibility.can_launch {
+                        let healthy = client.health == crate::models::ClientHealth::Ok;
+                        let launchable = healthy && client.compatibility.can_launch;
+                        let warning = if !healthy {
+                            "目录结构不完整，不能保存为默认客户端。"
+                        } else if !launchable {
                             "客户端结构可用，但当前平台启动兼容性诊断未通过，可能无法启动。"
                         } else {
                             "校验通过：目录结构与可执行文件就绪。"
                         };
-                        let warning_color = if client.compatibility.can_launch {
-                            GREEN
-                        } else {
+                        let warning_color = if !healthy {
+                            RED
+                        } else if !launchable {
                             YELLOW
-                        };
-                        let warning_bg = if client.compatibility.can_launch {
-                            GREEN_TINT
                         } else {
+                            GREEN
+                        };
+                        let warning_bg = if !healthy {
+                            RED_TINT
+                        } else if !launchable {
                             YELLOW_TINT
+                        } else {
+                            GREEN_TINT
+                        };
+                        let warning_border = if !healthy {
+                            rgba(0xff8a8055)
+                        } else if !launchable {
+                            rgba(0xffcc6655)
+                        } else {
+                            rgba(0x6fe3a144)
                         };
                         vec![notice_box(
                             format!(
@@ -334,7 +352,7 @@ fn existing_tab(ctx: &UiCtx) -> View {
                             ),
                             warning_color,
                             warning_bg,
-                            rgba(0x6fe3a144),
+                            warning_border,
                         )
                         .into_element()]
                     }
@@ -368,11 +386,17 @@ fn primary_action(ctx: &UiCtx) -> View {
     match tab {
         LocateTab::Later => advance_button(ctx, "下一步"),
         LocateTab::Existing => {
+            if ctx.upsert_pending.get().is_some() {
+                return btn_primary_disabled(text("正在保存…"));
+            }
             if ctx.validating.get() {
-                return btn_secondary(text("校验中…"), || {});
+                return btn_secondary_disabled(text("校验中…"));
             }
             match ctx.validate_result.get() {
-                Some(Ok(_)) => {
+                Some(Ok(client))
+                    if client.health == crate::models::ClientHealth::Ok
+                        && client.compatibility.can_launch =>
+                {
                     let ctx_use = ctx.clone();
                     btn_primary(text("使用这个目录，下一步"), move || {
                         ctx_use.save_locate_dir();

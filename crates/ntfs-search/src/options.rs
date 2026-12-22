@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 /// 全量扫描的入口选项。
 ///
-/// 命名前缀 `Ntfs` 是为了避免与业务层（如 DDNet-Manager 的 `ClientScanQuery` / `ScanOptions`）
+/// 命名前缀 `Ntfs` 是为了避免与业务层（如 DDNet Launcher 的 `ClientScanQuery` / `ScanOptions`）
 /// 同名混淆——crate 内部用 `NtfsScanOptions`，业务层用各自的语义命名。
 #[derive(Clone)]
 pub struct NtfsScanOptions {
@@ -125,7 +125,7 @@ impl FileEntry {
     /// 从 `std::fs::Metadata` 构造一条 Walkdir backend 的 entry。
     ///
     /// 主要供业务层在不进入扫描流程时，单独 fetch 一条 entry 做扩展查询用
-    /// （如 DDNet-Manager 的 `infer_client_identity_with_pe`）。
+    /// （如 DDNet Launcher 的 `infer_client_identity_with_pe`）。
     pub fn from_metadata(path: PathBuf, meta: &std::fs::Metadata) -> Self {
         let attributes = FileAttributes::from_metadata(meta);
         Self {

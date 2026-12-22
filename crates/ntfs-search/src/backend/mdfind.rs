@@ -104,7 +104,7 @@ impl super::Backend for MdfindBackend {
         }
 
         // 二次过滤：matcher 精确匹配
-        let matcher = opts.matcher.as_ref();
+        let matcher: &dyn Fn(&str) -> bool = opts.matcher.as_ref();
         let mut entries: Vec<FileEntry> = Vec::new();
 
         for path in all_paths {
@@ -114,17 +114,16 @@ impl super::Backend for MdfindBackend {
 
             let file_name = path.file_name().and_then(|n| n.to_str());
             if let Some(name) = file_name {
-                if matcher.matches(name) {
-                    entries.push(FileEntry {
-                        path: path.clone(),
-                        backend: BackendKind::Mdfind,
-                        attributes: None,
-                        version_info: None,
-                    });
+                if matcher(name) {
+                    let Ok(meta) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    let mut entry = FileEntry::from_metadata(path, &meta);
+                    entry.backend = BackendKind::Mdfind;
+                    entries.push(entry);
 
                     if let Some(max) = opts.max_results {
                         if entries.len() >= max {
-                            cancel.cancel();
                             break;
                         }
                     }

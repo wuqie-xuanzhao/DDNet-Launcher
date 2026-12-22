@@ -40,7 +40,7 @@ pub fn is_install_dir_busy(install_dir: &Path) -> bool {
     let Ok(canonical_install_dir) = std::fs::canonicalize(install_dir) else {
         return false;
     };
-    let Ok(mut system) = sysinfo::System::new_all() else {
+    let Ok(mut system) = sysinfo::System::new() else {
         return false;
     };
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
@@ -124,14 +124,49 @@ pub fn launch_executable_with_probe(
 ) -> Result<LaunchProbeResult, ManagerError> {
     let target = resolve_launch_target(Path::new(path))?;
     let observed_target = normalize_executable_path(&target.executable_path)?;
-    let mut child = std::process::Command::new(&target.executable_path)
-        .current_dir(&target.working_dir)
+    spawn_and_probe(
+        &target.executable_path,
+        &target.working_dir,
+        &observed_target,
+        timeout,
+    )
+}
+
+/// 对已通过 `validate_client_dir` 校验的客户端执行启动探测，避免重复计算 exe sha256。
+pub(crate) fn launch_prevalidated_with_probe(
+    executable_path: &str,
+    timeout: Duration,
+) -> Result<LaunchProbeResult, ManagerError> {
+    let executable = Path::new(executable_path);
+    let working_dir = executable.parent().ok_or_else(|| {
+        ManagerError::Internal(format!(
+            "launch target has no parent directory: {}",
+            executable.display()
+        ))
+    })?;
+    let observed_target = normalize_executable_path(executable)?;
+    spawn_and_probe(executable, working_dir, &observed_target, timeout)
+}
+
+fn spawn_and_probe(
+    executable_path: &Path,
+    working_dir: &Path,
+    observed_target: &Path,
+    timeout: Duration,
+) -> Result<LaunchProbeResult, ManagerError> {
+    let mut child = std::process::Command::new(executable_path)
+        .current_dir(working_dir)
         .spawn()
-        .map_err(|error| ManagerError::Internal(format!("failed to launch {path}: {error}")))?;
+        .map_err(|error| {
+            ManagerError::Internal(format!(
+                "failed to launch {}: {error}",
+                executable_path.display()
+            ))
+        })?;
     let started_at = Instant::now();
 
     loop {
-        if system_process_matches_path(&observed_target) {
+        if system_process_matches_path(observed_target) {
             return Ok(LaunchProbeResult {
                 status: LaunchProbeStatus::Verified,
                 message: "受控启动探测已观察到客户端进程".to_string(),
@@ -172,7 +207,7 @@ fn normalize_executable_path(path: &Path) -> Result<PathBuf, ManagerError> {
 }
 
 fn system_process_matches_path(target: &Path) -> bool {
-    let Ok(mut system) = sysinfo::System::new_all() else {
+    let Ok(mut system) = sysinfo::System::new() else {
         return false;
     };
     system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);

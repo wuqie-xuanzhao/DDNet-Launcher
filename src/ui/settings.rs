@@ -56,7 +56,6 @@ pub(crate) fn settings_page(ctx: &UiCtx) -> View {
 
 fn settings_footer(ctx: &UiCtx) -> View {
     let ctx_restore = ctx.clone();
-    let ctx_save = ctx.clone();
     let ctx_dirty = ctx.clone();
     panel().w_full().bg(PANEL).p(px(12.0)).px(px(18.0)).child(
         view()
@@ -92,6 +91,9 @@ fn settings_footer(ctx: &UiCtx) -> View {
                     .items_center()
                     .gap_3()
                     .child(btn_quiet(text("恢复已保存值"), move || {
+                        if ctx_restore.settings_saving.get_untracked() {
+                            return;
+                        }
                         let snapshot = ctx_restore.snapshot.get_untracked();
                         let launcher = ctx_restore.launcher.get_untracked();
                         ctx_restore
@@ -100,14 +102,27 @@ fn settings_footer(ctx: &UiCtx) -> View {
                         ctx_restore.settings_dirty.set(false);
                         ctx_restore.notify(ToastTone::Info, "已恢复为上次保存的设置。".to_string());
                     }))
-                    .child(btn_primary(text("保存设置"), move || {
-                        save_settings(&ctx_save)
+                    .child(dynamic({
+                        let ctx_button = ctx.clone();
+                        move || -> Vec<AnyElement> {
+                            if ctx_button.settings_saving.get() {
+                                return vec![btn_primary_disabled(text("保存中…")).into_element()];
+                            }
+                            let ctx_save = ctx_button.clone();
+                            vec![btn_primary(text("保存设置"), move || {
+                                save_settings(&ctx_save)
+                            })
+                            .into_element()]
+                        }
                     })),
             ),
     )
 }
 
 fn save_settings(ctx: &UiCtx) {
+    if ctx.settings_saving.get_untracked() {
+        return;
+    }
     let draft = ctx.settings_draft.get_untracked();
     let base = ctx.snapshot.get_untracked().settings;
     let settings = match draft.apply_to_settings(&base) {
@@ -126,13 +141,8 @@ fn save_settings(ctx: &UiCtx) {
         ctx.notify(ToastTone::Error, "昵称不能包含控制字符。".to_string());
         return;
     }
-    ctx.settings_dirty.set(false);
-    ctx.profile_name.set(name.clone());
-    ctx.update_launcher(|state| {
-        state.player_name = name;
-        state.use_manifest_source = draft.use_manifest_source;
-        state.manifest_url = draft.manifest_url.trim().to_string();
-    });
+    // 等待后端 SettingsSaved 成功后再清除 dirty 并写入 launcher 状态，避免失败时误报已保存。
+    ctx.settings_saving.set(true);
     ctx.request(BackendRequest::SaveSettings { settings });
 }
 
@@ -261,7 +271,7 @@ fn network_section(ctx: &UiCtx) -> View {
             move || {
                 field_block(
                     "代理地址",
-                    "支持 http://、https://（以及 socks5:// 提示）地址，例如 http://127.0.0.1:7890。",
+                    "支持 http://、https:// 代理地址，例如 http://127.0.0.1:7890。",
                     draft_input(
                         &ctx,
                         "http://127.0.0.1:7890",
@@ -490,28 +500,6 @@ fn launch_section(ctx: &UiCtx) -> View {
                         let next = !ctx_toggle.settings_draft.get_untracked().auto_check_updates;
                         update_draft(&ctx_toggle, |draft| {
                             draft.auto_check_updates = next;
-                        });
-                    },
-                )
-                .into_element()]
-            }
-        }))
-        .child(dynamic({
-            let ctx = ctx.clone();
-            move || -> Vec<AnyElement> {
-                let checked = ctx.settings_draft.get().allow_silent_update;
-                let ctx_toggle = ctx.clone();
-                vec![toggle_row(
-                    "允许静默更新",
-                    "保留给后续的后台自动更新流程；当前版本仍会在「更新与下载」里显示进度。",
-                    checked,
-                    move || {
-                        let next = !ctx_toggle
-                            .settings_draft
-                            .get_untracked()
-                            .allow_silent_update;
-                        update_draft(&ctx_toggle, |draft| {
-                            draft.allow_silent_update = next;
                         });
                     },
                 )
@@ -786,7 +774,7 @@ fn about_section(ctx: &UiCtx) -> View {
         .gap_3()
         .w_full()
         .child(settings_section(
-            "关于 DDNet Manager",
+            "关于 DDNet Launcher",
             "纯 Rust 桌面启动器；本地管理客户端、更新下载与回滚。",
             view()
                 .flex()
@@ -807,7 +795,7 @@ fn about_section(ctx: &UiCtx) -> View {
                                 .gap_1()
                                 .child(
                                     t_body(
-                                        format!("DDNet Manager v{}", env!("CARGO_PKG_VERSION")),
+                                        format!("DDNet Launcher v{}", env!("CARGO_PKG_VERSION")),
                                         13.0,
                                     )
                                     .text_color(TEXT),
@@ -829,9 +817,12 @@ fn about_section(ctx: &UiCtx) -> View {
                         .items_center()
                         .gap_3()
                         .child(if checking {
-                            btn_secondary(text("正在检查…"), || {})
+                            btn_secondary_disabled(text("正在检查…"))
                         } else {
                             btn_secondary(text("检查启动器更新"), move || {
+                                if ctx_check.app_update_checking.get_untracked() {
+                                    return;
+                                }
                                 ctx_check.app_update_checking.set(true);
                                 ctx_check.request(BackendRequest::CheckAppUpdate);
                             })

@@ -170,6 +170,17 @@ async fn check_github_release_update(
 async fn check_ddnet_official_update(
     input: CatalogUpdateInput<'_>,
 ) -> Result<ClientUpdateCheck, ManagerError> {
+    if input.request.channel != "stable" {
+        return Ok(unavailable_check(UnavailableCheckInput {
+            client_id: "ddnet",
+            channel: &input.request.channel,
+            current_version: input.current_version.as_deref(),
+            platform: &input.platform,
+            reason: UpdateCheckReason::NoReleaseForChannel,
+            source_kind: UpdateSourceKind::DdnetOfficial,
+            message: "DDNet 官方下载源仅提供稳定版，请切换到稳定版渠道。".to_string(),
+        }));
+    }
     let Some(asset) = crate::ddnet_source::check_official_download(
         &input.platform,
         input.request.network_route.as_ref(),
@@ -207,13 +218,15 @@ struct ManualUpdateInput {
 }
 
 fn manual_update(input: ManualUpdateInput, current_version: Option<String>) -> ClientUpdateCheck {
+    let needs_update = !input.latest_version.trim().is_empty()
+        && crate::version::is_update_needed(current_version.as_deref(), &input.latest_version);
     ClientUpdateCheck {
         client_id: input.client_id,
         channel: input.channel,
         current_version,
         latest_version: input.latest_version,
         asset: empty_asset(&input.platform),
-        needs_update: false,
+        needs_update,
         source_kind: input.source_kind,
         action: UpdateAction::OpenUrl,
         action_url: input.action_url,
@@ -255,12 +268,37 @@ async fn check_manifest_update(
     update.needs_update =
         crate::version::is_update_needed(input.current_version.as_deref(), &update.latest_version);
     update.current_version = input.current_version;
+    if update.needs_update
+        && update.action == UpdateAction::Download
+        && crate::download::package_kind_for_asset_url(&update.asset.asset_url)
+            == crate::download::PackageKind::Unknown
+    {
+        update.action = UpdateAction::OpenUrl;
+        update.action_url = Some(update.asset.asset_url.clone());
+        update.message = Some("该安装包格式暂不支持自动安装，请手动下载安装包。".to_string());
+    }
     Ok(update)
 }
 
 fn download_update(input: DownloadUpdateInput) -> ClientUpdateCheck {
     let needs_update =
         crate::version::is_update_needed(input.current_version.as_deref(), &input.latest_version);
+    let package_kind = crate::download::package_kind_for_asset_url(&input.asset.asset_url);
+    if needs_update && package_kind == crate::download::PackageKind::Unknown {
+        let action_url = Some(input.asset.asset_url.clone());
+        return manual_update(
+            ManualUpdateInput {
+                client_id: input.client_id,
+                channel: input.channel,
+                latest_version: input.latest_version,
+                platform: input.asset.platform.clone(),
+                source_kind: input.source_kind,
+                action_url,
+                message: "该安装包格式暂不支持自动安装，请手动下载安装包。".to_string(),
+            },
+            input.current_version,
+        );
+    }
     ClientUpdateCheck {
         client_id: input.client_id,
         channel: input.channel,
