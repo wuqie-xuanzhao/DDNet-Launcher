@@ -513,6 +513,289 @@ fn push_existing_dir(roots: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
+/// 从 Windows 卸载信息和 QmClient 软件注册表收集已安装目录。
+///
+/// 只读取明确带有 QmClient / DDNet 线索的条目，并只返回当前存在的目录；
+/// 注册表读取失败时静默跳过，不影响普通扫描。
+#[cfg(windows)]
+fn collect_registry_roots(budget: &RootCollectBudget<'_>) -> Vec<PathBuf> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    let mut roots = Vec::new();
+    let uninstall_paths = [
+        (
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+        ),
+    ];
+    for (hive, path) in uninstall_paths {
+        if budget.expired() {
+            break;
+        }
+        let key = RegKey::predef(hive);
+        if let Ok(uninstall) = key.open_subkey(path) {
+            collect_uninstall_roots(&uninstall, &mut roots, budget);
+        }
+    }
+    for (hive, path) in [
+        (HKEY_CURRENT_USER, "SOFTWARE\\QmClient"),
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\QmClient"),
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\QmClient"),
+    ] {
+        if budget.expired() {
+            break;
+        }
+        let key = RegKey::predef(hive);
+        if let Ok(software) = key.open_subkey(path) {
+            collect_qmclient_registry_paths(&software, 0, &mut roots, budget);
+        }
+    }
+    roots
+}
+
+/// 遍历卸载注册表项，提取匹配客户端的 InstallLocation/DisplayIcon/UninstallString。
+#[cfg(windows)]
+fn collect_uninstall_roots(
+    uninstall: &winreg::RegKey,
+    roots: &mut Vec<PathBuf>,
+    budget: &RootCollectBudget<'_>,
+) {
+    const PATH_VALUES: [&str; 4] = [
+        "InstallLocation",
+        "Inno Setup: App Path",
+        "DisplayIcon",
+        "UninstallString",
+    ];
+    for name in uninstall.enum_keys().flatten() {
+        if budget.expired() {
+            break;
+        }
+        let Ok(entry) = uninstall.open_subkey(&name) else {
+            continue;
+        };
+        let hints: Vec<String> = ["DisplayName", "Publisher"]
+            .into_iter()
+            .filter_map(|value_name| read_registry_string(&entry, value_name))
+            .collect();
+        let path_values: Vec<String> = PATH_VALUES
+            .into_iter()
+            .filter_map(|value_name| read_registry_string(&entry, value_name))
+            .collect();
+        let hinted = hints
+            .iter()
+            .chain(path_values.iter())
+            .any(|value| is_client_registry_hint(value));
+        if !hinted {
+            continue;
+        }
+        for value in path_values {
+            if let Some(dir) = registry_path_to_dir(&value) {
+                push_existing_dir(roots, dir);
+            }
+        }
+    }
+}
+
+/// 读取 QmClient 软件注册表下的安装路径类字符串值。
+#[cfg(windows)]
+fn collect_qmclient_registry_paths(
+    key: &winreg::RegKey,
+    depth: usize,
+    roots: &mut Vec<PathBuf>,
+    budget: &RootCollectBudget<'_>,
+) {
+    if budget.expired() {
+        return;
+    }
+    for name in key.enum_values().flatten().map(|(name, _)| name) {
+        if budget.expired() {
+            break;
+        }
+        if !is_install_path_value_name(&name) {
+            continue;
+        }
+        let Some(raw) = read_registry_string(key, &name) else {
+            continue;
+        };
+        if let Some(dir) = registry_path_to_dir(&raw) {
+            push_existing_dir(roots, dir);
+        }
+    }
+    if depth >= 2 {
+        return;
+    }
+    for name in key.enum_keys().flatten() {
+        if budget.expired() {
+            break;
+        }
+        if let Ok(subkey) = key.open_subkey(&name) {
+            collect_qmclient_registry_paths(&subkey, depth + 1, roots, budget);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_install_path_value_name(name: &str) -> bool {
+    let normalized: String = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "installpath" | "installdir" | "installlocation" | "installfolder" | "path" | "dir"
+    )
+}
+
+#[cfg(windows)]
+fn read_registry_string(key: &winreg::RegKey, name: &str) -> Option<String> {
+    key.get_value::<String, _>(name).ok().and_then(|value| {
+        let expanded = expand_env_placeholders(value.trim());
+        (!expanded.trim().is_empty()).then_some(expanded)
+    })
+}
+
+#[cfg(windows)]
+fn expand_env_placeholders(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push('%');
+            rest = after;
+            continue;
+        };
+        let name = &after[..end];
+        match std::env::var(name) {
+            Ok(expanded) => out.push_str(&expanded),
+            Err(_) => {
+                out.push('%');
+                out.push_str(name);
+                out.push('%');
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(windows)]
+fn is_client_registry_hint(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("qmclient") || lower.contains("qm client") || lower.contains("ddnet")
+}
+
+/// 从注册表字符串值中提取存在的安全目录：支持引号、图标索引和命令参数。
+#[cfg(windows)]
+fn registry_path_to_dir(raw: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(registry_path_text(raw));
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        if is_wrapper_executable(name) {
+            return None;
+        }
+    }
+    let dir = if path.is_dir() {
+        path
+    } else if path.is_file() {
+        path.parent()?.to_path_buf()
+    } else {
+        return None;
+    };
+    is_safe_scan_root(&dir).then_some(dir)
+}
+
+#[cfg(windows)]
+fn is_wrapper_executable(name: &str) -> bool {
+    [
+        "msiexec.exe",
+        "rundll32.exe",
+        "regsvr32.exe",
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+    ]
+    .iter()
+    .any(|wrapper| name.eq_ignore_ascii_case(wrapper))
+}
+
+#[cfg(windows)]
+fn is_safe_scan_root(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return false;
+    }
+    let normalized = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if normalized.contains("/windows/") || normalized.ends_with("/windows") {
+        return false;
+    }
+    let blocked = ["/program files", "/program files (x86)", "/users"];
+    !blocked.iter().any(|suffix| normalized.ends_with(suffix))
+}
+
+#[cfg(windows)]
+fn registry_path_text(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let unquoted = match trimmed.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(""),
+        None => trimmed,
+    };
+    let without_icon = strip_icon_index(unquoted);
+    find_executable_boundary(without_icon).unwrap_or(without_icon)
+}
+
+#[cfg(windows)]
+fn strip_icon_index(value: &str) -> &str {
+    let trimmed = value.trim_end();
+    let Some((path, index)) = trimmed.rsplit_once(',') else {
+        return trimmed;
+    };
+    let index = index.trim();
+    let digits = index.strip_prefix('-').unwrap_or(index);
+    if !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit()) {
+        path.trim_end()
+    } else {
+        trimmed
+    }
+}
+
+#[cfg(windows)]
+fn find_executable_boundary(value: &str) -> Option<&str> {
+    let lower = value.to_ascii_lowercase();
+    let mut earliest: Option<usize> = None;
+    for suffix in [".exe", ".ico", ".dll"] {
+        let mut search_from = 0;
+        while let Some(offset) = lower[search_from..].find(suffix) {
+            let end = search_from + offset + suffix.len();
+            let boundary_follows = lower[end..]
+                .chars()
+                .next()
+                .is_none_or(|ch| ch.is_whitespace() || ch == ',');
+            if boundary_follows {
+                earliest = Some(earliest.map_or(end, |current| current.min(end)));
+                break;
+            }
+            search_from = end;
+        }
+    }
+    earliest.map(|end| &value[..end])
+}
+
 #[cfg(test)]
 #[path = "../test/service_scan.rs"]
 mod tests;

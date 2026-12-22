@@ -184,3 +184,80 @@ fn scan_walker_prunes_excluded_subtree() {
     let _ = walker.walk_root(root);
     assert!(walker.candidates.is_empty());
 }
+
+#[cfg(windows)]
+#[test]
+fn registry_path_text_extracts_exe_from_icon_and_uninstall_values() {
+    assert_eq!(
+        registry_path_text(r#""D:\QmClient\DDNet.exe",0"#),
+        r"D:\QmClient\DDNet.exe"
+    );
+    assert_eq!(
+        registry_path_text(r"D:\QmClient\QmClient-Uninstaller.exe /S"),
+        r"D:\QmClient\QmClient-Uninstaller.exe"
+    );
+    assert_eq!(
+        registry_path_text(r"C:\Program Files\QmClient\unins000.exe /SILENT"),
+        r"C:\Program Files\QmClient\unins000.exe"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn registry_path_to_dir_accepts_existing_quoted_directory() {
+    let temp_dir = tempfile::tempdir().expect("临时目录");
+    let raw = format!("\"{}\"", temp_dir.path().display());
+    assert_eq!(
+        registry_path_to_dir(&raw),
+        Some(temp_dir.path().to_path_buf())
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn client_registry_hint_matches_qmclient_and_ddnet() {
+    assert!(is_client_registry_hint("QmClient"));
+    assert!(is_client_registry_hint("D:\\QmClient"));
+    assert!(is_client_registry_hint("DDNet"));
+    assert!(!is_client_registry_hint("SomeGame"));
+}
+
+#[cfg(windows)]
+#[test]
+fn registry_path_text_handles_suffixes_inside_directory_names_and_icon_indices() {
+    assert_eq!(
+        registry_path_text(r"C:\Games\my.exe.bak\QmClient\unins000.exe /S"),
+        r"C:\Games\my.exe.bak\QmClient\unins000.exe"
+    );
+    assert_eq!(
+        registry_path_text(r"C:\Games\QmClient,0"),
+        r"C:\Games\QmClient"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn registry_path_to_dir_rejects_wrapper_commands_and_system_directories() {
+    assert!(registry_path_to_dir(r"C:\Windows\System32\msiexec.exe /X{GUID}").is_none());
+    assert!(registry_path_to_dir(r"C:\Windows\System32\shell32.dll,-1").is_none());
+    assert!(registry_path_to_dir(r"C:\").is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn install_path_value_name_uses_whitelist() {
+    assert!(is_install_path_value_name("InstallPath"));
+    assert!(is_install_path_value_name("InstallDir"));
+    assert!(is_install_path_value_name("InstallLocation"));
+    assert!(!is_install_path_value_name("InstallDate"));
+    assert!(!is_install_path_value_name("InstallSource"));
+}
+
+#[cfg(windows)]
+#[test]
+fn expand_env_placeholders_keeps_unknown_variables() {
+    assert_eq!(
+        expand_env_placeholders(r"D:\%UNKNOWN_QM_VAR%\QmClient"),
+        r"D:\%UNKNOWN_QM_VAR%\QmClient"
+    );
+}

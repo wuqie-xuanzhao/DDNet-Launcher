@@ -260,6 +260,55 @@ pub fn match_catalog_entry(path_text: &str) -> Option<&'static ClientCatalogEntr
         .map(|(_, entry)| entry)
 }
 
+/// 根据安装目录内的特征文件匹配 catalog entry。
+///
+/// 用于 QmClient 等安装器部署的客户端：路径文本没有客户端名或用户重命名目录后，
+/// 仍可通过安装器/辅助工具文件名确认身份。要求至少命中两个特征文件；目录名本身
+/// 已明确命中其他客户端时忽略残留特征文件，避免覆盖显式路径识别。
+pub fn match_catalog_by_directory_markers(path: &Path) -> Option<&'static ClientCatalogEntry> {
+    let explicit_dir_id = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(match_catalog_entry)
+        .map(|entry| entry.client_id);
+    let mut best: Option<(usize, &'static ClientCatalogEntry)> = None;
+    let mut tied = false;
+    for entry in CATALOG
+        .iter()
+        .filter(|entry| entry.client_id != "third_party" && !entry.identity_markers.is_empty())
+    {
+        if explicit_dir_id.is_some_and(|client_id| client_id != entry.client_id) {
+            continue;
+        }
+        let hits = entry
+            .identity_markers
+            .iter()
+            .filter(|name| path.join(name).is_file())
+            .count();
+        let required = entry.identity_markers.len().min(2);
+        if hits < required {
+            continue;
+        }
+        match best {
+            None => {
+                best = Some((hits, entry));
+                tied = false;
+            }
+            Some((best_hits, _)) if hits > best_hits => {
+                best = Some((hits, entry));
+                tied = false;
+            }
+            Some((best_hits, _)) if hits == best_hits => tied = true,
+            Some(_) => {}
+        }
+    }
+    if tied {
+        None
+    } else {
+        best.map(|(_, entry)| entry)
+    }
+}
+
 /// PE 元信息匹配强度。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeMatchStrength {

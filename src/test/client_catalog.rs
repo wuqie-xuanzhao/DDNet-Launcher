@@ -164,6 +164,39 @@ fn catalog_pe_fields_use_real_ddnet_upstream_values() {
 }
 
 #[test]
+fn match_catalog_by_directory_markers_recognizes_qmclient_install() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let qmclient_dir = temp_dir.path().join("RenamedInstall");
+    std::fs::create_dir(&qmclient_dir).expect("测试目录应创建成功");
+    std::fs::write(
+        qmclient_dir.join("QmClient-Setup.ini"),
+        b"[Setup]\nVersion=4.0\n",
+    )
+    .expect("安装标记文件应写入成功");
+    std::fs::write(qmclient_dir.join("QmClient-Updater.exe"), b"").expect("更新器应写入成功");
+
+    let entry = match_catalog_by_directory_markers(&qmclient_dir).expect("应通过特征文件识别");
+    assert_eq!(entry.client_id, "qmclient");
+
+    let single_marker_dir = temp_dir.path().join("SingleMarker");
+    std::fs::create_dir(&single_marker_dir).expect("测试目录应创建成功");
+    std::fs::write(single_marker_dir.join("QmClient-Updater.exe"), b"")
+        .expect("单个标记文件应写入成功");
+    assert!(match_catalog_by_directory_markers(&single_marker_dir).is_none());
+
+    let other_client_dir = temp_dir.path().join("TClient");
+    std::fs::create_dir(&other_client_dir).expect("测试目录应创建成功");
+    std::fs::write(other_client_dir.join("QmClient-Setup.ini"), b"").expect("残留标记应写入成功");
+    std::fs::write(other_client_dir.join("QmClient-Updater.exe"), b"")
+        .expect("残留更新器应写入成功");
+    assert!(match_catalog_by_directory_markers(&other_client_dir).is_none());
+
+    let empty_dir = temp_dir.path().join("Other");
+    std::fs::create_dir(&empty_dir).expect("测试目录应创建成功");
+    assert!(match_catalog_by_directory_markers(&empty_dir).is_none());
+}
+
+#[test]
 fn match_catalog_by_hash_returns_none_for_unknown_hash() {
     // catalog known_hashes 初始为空（等用户填实际 release sha256），任何 hash 都返回 None。
     // 真实命中场景由 registry 指纹库（用户下载记录）覆盖。

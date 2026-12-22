@@ -52,6 +52,31 @@ fn validate_client_dir_classifies_qmclient_directory_by_name() {
 }
 
 #[test]
+fn validate_client_dir_classifies_qmclient_by_install_markers_after_rename() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let install_dir = temp_dir.path().join("MyGameClient");
+    std::fs::create_dir(&install_dir).expect("测试安装目录应创建成功");
+    std::fs::write(install_dir.join("DDNet.exe"), b"").expect("测试可执行文件应写入成功");
+    std::fs::write(install_dir.join("storage.cfg"), b"").expect("测试 storage.cfg 应写入成功");
+    std::fs::create_dir(install_dir.join("data")).expect("测试 data 目录应创建成功");
+    std::fs::write(
+        install_dir.join("QmClient-Setup.ini"),
+        b"[Setup]\nVersion=4.0\n",
+    )
+    .expect("QmClient 安装标记应写入成功");
+    std::fs::write(install_dir.join("QmClient-Updater.exe"), b"").expect("更新器应写入成功");
+
+    let installation = scan::validate_client_dir(&install_dir).expect("完整目录应验证成功");
+
+    assert_eq!(installation.client_id, "qmclient");
+    assert_eq!(installation.display_name, "QmClient");
+    assert_eq!(
+        installation.confidence,
+        crate::models::ClientConfidence::Verified
+    );
+}
+
+#[test]
 fn validate_client_dir_uses_ddnet_client_id_for_official_directory() {
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
     let install_dir = temp_dir.path().join("DDNet");
