@@ -30,10 +30,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
-#[cfg(test)]
-pub(crate) use system::reg_delete_indicates_value_missing;
-/// 桌面快捷方式创建、磁盘探测与相关请求类型。
-pub use system::{create_shortcuts, probe_disk, CreateShortcutsRequest, DiskProbe};
+/// 桌面快捷方式创建、目录选择、磁盘探测与相关请求类型。
+pub use system::{create_shortcuts, pick_directory, probe_disk, CreateShortcutsRequest, DiskProbe};
 
 /// 启动器运行时信息。
 #[derive(Debug, Clone, serde::Serialize)]

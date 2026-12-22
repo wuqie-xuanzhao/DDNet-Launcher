@@ -338,7 +338,7 @@ fn introduction_view(ctx: &UiCtx) -> View {
         (
             Icon::Grid,
             "客户端管理",
-            "扫描常见安装位置，手动添加已有目录，随时切换默认客户端。",
+            "扫描常见安装位置，手动添加已有客户端，随时切换默认客户端。",
         ),
         (
             Icon::Refresh,

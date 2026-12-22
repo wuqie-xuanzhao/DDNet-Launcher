@@ -395,18 +395,20 @@ pub(crate) struct UiCtx {
     pub fatal: Signal<Option<String>>,
     /// 关闭确认弹窗。
     pub close_confirm: Signal<bool>,
-    /// 是否显示添加客户端目录弹窗。
+    /// 是否显示添加客户端弹窗。
     pub show_add_dialog: Signal<bool>,
     /// 待移除的客户端。
     pub confirm_remove: Signal<Option<ClientInstallation>>,
     /// 待回滚的安装历史。
     pub confirm_rollback: Signal<Option<InstallHistoryRecord>>,
-    /// 添加目录弹窗路径输入。
+    /// 添加客户端弹窗路径输入。
     pub add_dialog_path: Signal<String>,
-    /// 添加目录弹窗自定义名称输入。
+    /// 添加客户端弹窗自定义名称输入。
     pub add_dialog_name: Signal<String>,
-    /// 添加目录弹窗是否设为默认。
+    /// 添加客户端弹窗是否设为默认。
     pub add_dialog_default: Signal<bool>,
+    /// 是否正在打开文件夹选择对话框。
+    pub picking_directory: Signal<bool>,
     /// 待重命名的客户端。
     pub rename_target: Signal<Option<ClientInstallation>>,
     /// 重命名弹窗名称输入。
@@ -476,6 +478,7 @@ impl UiCtx {
             add_dialog_path: signal(String::new()),
             add_dialog_name: signal(String::new()),
             add_dialog_default: signal(false),
+            picking_directory: signal(false),
             rename_target: signal(None),
             rename_name: signal(String::new()),
             locate_tab: signal(LocateTab::Download),
@@ -493,13 +496,15 @@ impl UiCtx {
     }
 
     /// 发送请求。
-    pub fn request(&self, request: BackendRequest) {
+    pub fn request(&self, request: BackendRequest) -> bool {
         if self.tx.send(request).is_err() {
             self.notify(
                 ToastTone::Error,
                 "后台服务已停止，请重启启动器。".to_string(),
             );
+            return false;
         }
+        true
     }
 
     /// 请求刷新快照。
@@ -718,8 +723,11 @@ impl UiCtx {
         self.request(BackendRequest::CancelScan);
     }
 
-    /// 打开添加客户端目录弹窗。
+    /// 打开添加客户端弹窗。
     pub fn open_add_dialog(&self) {
+        if self.picking_directory.get_untracked() {
+            return;
+        }
         self.add_dialog_path.set(String::new());
         self.add_dialog_name.set(String::new());
         self.add_dialog_default.set(false);
@@ -728,6 +736,33 @@ impl UiCtx {
         self.upsert_pending.set(None);
         self.show_add_dialog.set(true);
         self.play_modal_enter();
+    }
+
+    /// 打开系统文件夹选择对话框，选中后填入路径并自动校验。
+    pub fn pick_add_dialog_directory(&self) {
+        if self.picking_directory.get_untracked()
+            || self.validating.get_untracked()
+            || self.upsert_pending.get_untracked().is_some()
+        {
+            return;
+        }
+        let initial = self.add_dialog_path.get_untracked().trim().to_string();
+        self.picking_directory.set(true);
+        let initial = (!initial.is_empty()).then_some(initial.as_str());
+        match crate::service::pick_directory(initial) {
+            Ok(Some(path)) => {
+                self.picking_directory.set(false);
+                self.add_dialog_path.set(path);
+                self.validate_add_dialog();
+            }
+            Ok(None) => {
+                self.picking_directory.set(false);
+            }
+            Err(error) => {
+                self.picking_directory.set(false);
+                self.notify(ToastTone::Error, format!("选择文件夹失败：{error}"));
+            }
+        }
     }
 
     /// 校验添加弹窗里的目录。

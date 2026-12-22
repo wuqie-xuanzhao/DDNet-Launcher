@@ -1,4 +1,4 @@
-//! 全局弹窗与提示条：添加目录、移除确认、回滚确认、关闭确认与 Toast。
+//! 全局弹窗与提示条：添加客户端、移除确认、回滚确认、关闭确认与 Toast。
 
 use super::backend_bridge::BackendRequest;
 use super::state::{Toast, ToastTone, UiCtx};
@@ -85,6 +85,7 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
             let ctx_backdrop = ctx.clone();
             return vec![modal_backdrop(&ctx, add_dialog(&ctx), move || {
                 if ctx_backdrop.validating.get_untracked()
+                    || ctx_backdrop.picking_directory.get_untracked()
                     || ctx_backdrop.upsert_pending.get_untracked().is_some()
                 {
                     return;
@@ -189,6 +190,7 @@ fn add_dialog(ctx: &UiCtx) -> View {
         "可选：留空则使用自动识别名称",
         move |value| ctx_name.add_dialog_name.set(value),
     );
+    let dir_input = input;
     dialog_panel(560.0)
         .child(dialog_header("添加客户端"))
         .child(t_title("添加已有客户端", 21.0))
@@ -252,24 +254,39 @@ fn add_dialog(ctx: &UiCtx) -> View {
                 .gap(px(10.0))
                 .w_full()
                 .child(btn_secondary(text("取消"), move || {
-                    if ctx_cancel.upsert_pending.get_untracked().is_none() {
+                    if ctx_cancel.upsert_pending.get_untracked().is_none()
+                        && !ctx_cancel.picking_directory.get_untracked()
+                    {
                         ctx_cancel.show_add_dialog.set(false);
                     }
                 }))
-                .child(if ctx.validate_result.get().is_some() {
-                    let ctx_validate = ctx.clone();
-                    btn_secondary(text("重新校验"), move || {
-                        ctx_validate.validate_add_dialog()
-                    })
-                } else {
-                    let ctx_validate = ctx.clone();
-                    btn_secondary(text("校验目录"), move || {
-                        ctx_validate.validate_add_dialog()
-                    })
-                })
                 .child(dynamic({
                     let ctx = ctx.clone();
                     move || -> Vec<AnyElement> {
+                        if ctx.picking_directory.get() {
+                            return vec![btn_secondary_disabled(text("校验目录")).into_element()];
+                        }
+                        if ctx.validate_result.get().is_some() {
+                            let ctx_validate = ctx.clone();
+                            vec![btn_secondary(text("重新校验"), move || {
+                                ctx_validate.validate_add_dialog()
+                            })
+                            .into_element()]
+                        } else {
+                            let ctx_validate = ctx.clone();
+                            vec![btn_secondary(text("校验目录"), move || {
+                                ctx_validate.validate_add_dialog()
+                            })
+                            .into_element()]
+                        }
+                    }
+                }))
+                .child(dynamic({
+                    let ctx = ctx.clone();
+                    move || -> Vec<AnyElement> {
+                        if ctx.picking_directory.get() {
+                            return vec![btn_primary_disabled(text("选择中…")).into_element()];
+                        }
                         if ctx.upsert_pending.get().is_some() {
                             return vec![btn_primary_disabled(text("正在保存…")).into_element()];
                         }

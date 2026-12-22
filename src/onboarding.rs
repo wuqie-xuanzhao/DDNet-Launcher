@@ -104,7 +104,7 @@ impl TourStop {
     pub fn body(self) -> &'static str {
         match self {
             TourStop::Home => "这里汇总当前默认客户端、运行状态与可用更新，点主按钮即可启动。",
-            TourStop::Clients => "扫描本机已有客户端、手动添加目录，或切换默认启动对象。",
+            TourStop::Clients => "扫描本机已有客户端、手动添加客户端，或切换默认启动对象。",
             TourStop::Updates => "检查更新、查看下载与校验进度、安装或回滚到旧版本。",
             TourStop::Settings => "调整网络路由、扫描范围、关闭行为和开机自启。",
         }

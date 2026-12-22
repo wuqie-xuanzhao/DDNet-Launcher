@@ -55,7 +55,7 @@ fn clients_header(ctx: &UiCtx) -> View {
                         .unwrap_or_else(|| "未设置".to_string());
                     vec![t_body(
                         format!(
-                            "已登记 {} 个客户端 · 默认启动：{}。扫描常见位置，或手动添加已有目录。",
+                            "已登记 {} 个客户端 · 默认启动：{}。扫描常见位置，或手动添加已有客户端。",
                             clients.len(),
                             default_name
                         ),
@@ -82,7 +82,7 @@ fn clients_actions(ctx: &UiCtx) -> AnyElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(btn_secondary(text("添加目录"), move || {
+                .child(btn_secondary(text("添加客户端"), move || {
                     ctx_add.open_add_dialog()
                 }))
                 .child(btn_primary(text("扫描本机"), move || {
@@ -197,7 +197,7 @@ fn empty_clients(ctx: &UiCtx) -> View {
         .child(t_title("还没有登记客户端", 21.0))
         .child(
             t_body(
-                "运行一次扫描只检查 Steam、各盘 Games 与用户 Downloads/Desktop/Documents 等常见位置（限深，不扫全盘）；也可以直接添加已有目录。",
+                "运行一次扫描只检查 Steam、各盘 Games 与用户 Downloads/Desktop/Documents 等常见位置（限深，不扫全盘）；也可以直接添加已有客户端。",
                 12.5,
             )
             .text_center(),
@@ -209,7 +209,7 @@ fn empty_clients(ctx: &UiCtx) -> View {
                 .items_center()
                 .gap_3()
                 .child(btn_primary(text("扫描本机"), move || ctx_scan.start_scan()))
-                .child(btn_secondary(text("添加目录"), move || {
+                .child(btn_secondary(text("添加客户端"), move || {
                     ctx_add.open_add_dialog()
                 }))
                 .child(btn_quiet(text("打开首次引导下载"), move || {

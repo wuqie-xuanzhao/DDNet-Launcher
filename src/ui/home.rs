@@ -407,8 +407,8 @@ fn quick_actions(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
                 ))
                 .child(quick_card(
                     Icon::FolderPlus,
-                    "添加客户端目录",
-                    "手动指定一个已有的 DDNet 目录。",
+                    "添加客户端",
+                    "选择或填写一个已有的 DDNet 客户端目录。",
                     move || ctx_add.open_add_dialog(),
                 )),
         )

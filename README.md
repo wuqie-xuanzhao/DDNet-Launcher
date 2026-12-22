@@ -22,7 +22,7 @@ DDNet Launcher 是面向 DDNet / QmClient 玩家的第三方桌面启动器与�
 - 语言：Rust 2021（workspace，MSRV 1.97）
 - 桌面 UI：`nsh`（纯 Rust，`nsh-platform-windows`，GPU/CPU 原生渲染）
 - 运行时：Tokio、Reqwest、Serde、SQLite（`rusqlite`）
-- 其他：`walkdir`（常见目录浅层扫描）、`pelite`（PE 版本信息解析）
+- 其他：`walkdir`（常见目录浅层扫描）、`pelite`（PE 版本信息解析）、`rfd`（Windows 原生文件夹选择器）
 - 任务入口：`Makefile`（PowerShell；`check-lint` 通过 Git Bash 运行统一门禁）
 
 ### 目录结构

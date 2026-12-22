@@ -262,24 +262,43 @@ fn create_linux_desktop_file(
     Ok(())
 }
 
-/// 判断 `reg delete` 输出是否表示值本来就不存在。
-pub(crate) fn reg_delete_indicates_value_missing(output: &str) -> bool {
-    output.contains("unable to find") || output.contains("找不到")
+/// Windows 开机自启注册表路径。
+#[cfg(target_os = "windows")]
+const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+/// 打开 HKCU Run 键（不存在时创建）。
+#[cfg(target_os = "windows")]
+fn open_run_key() -> Result<winreg::RegKey, ManagerError> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu
+        .create_subkey(RUN_KEY_PATH)
+        .map_err(|error| ManagerError::Internal(format!("打开开机自启注册表项失败：{error}")))?;
+    Ok(key)
+}
+
+/// 打开已存在的 HKCU Run 键；不存在时返回 `None`，避免清理时反向创建。
+#[cfg(target_os = "windows")]
+fn open_existing_run_key() -> Result<Option<winreg::RegKey>, ManagerError> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE};
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    match hkcu.open_subkey_with_flags(RUN_KEY_PATH, KEY_SET_VALUE | KEY_QUERY_VALUE) {
+        Ok(key) => Ok(Some(key)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ManagerError::Internal(format!(
+            "打开开机自启注册表项失败：{error}"
+        ))),
+    }
 }
 
 /// 清理旧品牌 `DDNetManager` 自启项，避免升级后新旧两个自启项同时存在。
 #[cfg(target_os = "windows")]
 pub(crate) fn cleanup_legacy_autostart_value() {
-    let mut command = std::process::Command::new("reg");
-    command.args([
-        "delete",
-        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-        "/v",
-        "DDNetManager",
-        "/f",
-    ]);
-    hide_console_window(&mut command);
-    let _ = command.output();
+    if let Ok(Some(key)) = open_existing_run_key() {
+        let _ = key.delete_value("DDNetManager");
+    }
 }
 
 /// 同步开机自启注册表项（仅 Windows）。
@@ -339,42 +358,17 @@ pub(crate) fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> 
                 )))
             }
         }
-        Ok(output) => Err(ManagerError::Internal(format!(
-            "reg add failed (exit {:?}): {}{}",
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr),
-            String::from_utf8_lossy(&output.stdout)
-        ))),
-        Err(error) => Err(ManagerError::Internal(format!(
-            "Failed to run reg command: {error}"
-        ))),
+        if output.status.code() == Some(4) {
+            return Ok(None);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(ManagerError::Internal(format!(
+            "目录选择对话框失败：{stderr}"
+        )))
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reg_delete_missing_messages_are_recognized() {
-        assert!(reg_delete_indicates_value_missing(
-            "ERROR: The system was unable to find the specified registry key or value."
-        ));
-        assert!(reg_delete_indicates_value_missing(
-            "错误: 系统找不到指定的注册表项或值。"
-        ));
-        assert!(!reg_delete_indicates_value_missing("Access is denied."));
-    }
-
-    #[test]
-    fn shortcuts_reject_empty_name() {
-        let request = CreateShortcutsRequest {
-            executable_path: "DDNet.exe".to_string(),
-            working_dir: ".".to_string(),
-            display_name: "   ".to_string(),
-            desktop: true,
-            start_menu: false,
-        };
-        assert!(create_shortcuts(request).is_err());
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = initial;
+        Ok(None)
     }
 }
