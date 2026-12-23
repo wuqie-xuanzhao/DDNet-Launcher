@@ -34,6 +34,8 @@ pub(crate) enum Icon {
     Maximize,
     /// 关闭。
     Close,
+    /// 电源（退出）。
+    Power,
 }
 
 impl Icon {
@@ -80,6 +82,9 @@ impl Icon {
             }
             Icon::Close => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg>"##
+            }
+            Icon::Power => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2v8.4"/><path d="M6.6 6.4a7.6 7.6 0 1 0 10.8 0"/></svg>"##
             }
         }
     }

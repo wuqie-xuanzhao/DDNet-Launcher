@@ -11,7 +11,6 @@ pub(crate) fn fatal_view(message: String) -> View {
         .flex_col()
         .items_center()
         .justify_center()
-        .bg(BG)
         .child(
             panel()
                 .bg(POPUP)

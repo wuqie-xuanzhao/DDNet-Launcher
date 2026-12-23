@@ -16,6 +16,7 @@ mod state;
 mod theme;
 mod titlebar;
 mod tour;
+mod tray;
 mod updates;
 mod window_ops;
 
@@ -29,7 +30,7 @@ pub fn run() {
         app_id: "com.ddnet.launcher".to_string(),
         title: "DDNet Launcher".to_string(),
         size: (1280, 720),
-        transparent: false,
+        transparent: true,
         appearance: Appearance::Dark,
         ..AppOptions::default()
     };

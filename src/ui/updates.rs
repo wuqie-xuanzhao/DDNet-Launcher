@@ -18,9 +18,9 @@ pub(crate) fn updates_page(ctx: &UiCtx) -> View {
         .size_full()
         .flex()
         .flex_col()
-        .px(px(32.0))
-        .pt(px(28.0))
-        .pb(px(22.0))
+        .px(px(34.0))
+        .pt(px(30.0))
+        .pb(px(24.0))
         .gap(px(18.0))
         .child(
             view()

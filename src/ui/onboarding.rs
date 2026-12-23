@@ -29,14 +29,16 @@ fn complete_onboarding(ctx: &UiCtx) {
 /// 引导内容区域视图。
 pub(crate) fn onboarding_view(ctx: &UiCtx) -> View {
     let ctx = ctx.clone();
-    let enter = ctx.page_enter;
-    let slide = enter.interpolate(&[0.0, 1.0], &[MOTION_SLIDE, 0.0]);
+    let slide = ctx.page_slide;
+    // 页面入场仅绑定纯平移，命中 nsh 原生运动缓存。
+    let ctx_clip = ctx.clone();
     view()
         .size_full()
         .flex()
-        .bg(BG)
-        .bind_opacity(&enter)
         .bind_translate_y(&slide)
+        .clip_path(move || ctx_clip.boot_main_clip.get())
+        .transition_clip_path()
+        .ease_spring(paced(spring_unroll()))
         .child(dynamic(move || -> Vec<AnyElement> {
             let step = ctx.launcher.get().onboarding_step;
             let page = match step {
@@ -70,7 +72,7 @@ fn onboarding_rail(progress: Option<usize>) -> View {
                 } else if done {
                     CYAN
                 } else {
-                    rgba(0xffffff1f)
+                    PANEL_HOVER
                 }),
         );
     }
@@ -89,6 +91,7 @@ fn onboarding_rail(progress: Option<usize>) -> View {
         .px(px(8.0))
         .gap(px(10.0))
         .shadow_lg()
+        .window_drag(true)
         .child(logo_mark(38.0))
         .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
         .child(
@@ -117,7 +120,6 @@ pub(crate) fn onboarding_frame(
         .size_full()
         .flex()
         .flex_row()
-        .bg(BG)
         .p(px(SHELL_PADDING))
         .gap(px(CONTENT_GAP))
         .child(onboarding_rail(progress))
@@ -138,7 +140,6 @@ pub(crate) fn onboarding_frame(
                 .pt(px(30.0))
                 .pb(px(26.0))
                 .gap(px(18.0))
-                .child(ambient_dots())
                 .child(frame_step(progress, badge_text))
                 .child(
                     view()
@@ -498,15 +499,12 @@ fn farewell_view(ctx: &UiCtx) -> View {
         .size_full()
         .flex()
         .flex_row()
-        .bg(BG)
         .p(px(SHELL_PADDING))
         .gap(px(CONTENT_GAP))
         .child(onboarding_rail(Some(3)))
         .child(
             view()
                 .flex()
-                .items_center()
-                .justify_center()
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
@@ -516,7 +514,8 @@ fn farewell_view(ctx: &UiCtx) -> View {
                 .border_1()
                 .border_color(BORDER)
                 .rounded_3xl()
-                .child(ambient_dots())
+                .items_center()
+                .justify_center()
                 .child(
                     view()
                         .flex()

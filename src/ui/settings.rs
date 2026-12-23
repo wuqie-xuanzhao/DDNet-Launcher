@@ -14,9 +14,9 @@ pub(crate) fn settings_page(ctx: &UiCtx) -> View {
         .size_full()
         .flex()
         .flex_col()
-        .px(px(32.0))
-        .pt(px(28.0))
-        .pb(px(22.0))
+        .px(px(34.0))
+        .pt(px(30.0))
+        .pb(px(24.0))
         .gap(px(18.0))
         .child(
             view()
@@ -421,7 +421,7 @@ fn launch_section(ctx: &UiCtx) -> View {
                     }),
                 ),
                 (
-                    "最小化到后台",
+                    "最小化到托盘",
                     behavior == "minimize_to_tray" || behavior == "minimize",
                     Box::new(move || {
                         update_draft(&ctx_min, |draft| {
@@ -440,7 +440,7 @@ fn launch_section(ctx: &UiCtx) -> View {
         .w_full()
         .child(field_block(
             "关闭主窗口时",
-            "选择关闭按钮的行为；首次引导阶段会直接退出并保留当前引导进度。",
+            "「最小化到托盘」会隐藏主窗口并只保留系统托盘图标；首次引导阶段会直接退出并保留当前引导进度。",
             close_mode_row,
         ))
         .child(dynamic({
@@ -806,6 +806,10 @@ fn about_section(ctx: &UiCtx) -> View {
                                         paths::data_root().to_string_lossy().replace('\\', "/"),
                                         paths::cache_root().to_string_lossy().replace('\\', "/")
                                     ),
+                                    10.5,
+                                ))
+                                .child(t_dim(
+                                    "界面字体使用 MiSans（© 北京小米移动软件有限公司 / 汉仪字库）；许可证见 assets/fonts/MiSans-LICENSE.txt。",
                                     10.5,
                                 )),
                         ),

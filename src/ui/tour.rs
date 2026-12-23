@@ -16,7 +16,6 @@ pub(crate) fn tour_view(ctx: &UiCtx) -> View {
         .flex()
         .flex_row()
         .relative()
-        .bg(BG)
         .p(px(SHELL_PADDING))
         .gap(px(CONTENT_GAP))
         .child(sidebar)

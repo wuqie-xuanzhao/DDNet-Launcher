@@ -50,7 +50,7 @@ make check-lint-fix # 自动执行 cargo fmt 后运行门禁
 make clean          # cargo clean，并清理 .nsh
 ```
 
-Windows 环境需要可用的 Bash（Git Bash、WSL Bash 或 PATH 中的 `bash`）来运行 `check-lint`。`Makefile` 使用 `powershell.exe` 作为 shell，这是 Windows 优先项目的明确约束。
+Windows 环境需要可用的 Bash（Git Bash、WSL Bash 或 PATH 中的 `bash`）以及 PowerShell 7（`pwsh`）来运行 `check-lint`。`Makefile` 使用 `pwsh.exe` 作为 shell，这是 Windows 优先项目的明确约束。
 
 ### 默认验收入口
 
@@ -118,11 +118,12 @@ DDNet-Launcher/
 ### nsh 界面约束
 
 - 主窗口在 `AppRoot` 中以 `window()` 元素声明，使用 `WindowFrameStyle::None`、`TitleBarStyle::Hidden`、`TitleBarControls::App` 和自定义标题栏。
-- 标题栏拖拽：窗口空白区域由根节点 `window_drag(true)` 负责，交互控件显式 `window_drag(false)`；最小化/最大化使用 `window_control(WindowControl::...)`；缩放热区使用 `window_resize(ResizeEdge::...)`；窗口控制悬浮在内容面板右上角。
+- 标题栏拖拽：根节点 `window_drag(false)`，仅左侧菜单栏（外层容器 `window_drag(true)`）与右侧面板顶部 28pt 热区（`titlebar::panel_drag_region`）允许拖动，交互控件显式 `window_drag(false)`；最小化/最大化使用 `window_control(WindowControl::...)`；缩放热区使用 `window_resize(ResizeEdge::...)`；窗口控制悬浮在内容面板右上角。
+- 托盘与后台：nsh 托盘仅提供原生菜单，无自定义样式能力；因此右键菜单通过子类化主窗口过程截获 `WM_NSH_TRAY` 的上下文消息，用 nsh `WindowKind::Popup` 自绘紧凑圆角菜单（需 `nsh.json` 的 `capabilities.windows`）；「最小化到托盘」隐藏主窗口（`SW_HIDE`）只留托盘图标，主窗口句柄需缓存，避免误选 nsh 隐形宿主窗口。
 - 主题色、字体、通用控件与动效常量集中在 `src/ui/theme.rs`，页面不要散落魔法色值；图标统一使用 `src/ui/icons.rs` 的圆角粗线 SVG（24 视口、约 2.2 描边、圆头圆角），不要回退到字体符号。
-- 界面风格：暗黑工作台（参考 PCL-Living-Fork）；中性近黑画布 `#0f1012`、浮层面板 `#17181b`、卡片 `#1d1f23`，主强调色为近白 `#e9e9ec`（主按钮/选中项），cyan `#41f2ff` 仅用于进度、开关与状态强调；字体族优先 Bahnschrift / Segoe UI / Cascadia Mono。
+- 界面风格：暗黑工作台（参考 PCL-Living-Fork）；透明窗口不铺整窗外层底色，左右两块独立圆角 `SURFACE #17181b` 面板悬浮在桌面之上，卡片 `#1d1f23`，主强调色为近白 `#e9e9ec`（主按钮/选中项），cyan `#41f2ff` 仅用于进度、开关与状态强调；字体族优先 Bahnschrift / Segoe UI / Cascadia Mono。
 - 动效规范：悬停/按压 140ms ease-out，开关与分段滑块 200ms ease-out，页面/引导步骤 240ms 淡入并上移 10pt，弹窗/Toast 180ms 淡入（弹窗轻微缩放）；新增交互必须复用这些常量与过渡。
-- 启动即显示界面，不设启动画面或启动进度条；首次引导或主界面在首帧直接呈现，后端快照到达后增量刷新。
+- 启动不设启动画面或进度 HUD：首次引导或主界面在首帧直接呈现，后端快照到达后增量刷新；主窗口通过 `restore_bounds(true)` 记住上次位置与尺寸。
 - 窗口默认内容尺寸 1280×720，最小 1024×640；保持无边框自定义标题栏和全局交互反馈。
 - 修改 `AppRoot`、窗口属性、弹窗层、标题栏或事件循环时，必须实际启动应用验证窗口可见、可交互、可关闭/最小化，并且不弹终端。
 - 系统集成（文件对话框、通知、托盘、Shell、注册表、DPI 等）优先使用成熟 crate 或系统正式 API；禁止用 PowerShell/WinForms 脚本、临时进程或手写底层包装代替，除非确实没有可用封装并注明原因。

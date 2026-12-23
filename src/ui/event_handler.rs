@@ -187,7 +187,7 @@ impl UiCtx {
                         self.notify(ToastTone::Success, format!("已启动 {name}。"));
                         let settings = self.snapshot.get_untracked().settings;
                         if settings.close_panel_after_launch {
-                            super::window_ops::minimize_main_window();
+                            self.hide_to_tray_with_animation();
                         }
                     }
                     Err(error) => self.notify(ToastTone::Error, format!("启动失败：{error}")),

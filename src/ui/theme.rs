@@ -2,24 +2,54 @@
 
 use super::icons::{icon, Icon};
 use nsh_core::element::input;
+use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 /// 动效规范：悬停/按压反馈时长（毫秒）。
 pub(crate) const MOTION_FAST: f32 = 140.0;
 /// 动效规范：开关、分段滑块等状态切换时长（毫秒）。
 pub(crate) const MOTION_BASE: f32 = 200.0;
-/// 动效规范：页面与引导步骤切换时长（毫秒）。
-pub(crate) const MOTION_PAGE: f32 = 240.0;
-/// 动效规范：弹窗与提示条入场时长（毫秒）。
-pub(crate) const MOTION_OVERLAY: f32 = 180.0;
 /// 动效规范：页面进入时的纵向位移（点）。
 pub(crate) const MOTION_SLIDE: f32 = 10.0;
+/// 退出出场动画时长（毫秒）。
+pub(crate) const MOTION_EXIT: f32 = 260.0;
+/// 退出出场时的纵向位移（点）。
+pub(crate) const MOTION_EXIT_SLIDE: f32 = 48.0;
+/// 启动入场：左侧导航轴淡入时长（毫秒）；淡入完成后右侧主面板才开始展开。
+pub(crate) const BOOT_SIDE_FADE_MS: f32 = 220.0;
+/// 启动入场：右侧主面板起始横向偏移（逻辑点），左侧轴淡入后从左向右展开。
+pub(crate) const BOOT_MAIN_TRAVEL: f32 = 32.0;
 
-/// 应用主背景（窗口画布）。
-pub(crate) const BG: Rgba = rgb(0x0f1012);
+/// 弹簧动效：面板、页面等空间入场（响应 400ms，临界阻尼无回弹，对齐 PCL 动效 token）。
+pub(crate) fn spring_spatial() -> Spring {
+    Spring::new(400.0).damping_ratio(1.0)
+}
+
+/// 弹簧动效：启动卷轴从左向右展开（响应 420ms、阻尼比 0.9，轻微越过目标边缘后收住）。
+pub(crate) fn spring_unroll() -> Spring {
+    Spring::new(420.0).damping_ratio(0.9)
+}
+
+/// 弹簧动效：弹窗、Toast 等小面积显示（响应 220ms，临界阻尼无回弹）。
+pub(crate) fn spring_reveal() -> Spring {
+    Spring::new(220.0).damping_ratio(1.0)
+}
+
+/// 是否允许播放动效；系统开启“减少动态效果”时直接落到终态。
+pub(crate) fn motion_enabled() -> bool {
+    !reduce_motion()
+}
+
+/// 让弹簧按实际显示器刷新率运行，顶满刷新周期而不额外限帧。
+pub(crate) fn paced(spring: Spring) -> Spring {
+    match super::window_ops::animation_frame_rate() {
+        Some(hz) => spring.frame_rate(hz),
+        None => spring,
+    }
+}
 /// 更深一层的背景（输入框、进度槽、分段轨道）。
 pub(crate) const BG_DEEP: Rgba = rgb(0x0b0c0e);
-/// 浮层容器背景（侧栏、内容面板）。
+/// 左右独立圆角面板背景（左侧导航面板与右侧内容背景板）。
 pub(crate) const SURFACE: Rgba = rgb(0x17181b);
 /// 卡片背景。
 pub(crate) const PANEL: Rgba = rgb(0x1d1f23);
@@ -67,9 +97,9 @@ pub(crate) const RED_TINT: Rgba = rgba(0xff8a801f);
 pub(crate) const OVERLAY: Rgba = rgba(0x040506c4);
 
 /// 标题字体。
-pub(crate) const FONT_DISPLAY: &str = "Bahnschrift";
+pub(crate) const FONT_DISPLAY: &str = "MiSans";
 /// 正文字体。
-pub(crate) const FONT_BODY: &str = "Segoe UI";
+pub(crate) const FONT_BODY: &str = "MiSans";
 /// 等宽字体。
 pub(crate) const FONT_MONO: &str = "Cascadia Mono";
 
@@ -115,25 +145,22 @@ pub(crate) fn t_mono(content: impl IntoReactive<SharedString>, size: f32) -> Tex
         .text_color(TEXT_SOFT)
 }
 
-/// 品牌图形标。
+/// 品牌图形标：白色圆角底 + 深色小猫（assets/icon.svg）。
+pub(crate) fn brand_mark(size: f32) -> Svg {
+    svg(ImageSrc::svg_markup(include_str!("../../assets/icon.svg")))
+        .w(px(size))
+        .h(px(size))
+}
+
+/// 品牌图形标容器。
 pub(crate) fn logo_mark(size: f32) -> View {
-    let font = size * 0.36;
     view()
         .flex()
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(size * 0.28))
-        .bg(CYAN)
-        .child(
-            text("DD")
-                .font_family(FONT_DISPLAY)
-                .font_weight(FontWeight::BLACK)
-                .text_size(px(font))
-                .text_color(INK),
-        )
+        .child(brand_mark(size))
 }
-
 /// 卡片容器。
 pub(crate) fn panel() -> View {
     view()
@@ -144,7 +171,6 @@ pub(crate) fn panel() -> View {
         .border_color(BORDER)
         .rounded_2xl()
 }
-
 /// 近白实心胶囊主按钮。
 pub(crate) fn btn_primary<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> View {
     view()
@@ -513,47 +539,6 @@ pub(crate) fn text_area(
         .font_family(FONT_MONO)
         .window_drag(false)
         .on_change(move |text: &str| on_change(text.to_string()))
-}
-
-/// 内容面板上的静态星点装饰，不拦截指针事件。
-pub(crate) fn ambient_dots() -> View {
-    const DOTS: [(f32, f32, f32, u32); 14] = [
-        (0.11, 0.16, 3.0, 0x24),
-        (0.28, 0.09, 2.0, 0x1c),
-        (0.47, 0.2, 2.0, 0x1a),
-        (0.67, 0.1, 3.0, 0x22),
-        (0.86, 0.17, 2.0, 0x1c),
-        (0.93, 0.36, 3.0, 0x20),
-        (0.16, 0.45, 2.0, 0x18),
-        (0.39, 0.58, 2.0, 0x18),
-        (0.58, 0.42, 3.0, 0x20),
-        (0.78, 0.56, 2.0, 0x1a),
-        (0.08, 0.76, 3.0, 0x22),
-        (0.31, 0.85, 2.0, 0x1a),
-        (0.61, 0.8, 3.0, 0x22),
-        (0.9, 0.84, 2.0, 0x1c),
-    ];
-    let mut dots = Vec::new();
-    for (x, y, size, alpha) in DOTS {
-        dots.push(
-            view()
-                .absolute()
-                .left(relative(x))
-                .top(relative(y))
-                .size(px(size))
-                .rounded_full()
-                .bg(rgba(0xffffff00 | alpha))
-                .into_element(),
-        );
-    }
-    view()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .pointer_events(PointerEvents::None)
-        .children(dots)
 }
 
 /// 人类可读的字节数。

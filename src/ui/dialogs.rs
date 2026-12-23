@@ -1,9 +1,11 @@
 //! 全局弹窗与提示条：添加客户端、移除确认、回滚确认、关闭确认与 Toast。
 
 use super::backend_bridge::BackendRequest;
-use super::state::{Toast, ToastTone, UiCtx};
+use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
+use super::state::{Toast, ToastTone, UiCtx, UiPhase};
 use super::theme::*;
 use nsh_core::prelude::*;
+use std::rc::Rc;
 
 /// 挂在应用根节点最上层。
 pub(crate) fn overlay_layer(ctx: &UiCtx) -> View {
@@ -122,6 +124,49 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
 fn modal_backdrop(ctx: &UiCtx, content: View, on_backdrop: impl Fn() + 'static) -> View {
     let enter = ctx.modal_enter;
     let scale = enter.interpolate(&[0.0, 1.0], &[0.97, 1.0]);
+    let callback: Rc<dyn Fn()> = Rc::new(on_backdrop);
+    // 遮罩按实际渲染的独立面板形状裁剪：左导航与右内容各自圆角，不覆盖透明外边距与圆角外区域。
+    let backdrop = if ctx.phase.get() == UiPhase::Main {
+        let left_cb = callback.clone();
+        let right_cb = callback.clone();
+        view()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .bottom(px(0.0))
+            .p(px(SHELL_PADDING))
+            .flex()
+            .flex_row()
+            .gap(px(CONTENT_GAP))
+            .pointer_events(PointerEvents::BoxNone)
+            .child(
+                view()
+                    .w(px(SIDEBAR_WIDTH))
+                    .h_full()
+                    .rounded_3xl()
+                    .bg(OVERLAY)
+                    .on_press(move || left_cb()),
+            )
+            .child(
+                view()
+                    .flex_1()
+                    .h_full()
+                    .rounded_3xl()
+                    .bg(OVERLAY)
+                    .on_press(move || right_cb()),
+            )
+    } else {
+        let cb = callback.clone();
+        view()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .bottom(px(0.0))
+            .bg(OVERLAY)
+            .on_press(move || cb())
+    };
     view()
         .absolute()
         .top(px(0.0))
@@ -132,17 +177,7 @@ fn modal_backdrop(ctx: &UiCtx, content: View, on_backdrop: impl Fn() + 'static) 
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            view()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .bottom(px(0.0))
-                .bg(OVERLAY)
-                .on_press(on_backdrop)
-                .bind_opacity(&enter),
-        )
+        .child(backdrop)
         .child(
             view()
                 .relative()
@@ -554,7 +589,7 @@ fn close_dialog(ctx: &UiCtx) -> View {
         .child(dialog_header("关闭启动器"))
         .child(t_title("要退出启动器吗？", 21.0))
         .child(t_body(
-            "当前关闭行为设为「每次询问」。可以最小化到后台保留运行中的监控，也可以直接退出。",
+            "当前关闭行为设为「每次询问」。可以隐藏到系统托盘仅保留托盘图标继续运行，也可以直接退出。",
             13.0,
         ))
         .child(
@@ -568,13 +603,13 @@ fn close_dialog(ctx: &UiCtx) -> View {
                 .child(btn_quiet(text("取消"), move || {
                     ctx_cancel.close_confirm.set(false)
                 }))
-                .child(btn_secondary(text("最小化到后台"), move || {
+                .child(btn_secondary(text("最小化到托盘"), move || {
                     ctx_min.close_confirm.set(false);
-                    super::window_ops::minimize_main_window();
+                    ctx_min.hide_to_tray_with_animation();
                 }))
                 .child(btn_danger(text("退出启动器"), move || {
                     ctx_exit.close_confirm.set(false);
-                    super::window_ops::quit_app();
+                    ctx_exit.quit_with_animation();
                 })),
         )
 }

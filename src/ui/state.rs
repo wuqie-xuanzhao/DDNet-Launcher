@@ -16,6 +16,8 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
+mod motion;
+
 /// 顶层阶段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UiPhase {
@@ -25,6 +27,36 @@ pub(crate) enum UiPhase {
     Main,
     /// 后端初始化失败。
     Fatal,
+}
+
+thread_local! {
+    /// 当前 UI 线程的活动上下文，供托盘退出等无 ctx 入口播放出场动画。
+    static ACTIVE_CTX: RefCell<Option<UiCtx>> = const { RefCell::new(None) };
+}
+
+/// 注册当前 UI 上下文，供托盘等入口触发退出动画。
+pub(crate) fn register_active_ctx(ctx: UiCtx) {
+    ACTIVE_CTX.with(|slot| *slot.borrow_mut() = Some(ctx));
+}
+
+/// 播放退出动画后退出应用；没有活动上下文时直接退出。
+pub(crate) fn quit_active_app() {
+    let ctx = ACTIVE_CTX.with(|slot| slot.borrow().clone());
+    if let Some(ctx) = ctx {
+        ctx.quit_with_animation();
+    } else {
+        super::window_ops::quit_app();
+    }
+}
+
+/// 从托盘或任务栏恢复主窗口；隐藏/最小化时播放展开动画。
+pub(crate) fn show_active_window() {
+    let ctx = ACTIVE_CTX.with(|slot| slot.borrow().clone());
+    if let Some(ctx) = ctx {
+        ctx.restore_window_with_animation();
+    } else {
+        super::window_ops::show_main_window();
+    }
 }
 
 /// 主界面页面。
@@ -336,6 +368,8 @@ fn parse_optional_u64(text: &str, label: &str, minimum: u64) -> Result<Option<u6
     Ok(Some(value))
 }
 
+pub(crate) use motion::BootParticle;
+
 /// UI 上下文：所有信号与后端请求入口。
 #[derive(Clone)]
 pub(crate) struct UiCtx {
@@ -425,14 +459,43 @@ pub(crate) struct UiCtx {
     pub channel: Signal<String>,
     /// 引导页昵称输入。
     pub profile_name: Signal<String>,
-    /// 页面/引导步骤进入动画（0 → 1）。
-    pub page_enter: AnimatedValue,
+    /// 页面/引导步骤入场位移（逻辑点，正值起始，弹簧归零）。
+    pub page_slide: AnimatedValue,
     /// 弹窗进入动画（0 → 1）。
     pub modal_enter: AnimatedValue,
     /// Toast 进入动画（0 → 1）。
     pub toast_enter: AnimatedValue,
+    /// 启动入场：左侧导航轴淡入进度（0 → 1，淡入完成后右侧主面板再展开）。
+    pub boot_side_alpha: AnimatedValue,
+    /// 右侧主面板入场横向位移（逻辑点，负值起始，弹簧归零，跟随左侧从左向右滑入）。
+    pub boot_main: AnimatedValue,
+    /// 启动卷轴：右侧主面板从左向右展开的裁剪形状。
+    pub boot_main_clip: Signal<nsh_core::ClipInset>,
+    /// 卷轴入场光点粒子集。
+    pub boot_particles: Vec<BootParticle>,
+    /// 退出出场动画进度（0 → 1）。
+    pub exit_progress: AnimatedValue,
+    /// 窗口最小化/恢复只做纯平移，命中 nsh 运动缓存保持高刷新率。
+    /// 最小化/恢复动画：横向位移（逻辑点）。
+    pub motion_dx: AnimatedValue,
+    /// 最小化/恢复动画：纵向位移（逻辑点）。
+    pub motion_dy: AnimatedValue,
+    /// 是否正在播放最小化/恢复动画。
+    pub motion_busy: Signal<bool>,
+    /// 窗口收起/展开动画代次；新动画开启后旧定时器自动失效，支持随时打断。
+    pub motion_gen: Stored<u64>,
+    /// 是否正在播放退出/隐藏动画，避免重复触发。
+    pub exiting: Signal<bool>,
     /// 是否已收到首个后端快照。
     pub snapshot_seen: Stored<bool>,
+    /// 主窗口生命周期动效钩子是否已安装。
+    pub window_hooks: Stored<bool>,
+    /// 应用根所有者：定时器挂在其下，不随弹窗/页面子树销毁而取消。
+    pub root_owner: Owner,
+    /// 启动卷轴是否已播放或已落定（等到主窗口首次可见且获得焦点再播放，避免后台启动时耗掉动画）。
+    pub boot_started: Stored<bool>,
+    /// 启动等待代次：可见但未获焦点时延迟落定，窗口状态变化会取消旧回退。
+    pub boot_wait_gen: Stored<u32>,
 }
 
 impl UiCtx {
@@ -443,6 +506,7 @@ impl UiCtx {
         let default_target = paths::default_ddnet_client_dir()
             .to_string_lossy()
             .replace('\\', "/");
+        let (boot_side_alpha, boot_main, boot_main_clip, boot_particles) = motion::initial_boot();
         let ctx = Self {
             tx,
             phase: signal(UiPhase::Main),
@@ -487,10 +551,24 @@ impl UiCtx {
             prepare_target_touched: signal(false),
             channel: signal("stable".to_string()),
             profile_name: signal(initial_name),
-            page_enter: animated_value(1.0),
+            page_slide: animated_value(0.0),
             modal_enter: animated_value(1.0),
             toast_enter: animated_value(1.0),
+            boot_side_alpha,
+            boot_main,
+            boot_main_clip: signal(boot_main_clip),
+            boot_particles,
+            exit_progress: animated_value(0.0),
+            motion_dx: animated_value(0.0),
+            motion_dy: animated_value(0.0),
+            motion_busy: signal(false),
+            motion_gen: stored(0),
+            exiting: signal(false),
             snapshot_seen: stored(false),
+            window_hooks: stored(false),
+            root_owner: Owner::current(),
+            boot_started: stored(false),
+            boot_wait_gen: stored(0),
         };
         (ctx, Rc::new(RefCell::new(rx)))
     }
@@ -512,19 +590,6 @@ impl UiCtx {
         self.request(BackendRequest::RefreshSnapshot);
     }
 
-    /// 显示提示条。
-    pub fn notify(&self, tone: ToastTone, message: impl Into<String>) {
-        self.toast.set(Some(Toast {
-            message: message.into(),
-            tone,
-        }));
-        self.toast_at.with(|slot| *slot = Some(Instant::now()));
-        self.toast_enter.set(0.0);
-        let _ = self
-            .toast_enter
-            .timing(1.0, super::theme::MOTION_OVERLAY, Easing::EaseOut);
-    }
-
     /// 切换主页面并播放入场动画。
     pub fn go_to_page(&self, page: Page) {
         if self.page.get_untracked() == page {
@@ -532,22 +597,6 @@ impl UiCtx {
         }
         self.page.set(page);
         self.play_page_enter();
-    }
-
-    /// 播放页面/引导步骤入场动画。
-    pub fn play_page_enter(&self) {
-        self.page_enter.set(0.0);
-        let _ = self
-            .page_enter
-            .timing(1.0, super::theme::MOTION_PAGE, Easing::EaseOut);
-    }
-
-    /// 播放弹窗入场动画。
-    pub fn play_modal_enter(&self) {
-        self.modal_enter.set(0.0);
-        let _ = self
-            .modal_enter
-            .timing(1.0, super::theme::MOTION_OVERLAY, Easing::EaseOut);
     }
 
     /// 更新并立即持久化启动器状态。
@@ -900,7 +949,7 @@ impl UiCtx {
     /// 点击标题栏关闭按钮时按设置处理。
     pub fn request_close(&self) {
         if self.phase.get_untracked() != UiPhase::Main {
-            super::window_ops::quit_app();
+            self.quit_with_animation();
             return;
         }
         let behavior = self
@@ -911,13 +960,13 @@ impl UiCtx {
             .to_ascii_lowercase();
         match behavior.as_str() {
             "minimize" | "minimize_to_tray" | "tray" => {
-                super::window_ops::minimize_main_window();
+                self.hide_to_tray_with_animation();
             }
             "ask" => {
                 self.close_confirm.set(true);
                 self.play_modal_enter();
             }
-            _ => super::window_ops::quit_app(),
+            _ => self.quit_with_animation(),
         }
     }
 }

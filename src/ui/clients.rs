@@ -14,9 +14,9 @@ pub(crate) fn clients_page(ctx: &UiCtx) -> View {
         .size_full()
         .flex()
         .flex_col()
-        .px(px(32.0))
-        .pt(px(28.0))
-        .pb(px(22.0))
+        .px(px(34.0))
+        .pt(px(30.0))
+        .pb(px(24.0))
         .gap(px(18.0))
         .child(clients_header(ctx))
         .child(
@@ -111,7 +111,7 @@ fn clients_body(ctx: &UiCtx) -> View {
     view()
         .flex()
         .flex_col()
-        .gap_3()
+        .gap(px(14.0))
         .w_full()
         .pb(px(12.0))
         .children(items)
@@ -226,10 +226,10 @@ fn client_card(ctx: &UiCtx, client: &ClientInstallation) -> View {
     let healthy = client.health == ClientHealth::Ok;
     panel()
         .w_full()
-        .p(px(20.0))
+        .p(px(18.0))
         .gap(px(12.0))
         .border_color(if client.is_default {
-            rgba(0xffffff3d)
+            BORDER_STRONG
         } else {
             BORDER
         })
@@ -260,9 +260,9 @@ fn client_avatar(client: &ClientInstallation) -> View {
         .flex()
         .items_center()
         .justify_center()
-        .size(px(50.0))
+        .size(px(52.0))
         .flex_shrink_0()
-        .rounded_2xl()
+        .rounded(px(18.0))
         .bg(if client.is_default { ACCENT } else { PANEL_ALT })
         .child(
             text(initial)
@@ -290,7 +290,7 @@ fn client_summary(client: &ClientInstallation) -> View {
                 .gap_2()
                 .child(t_title(client.display_name.clone(), 18.0))
                 .child(if client.is_default {
-                    badge("默认", INK, ACCENT).into_element()
+                    badge("默认", INK, CYAN).into_element()
                 } else {
                     view().into_element()
                 })
@@ -299,9 +299,7 @@ fn client_summary(client: &ClientInstallation) -> View {
                     format!("v{}", client.version.as_deref().unwrap_or("未知")),
                     TEXT_SOFT,
                     PANEL_ALT,
-                ))
-                .child(badge(confidence, TEXT_SOFT, PANEL_ALT))
-                .child(badge(source, MUTED, PANEL_ALT)),
+                )),
         )
         .child(
             view()
@@ -323,9 +321,20 @@ fn client_summary(client: &ClientInstallation) -> View {
                 ),
         )
         .child(
-            t_dim(format!("可执行文件：{}", client.executable_path), 11.0)
-                .number_of_lines(1u32)
-                .truncate(),
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .w_full()
+                .child(
+                    t_dim(format!("可执行文件：{}", client.executable_path), 11.0)
+                        .number_of_lines(1u32)
+                        .truncate()
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
+                .child(t_dim(format!("{confidence} · {source}"), 10.5).flex_shrink_0()),
         )
 }
 

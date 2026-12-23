@@ -1,7 +1,7 @@
 //! 悬浮窗口控制：右上角拟态玻璃胶囊与关闭确认。
 
 use super::icons::{icon, Icon};
-use super::shell::SHELL_PADDING;
+use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
 use super::state::UiCtx;
 use super::theme::*;
 use nsh_core::desktop::WindowControl;
@@ -9,16 +9,33 @@ use nsh_core::prelude::*;
 
 /// 顶部可交互区域高度。
 pub(crate) const TITLE_BAR_HEIGHT: f32 = 40.0;
+/// 右侧面板顶部窗口拖拽热区高度：覆盖面板顶部留白，避开下方 30pt 起始的页面标题与操作控件。
+const PANEL_DRAG_HEIGHT: f32 = 28.0;
 /// 四边缩放热区厚度：覆盖窗口四周透明留白，并压住可见面板边缘 3pt。
 const RESIZE_EDGE_THICKNESS: f32 = SHELL_PADDING + 3.0;
 /// 四角缩放热区边长：从窗口外沿覆盖到面板 24pt 圆角弧线的内侧，
 /// 与四边热区（17pt）一起完整覆盖面板圆角且不侵入面板内部控件。
 const RESIZE_CORNER_SIZE: f32 = 28.0;
 
+/// 右侧面板顶部窗口拖拽热区（挂载在窗口内容根层）。
+/// 只覆盖右侧面板上方留白，不拦截页面标题与顶部操作控件；层级低于窗口控制、缩放热区与弹窗层。
+pub(crate) fn panel_drag_region() -> View {
+    let left = SHELL_PADDING + SIDEBAR_WIDTH + CONTENT_GAP;
+    view()
+        .absolute()
+        .top(px(SHELL_PADDING))
+        .left(px(left))
+        .right(px(SHELL_PADDING))
+        .h(px(PANEL_DRAG_HEIGHT))
+        .z_index(110)
+        .window_drag(true)
+}
+
 /// 渲染悬浮在内容面板右上角的窗口控制组。
 pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
     let ctx_close = ctx.clone();
     let ctx_fatal = ctx.clone();
+    let ctx_min = ctx.clone();
     view()
         .absolute()
         .top(px(0.0))
@@ -42,10 +59,25 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
                 .border_color(BORDER)
                 .shadow_lg()
                 .window_drag(false)
-                .child(window_control_button(
-                    Icon::Minimize,
-                    WindowControl::Minimize,
-                ))
+                .child(
+                    view()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(40.0))
+                        .h(px(30.0))
+                        .rounded_xl()
+                        .window_drag(false)
+                        .on_press(move || {
+                            let _ = &ctx_min;
+                            crate::ui::window_ops::minimize_main_window();
+                        })
+                        .hover(|s| s.bg(rgba(0xffffff12)))
+                        .transition_colors()
+                        .duration(MOTION_FAST)
+                        .ease_out()
+                        .child(icon(Icon::Minimize, 13.0, TEXT_SOFT)),
+                )
                 .child(window_control_button(
                     Icon::Maximize,
                     WindowControl::Maximize,
@@ -61,7 +93,7 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
                         .window_drag(false)
                         .on_press(move || {
                             if ctx_fatal.phase.get_untracked() == super::state::UiPhase::Fatal {
-                                super::window_ops::quit_app();
+                                ctx_fatal.quit_with_animation();
                             } else {
                                 ctx_close.request_close();
                             }
