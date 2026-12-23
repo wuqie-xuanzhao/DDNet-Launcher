@@ -1,6 +1,7 @@
 //! 悬浮窗口控制：右上角拟态玻璃胶囊与关闭确认。
 
 use super::icons::{icon, Icon};
+use super::shell::SHELL_PADDING;
 use super::state::UiCtx;
 use super::theme::*;
 use nsh_core::desktop::WindowControl;
@@ -8,6 +9,11 @@ use nsh_core::prelude::*;
 
 /// 顶部可交互区域高度。
 pub(crate) const TITLE_BAR_HEIGHT: f32 = 40.0;
+/// 四边缩放热区厚度：覆盖窗口四周透明留白，并压住可见面板边缘 3pt。
+const RESIZE_EDGE_THICKNESS: f32 = SHELL_PADDING + 3.0;
+/// 四角缩放热区边长：从窗口外沿覆盖到面板 24pt 圆角弧线的内侧，
+/// 与四边热区（17pt）一起完整覆盖面板圆角且不侵入面板内部控件。
+const RESIZE_CORNER_SIZE: f32 = 28.0;
 
 /// 渲染悬浮在内容面板右上角的窗口控制组。
 pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
@@ -18,7 +24,7 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
         .top(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
-        .z_index(100)
+        .z_index(130)
         .pointer_events(PointerEvents::BoxNone)
         .child(
             view()
@@ -88,6 +94,7 @@ fn window_control_button(kind: Icon, control: WindowControl) -> View {
 }
 
 /// 无边框窗口四边/四角的缩放热区（直接作为根节点子元素挂载）。
+/// 窗口四周存在透明留白，热区需对齐实际绘制出来的面板边缘而非窗口外沿。
 pub(crate) fn resize_edges() -> Vec<View> {
     use nsh_core::desktop::ResizeEdge;
     vec![
@@ -106,10 +113,26 @@ fn resize_handle(edge: nsh_core::desktop::ResizeEdge) -> View {
     use nsh_core::desktop::ResizeEdge;
     let base = view().absolute().window_resize(edge).z_index(120);
     match edge {
-        ResizeEdge::Top => base.top(px(0.0)).left(px(0.0)).right(px(0.0)).h(px(4.0)),
-        ResizeEdge::Bottom => base.bottom(px(0.0)).left(px(0.0)).right(px(0.0)).h(px(4.0)),
-        ResizeEdge::Left => base.left(px(0.0)).top(px(0.0)).bottom(px(0.0)).w(px(4.0)),
-        ResizeEdge::Right => base.right(px(0.0)).top(px(0.0)).bottom(px(0.0)).w(px(4.0)),
+        ResizeEdge::Top => base
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .h(px(RESIZE_EDGE_THICKNESS)),
+        ResizeEdge::Bottom => base
+            .bottom(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .h(px(RESIZE_EDGE_THICKNESS)),
+        ResizeEdge::Left => base
+            .left(px(0.0))
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .w(px(RESIZE_EDGE_THICKNESS)),
+        ResizeEdge::Right => base
+            .right(px(0.0))
+            .top(px(0.0))
+            .bottom(px(0.0))
+            .w(px(RESIZE_EDGE_THICKNESS)),
         _ => base,
     }
 }
@@ -119,8 +142,8 @@ fn resize_corner(edge: nsh_core::desktop::ResizeEdge) -> View {
     let base = view()
         .absolute()
         .z_index(120)
-        .w(px(8.0))
-        .h(px(8.0))
+        .w(px(RESIZE_CORNER_SIZE))
+        .h(px(RESIZE_CORNER_SIZE))
         .window_resize(edge);
     match edge {
         ResizeEdge::TopLeft => base.top(px(0.0)).left(px(0.0)),
