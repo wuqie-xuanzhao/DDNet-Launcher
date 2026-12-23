@@ -49,8 +49,10 @@ pub(crate) fn paced(spring: Spring) -> Spring {
 }
 /// 更深一层的背景（输入框、进度槽、分段轨道）。
 pub(crate) const BG_DEEP: Rgba = rgb(0x0b0c0e);
-/// 左右独立圆角面板背景（左侧导航面板与右侧内容背景板）。
-pub(crate) const SURFACE: Rgba = rgb(0x17181b);
+/// 面板表面基色（与托盘菜单一致的深色黑，实际不透明度由外观设置动态合成）。
+pub(crate) const SURFACE_BASE: Rgba = rgb(0x20232a);
+/// 完全透明色（用于与面板背景融为一体的未选中项）。
+pub(crate) const TRANSPARENT: Rgba = rgba(0x00000000);
 /// 卡片背景。
 pub(crate) const PANEL: Rgba = rgb(0x1d1f23);
 /// 次级卡片/列表行背景。

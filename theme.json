@@ -5,7 +5,7 @@
       "radius": "16px",
       "font-sans": "Bahnschrift, 'Segoe UI', 'Microsoft YaHei UI', 'Noto Sans SC', sans-serif",
       "font-mono": "'Cascadia Mono', Consolas, 'Courier New', monospace",
-      "surface": "#17181b",
+      "surface": "#20232a",
       "panel": "#1d1f23",
       "panel-raised": "#26282d",
       "panel-overlay": "rgba(31, 33, 38, 0.94)",

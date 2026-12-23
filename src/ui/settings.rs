@@ -1,4 +1,6 @@
-//! 设置页面：网络、扫描、启动行为、更新源、快捷方式与关于。
+//! 设置页面：外观、网络、扫描、启动行为、更新源、快捷方式与关于。
+
+mod appearance;
 
 use super::backend_bridge::BackendRequest;
 use super::state::{SettingsDraft, ToastTone, UiCtx, UiPhase};
@@ -25,7 +27,7 @@ pub(crate) fn settings_page(ctx: &UiCtx) -> View {
                 .gap(px(5.0))
                 .child(t_title("设置", 28.0))
                 .child(t_body(
-                    "调整网络路由、扫描范围、启动行为和高级更新源；修改后点击底部「保存设置」生效。",
+                    "调整界面外观、网络路由、扫描范围、启动行为和高级更新源；修改后点击底部「保存设置」生效。",
                     13.0,
                 )),
         )
@@ -42,6 +44,7 @@ pub(crate) fn settings_page(ctx: &UiCtx) -> View {
                         .gap_4()
                         .w_full()
                         .pb(px(12.0))
+                        .child(appearance::appearance_section(ctx))
                         .child(network_section(ctx))
                         .child(scan_section(ctx))
                         .child(launch_section(ctx))

@@ -26,6 +26,8 @@ pub mod models;
 pub mod network_route;
 /// 首次引导状态机。
 pub mod onboarding;
+/// 面板外观设置模型。
+pub mod panel_appearance;
 /// 本地路径解析。
 pub mod paths;
 /// PE VS_VERSION_INFO 资源解析。

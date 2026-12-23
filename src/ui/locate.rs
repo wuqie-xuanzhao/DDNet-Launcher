@@ -1,7 +1,7 @@
 //! 首次引导 Locate 页：下载最新 DDNet、使用已有目录或稍后再说。
 
 use super::backend_bridge::BackendRequest;
-use super::onboarding::{onboarding_frame, skip_onboarding};
+use super::onboarding::{onboarding_frame, skip_onboarding, OnboardingHeader};
 use super::state::{LocateTab, UiCtx};
 use super::theme::*;
 use crate::paths;
@@ -29,10 +29,13 @@ pub(crate) fn locate_view(ctx: &UiCtx) -> View {
             }
         }));
     onboarding_frame(
-        Some(2),
-        "找到或准备好 DDNet",
-        "可以自动下载官方最新版，也可以直接使用电脑里已有的客户端。",
-        "",
+        ctx,
+        OnboardingHeader {
+            progress: Some(2),
+            title: "找到或准备好 DDNet",
+            subtitle: "可以自动下载官方最新版，也可以直接使用电脑里已有的客户端。",
+            badge_text: "",
+        },
         body,
         btn_quiet(text("跳过引导"), move || skip_onboarding(&ctx_skip)),
         view()

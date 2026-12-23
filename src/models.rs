@@ -275,6 +275,9 @@ pub struct AppSettings {
     /// 是否已经执行过首次客户端扫描。false 时 App 启动会自动触发扫描。
     #[serde(default)]
     pub has_scanned_clients: bool,
+    /// 面板背景外观设置。
+    #[serde(default)]
+    pub panel_appearance: crate::panel_appearance::PanelAppearanceSettings,
 }
 
 /// 表示本地 smoke 自动验收最终结果。
@@ -314,6 +317,7 @@ impl Default for AppSettings {
             extra_trusted_hosts: Vec::new(),
             mirror_prefixes: Vec::new(),
             has_scanned_clients: false,
+            panel_appearance: Default::default(),
         }
     }
 }

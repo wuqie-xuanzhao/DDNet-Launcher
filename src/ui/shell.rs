@@ -1,6 +1,7 @@
 //! 主界面外壳：左侧独立悬浮导航面板 + 画布式内容区，不再用大面板包裹整页。
 
 use super::icons::{icon, Icon};
+use super::panel_surface::{panel_look, with_panel_surface};
 use super::state::{Page, UiCtx};
 use super::theme::*;
 use super::{clients, home, settings, updates};
@@ -99,27 +100,29 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
         )
         .into_element()]
     });
-    view()
-        .flex()
-        .flex_col()
-        .items_center()
-        .w(px(SIDEBAR_WIDTH))
-        .h_full()
-        .flex_shrink_0()
-        .bg(SURFACE)
-        .border_1()
-        .border_color(BORDER)
-        .rounded_3xl()
-        .py(px(14.0))
-        .px(px(8.0))
-        .gap(px(8.0))
-        .shadow_lg()
-        .window_drag(true)
-        .child(logo_mark(38.0))
-        .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
-        .child(view().w_full().child(nav))
-        .child(view().flex_1())
-        .child(settings_item)
+    with_panel_surface(
+        view()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .border_1()
+            .border_color(BORDER)
+            .rounded_3xl()
+            .py(px(14.0))
+            .px(px(8.0))
+            .gap(px(8.0))
+            .shadow_lg()
+            .window_drag(true),
+        panel_look(ctx),
+    )
+    .child(logo_mark(38.0))
+    .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
+    .child(view().w_full().child(nav))
+    .child(view().flex_1())
+    .child(settings_item)
 }
 
 fn nav_item(
@@ -141,10 +144,14 @@ fn nav_item(
         } else if tour_mode {
             PANEL_ALT
         } else {
-            SURFACE
+            TRANSPARENT
         })
         .border_1()
-        .border_color(if tour_mode && active { CYAN } else { SURFACE })
+        .border_color(if tour_mode && active {
+            CYAN
+        } else {
+            TRANSPARENT
+        })
         .role(AccessibilityRole::Button)
         .label(label)
         .window_drag(false)
@@ -208,16 +215,18 @@ fn content(ctx: &UiCtx, animated: bool) -> View {
     } else {
         body
     };
-    view()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w(px(0.0))
-        .h_full()
-        .overflow_hidden()
-        .bg(SURFACE)
-        .border_1()
-        .border_color(BORDER)
-        .rounded_3xl()
-        .child(page_area)
+    with_panel_surface(
+        view()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .overflow_hidden()
+            .rounded_3xl(),
+        panel_look(ctx),
+    )
+    .border_1()
+    .border_color(BORDER)
+    .child(page_area)
 }

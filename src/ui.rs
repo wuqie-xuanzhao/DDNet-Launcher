@@ -10,6 +10,7 @@ mod home;
 mod icons;
 mod locate;
 mod onboarding;
+mod panel_surface;
 mod settings;
 mod shell;
 mod state;

@@ -8,6 +8,7 @@ use crate::models::{
     NetworkRouteConfig, NetworkRouteMode,
 };
 use crate::onboarding::LauncherState;
+use crate::panel_appearance::PanelAppearanceSettings;
 use crate::paths;
 use crate::service::events::{PrepareProgress, PrepareStage, ScanProgress};
 use nsh_core::prelude::*;
@@ -230,6 +231,8 @@ pub(crate) struct SettingsDraft {
     pub manifest_url: String,
     /// 启动器昵称。
     pub player_name: String,
+    /// 面板背景外观设置（毛玻璃与不透明度）。
+    pub panel_appearance: PanelAppearanceSettings,
 }
 
 impl Default for SettingsDraft {
@@ -270,6 +273,7 @@ impl SettingsDraft {
             use_manifest_source: launcher.use_manifest_source,
             manifest_url: launcher.manifest_url.clone(),
             player_name: launcher.player_name.clone(),
+            panel_appearance: settings.panel_appearance,
         }
     }
 
@@ -318,6 +322,11 @@ impl SettingsDraft {
         settings.auto_check_updates = self.auto_check_updates;
         settings.extra_trusted_hosts = split_hosts(&self.extra_trusted_hosts);
         settings.mirror_prefixes = split_hosts(&self.mirror_prefixes);
+        settings.panel_appearance = PanelAppearanceSettings {
+            blur: self.panel_appearance.blur,
+            blur_opacity: self.panel_appearance.blur_opacity.min(100),
+            opacity: self.panel_appearance.opacity.min(100),
+        };
         Ok(settings)
     }
 }

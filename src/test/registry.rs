@@ -9,6 +9,7 @@ use crate::models::{
     ClientInstallation, CompatibilityStatus, DownloadJob, DownloadJobStatus, InstallHistoryRecord,
     InstallHistoryStatus, NetworkRouteConfig, NetworkRouteMode,
 };
+use crate::panel_appearance::PanelAppearanceSettings;
 use crate::registry::{ClientRegistry, LaunchProbeStatus};
 
 fn test_client(id: &str, is_default: bool) -> ClientInstallation {
@@ -242,6 +243,11 @@ fn registry_persists_app_settings() {
         extra_trusted_hosts: Vec::new(),
         mirror_prefixes: Vec::new(),
         has_scanned_clients: false,
+        panel_appearance: PanelAppearanceSettings {
+            blur: false,
+            blur_opacity: 40,
+            opacity: 70,
+        },
     };
 
     registry
@@ -273,6 +279,11 @@ fn registry_does_not_persist_github_token_in_app_settings_json() {
         extra_trusted_hosts: Vec::new(),
         mirror_prefixes: Vec::new(),
         has_scanned_clients: false,
+        panel_appearance: PanelAppearanceSettings {
+            blur: true,
+            blur_opacity: 80,
+            opacity: 85,
+        },
     };
 
     registry
@@ -347,6 +358,9 @@ fn registry_uses_launch_setting_defaults_for_legacy_app_settings_json() {
 
     assert!(settings.close_panel_after_launch);
     assert!(!settings.auto_check_updates);
+    assert!(settings.panel_appearance.blur);
+    assert_eq!(settings.panel_appearance.blur_opacity, 80);
+    assert_eq!(settings.panel_appearance.opacity, 85);
 }
 
 #[test]

@@ -510,7 +510,7 @@ mod platform {
                                     .flex_col()
                                     .p(px(6.0))
                                     .rounded(px(18.0))
-                                    .bg(rgba(0x20232af5))
+                                    .bg(SURFACE_BASE.alpha(0.96))
                                     .border_1()
                                     .border_color(BORDER)
                                     .shadow_lg()

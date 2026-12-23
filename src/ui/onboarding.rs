@@ -2,6 +2,7 @@
 
 use super::icons::Icon;
 use super::locate::locate_view;
+use super::panel_surface::{panel_look, with_panel_surface};
 use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
 use super::state::{Page, ToastTone, UiCtx, UiPhase};
 use super::theme::*;
@@ -55,7 +56,7 @@ pub(crate) fn onboarding_view(ctx: &UiCtx) -> View {
 }
 
 /// 引导左侧进度栏。
-fn onboarding_rail(progress: Option<usize>) -> View {
+fn onboarding_rail(ctx: &UiCtx, progress: Option<usize>) -> View {
     let current = progress.unwrap_or(0);
     let mut dots: Vec<View> = Vec::new();
     for index in 0..4 {
@@ -76,105 +77,125 @@ fn onboarding_rail(progress: Option<usize>) -> View {
                 }),
         );
     }
-    view()
-        .flex()
-        .flex_col()
-        .items_center()
-        .w(px(SIDEBAR_WIDTH))
-        .h_full()
-        .flex_shrink_0()
-        .bg(SURFACE)
-        .border_1()
-        .border_color(BORDER)
-        .rounded_3xl()
-        .py(px(14.0))
-        .px(px(8.0))
-        .gap(px(10.0))
-        .shadow_lg()
-        .window_drag(true)
-        .child(logo_mark(38.0))
-        .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
-        .child(
-            view()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .flex_1()
-                .children(dots),
-        )
+    with_panel_surface(
+        view()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .border_1()
+            .border_color(BORDER)
+            .rounded_3xl()
+            .py(px(14.0))
+            .px(px(8.0))
+            .gap(px(10.0))
+            .shadow_lg()
+            .window_drag(true),
+        panel_look(ctx),
+    )
+    .child(logo_mark(38.0))
+    .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
+    .child(
+        view()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .flex_1()
+            .children(dots),
+    )
+}
+
+/// 引导页头部信息：步骤进度、标题、副标题与徽章文案。
+pub(crate) struct OnboardingHeader {
+    /// 当前步骤序号；None 表示欢迎页不显示步骤条。
+    pub progress: Option<usize>,
+    /// 页面标题。
+    pub title: &'static str,
+    /// 页面副标题。
+    pub subtitle: &'static str,
+    /// 无步骤条时显示的徽章文案。
+    pub badge_text: &'static str,
 }
 
 /// 引导页框架：可选步骤条 + 标题区 + 可滚动内容 + 底部操作条。
 pub(crate) fn onboarding_frame(
-    progress: Option<usize>,
-    title: &'static str,
-    subtitle: &'static str,
-    badge_text: &'static str,
+    ctx: &UiCtx,
+    header: OnboardingHeader,
     body: impl IntoElement,
     footer_left: impl IntoElement,
     footer_right: impl IntoElement,
 ) -> View {
+    let OnboardingHeader {
+        progress,
+        title,
+        subtitle,
+        badge_text,
+    } = header;
     view()
         .size_full()
         .flex()
         .flex_row()
         .p(px(SHELL_PADDING))
         .gap(px(CONTENT_GAP))
-        .child(onboarding_rail(progress))
+        .child(onboarding_rail(ctx, progress))
         .child(
-            view()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .relative()
-                .overflow_hidden()
-                .bg(SURFACE)
-                .border_1()
-                .border_color(BORDER)
-                .rounded_3xl()
-                .px(px(44.0))
-                .pt(px(30.0))
-                .pb(px(26.0))
-                .gap(px(18.0))
-                .child(frame_step(progress, badge_text))
-                .child(
-                    view()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(t_title(title, 32.0))
-                        .child(t_body(subtitle, 13.5)),
-                )
-                .child(
-                    scroll()
-                        .scrollbar(false)
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .w_full()
-                        .child(view().flex().flex_col().w_full().pb(px(10.0)).child(body)),
-                )
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .w_full()
-                        .gap_4()
-                        .child(footer_left)
-                        .child(
-                            view()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(footer_right),
-                        ),
-                ),
+            with_panel_surface(
+                view()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .relative()
+                    .overflow_hidden()
+                    .rounded_3xl(),
+                panel_look(ctx),
+            )
+            .border_1()
+            .border_color(BORDER)
+            .px(px(44.0))
+            .pt(px(30.0))
+            .pb(px(26.0))
+            .gap(px(18.0))
+            .child(frame_step(progress, badge_text))
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(t_title(title, 32.0))
+                    .child(t_body(subtitle, 13.5)),
+            )
+            .child(
+                scroll()
+                    .scrollbar(false)
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(view().flex().flex_col().w_full().pb(px(10.0)).child(body)),
+            )
+            .child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .gap_4()
+                    .child(footer_left)
+                    .child(
+                        view()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(footer_right),
+                    ),
+            ),
         )
 }
 
@@ -276,10 +297,13 @@ fn offer_view(ctx: &UiCtx) -> View {
         grid_rows.push(view().flex().flex_row().gap_3().w_full().children(cells));
     }
     onboarding_frame(
-        None,
-        "欢迎来到 DDNet Launcher",
-        "一分钟完成首次设置：找到或准备好客户端，然后按你的习惯启动游戏。",
-        "首次设置 · 约 1 分钟",
+        ctx,
+        OnboardingHeader {
+            progress: None,
+            title: "欢迎来到 DDNet Launcher",
+            subtitle: "一分钟完成首次设置：找到或准备好客户端，然后按你的习惯启动游戏。",
+            badge_text: "首次设置 · 约 1 分钟",
+        },
         view()
             .flex()
             .flex_col()
@@ -348,10 +372,13 @@ fn introduction_view(ctx: &UiCtx) -> View {
         ),
     ];
     onboarding_frame(
-        Some(0),
-        "把 DDNet 管得更清楚",
-        "你不必记住每个客户端装在哪里，也不用反复手动解压更新包。",
-        "",
+        ctx,
+        OnboardingHeader {
+            progress: Some(0),
+            title: "把 DDNet 管得更清楚",
+            subtitle: "你不必记住每个客户端装在哪里，也不用反复手动解压更新包。",
+            badge_text: "",
+        },
         view()
             .flex()
             .flex_row()
@@ -393,10 +420,13 @@ fn profile_view(ctx: &UiCtx) -> View {
     })
     .max_length(15u32);
     onboarding_frame(
-        Some(1),
-        "先给自己起个名字",
-        "只是一个启动器内昵称，不会上传到任何服务器。",
-        "",
+        ctx,
+        OnboardingHeader {
+            progress: Some(1),
+            title: "先给自己起个名字",
+            subtitle: "只是一个启动器内昵称，不会上传到任何服务器。",
+            badge_text: "",
+        },
         profile_body(ctx, input),
         btn_quiet(text("跳过引导"), move || skip_onboarding(&ctx_skip)),
         profile_footer(ctx),
@@ -501,49 +531,51 @@ fn farewell_view(ctx: &UiCtx) -> View {
         .flex_row()
         .p(px(SHELL_PADDING))
         .gap(px(CONTENT_GAP))
-        .child(onboarding_rail(Some(3)))
+        .child(onboarding_rail(ctx, Some(3)))
         .child(
-            view()
-                .flex()
-                .flex_1()
-                .min_w(px(0.0))
-                .h_full()
-                .relative()
-                .overflow_hidden()
-                .bg(SURFACE)
-                .border_1()
-                .border_color(BORDER)
-                .rounded_3xl()
-                .items_center()
-                .justify_center()
-                .child(
-                    view()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .w(px(480.0))
-                        .gap(px(14.0))
-                        .child(logo_mark(72.0))
-                        .child(t_title(salutation, 30.0).text_center())
-                        .child(t_body("一切准备就绪，祝你玩得开心。", 14.0).text_center())
-                        .child(
-                            t_dim(
-                                "之后想调整启动行为、更新源或客户端目录，都可以在「设置」里找到。",
-                                12.0,
-                            )
-                            .text_center(),
+            with_panel_surface(
+                view()
+                    .flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .relative()
+                    .overflow_hidden()
+                    .rounded_3xl()
+                    .items_center()
+                    .justify_center(),
+                panel_look(ctx),
+            )
+            .border_1()
+            .border_color(BORDER)
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .w(px(480.0))
+                    .gap(px(14.0))
+                    .child(logo_mark(72.0))
+                    .child(t_title(salutation, 30.0).text_center())
+                    .child(t_body("一切准备就绪，祝你玩得开心。", 14.0).text_center())
+                    .child(
+                        t_dim(
+                            "之后想调整启动行为、更新源或客户端目录，都可以在「设置」里找到。",
+                            12.0,
                         )
-                        .child(
-                            view()
-                                .h(px(3.0))
-                                .w(px(44.0))
-                                .rounded_full()
-                                .bg(BORDER_STRONG),
-                        )
-                        .child(btn_primary(text("进入主界面"), move || {
-                            complete_onboarding(&ctx_done)
-                        })),
-                ),
+                        .text_center(),
+                    )
+                    .child(
+                        view()
+                            .h(px(3.0))
+                            .w(px(44.0))
+                            .rounded_full()
+                            .bg(BORDER_STRONG),
+                    )
+                    .child(btn_primary(text("进入主界面"), move || {
+                        complete_onboarding(&ctx_done)
+                    })),
+            ),
         )
 }
 
