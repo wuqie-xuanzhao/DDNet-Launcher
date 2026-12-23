@@ -140,12 +140,19 @@ all_source_for_placeholder_scan() {
 resolve_bin() {
     local name="$1"
     local path=""
+    local ps=""
     path="$(command -v "$name" 2>/dev/null || true)"
     if [[ -z "$path" && "$name" != *.exe ]]; then
         path="$(command -v "${name}.exe" 2>/dev/null || true)"
     fi
-    if [[ -z "$path" ]] && command -v powershell.exe >/dev/null 2>&1; then
-        path="$(powershell.exe -NoProfile -Command "(Get-Command ${name}.exe -ErrorAction SilentlyContinue).Path" 2>/dev/null | tr -d '\r' | tail -n 1)"
+    if [[ -z "$path" ]]; then
+        # 优先 PowerShell 7，旧版 Windows PowerShell 仅作兼容兜底
+        for ps in pwsh.exe pwsh powershell.exe; do
+            if command -v "$ps" >/dev/null 2>&1; then
+                path="$("$ps" -NoProfile -Command "(Get-Command ${name}.exe -ErrorAction SilentlyContinue).Path" 2>/dev/null | tr -d '\r' | tail -n 1)"
+                [[ -n "$path" ]] && break
+            fi
+        done
     fi
     printf '%s' "$path"
 }

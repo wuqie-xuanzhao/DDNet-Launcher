@@ -23,7 +23,7 @@ DDNet Launcher 是面向 DDNet 玩家的第三方桌面启动器与客户端管�
 - 桌面 UI：`nsh`（纯 Rust，`nsh-platform-windows`，GPU/CPU 原生渲染）
 - 运行时：Tokio、Reqwest、Serde、SQLite（`rusqlite`）
 - 其他：`walkdir`（常见目录浅层扫描）、`pelite`（PE 版本信息解析）、`rfd`（Windows 原生文件夹选择器）
-- 任务入口：`Makefile`（PowerShell；`check-lint` 通过 Git Bash 运行统一门禁）
+- 任务入口：`Makefile`（PowerShell 7；`check-lint` 通过 Git Bash 运行统一门禁）
 
 ### 目录结构
 
@@ -57,7 +57,7 @@ make test           # cargo test --workspace
 make check-lint     # 完整门禁：fmt + clippy + test + audit + 结构扫描
 ```
 
-`make check-lint` 需要可用的 Bash（Git Bash、WSL Bash 或 PATH 中的 `bash`）。`cargo audit` 为可选步骤，缺失时会给出 WARN 并跳过。
+`make check-lint` 需要可用的 Bash（Git Bash、WSL Bash 或 PATH 中的 `bash`）以及 PowerShell 7（`pwsh`）。`cargo audit` 为可选步骤，缺失时会给出 WARN 并跳过。
 
 ### 验证
 
@@ -85,7 +85,7 @@ A pure Rust desktop application: the UI is built on `nsh`.
 - Desktop UI: `nsh` (pure Rust, `nsh-platform-windows`, GPU/CPU native rendering)
 - Runtime: Tokio, Reqwest, Serde, SQLite (`rusqlite`)
 - Other: `walkdir` (common-directory shallow scan), `pelite` (PE version info parsing), `rfd` (native Windows folder picker)
-- Task runner: `Makefile` (PowerShell; `check-lint` runs through Git Bash)
+- Task runner: `Makefile` (PowerShell 7; `check-lint` runs through Git Bash)
 
 ### Development Commands
 

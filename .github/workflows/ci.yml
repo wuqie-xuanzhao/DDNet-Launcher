@@ -7,6 +7,10 @@ on:
       - main
       - master
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
   check:
     name: Check
@@ -22,7 +26,6 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install command tools
-        shell: powershell
         run: |
           choco install make --no-progress -y
           $gitBash = 'C:\Program Files\Git\bin\bash.exe'
@@ -46,6 +49,7 @@ jobs:
         run: |
           make --version
           bash --version
+          pwsh --version
 
       - name: Run quality gate
         run: make check-lint

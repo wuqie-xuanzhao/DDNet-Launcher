@@ -1,6 +1,6 @@
 .PHONY: build build-release run dev check check-lint check-lint-fix fmt test rust-test rust-check clean
 
-SHELL := powershell.exe
+SHELL := pwsh.exe
 .SHELLFLAGS := -NoProfile -ExecutionPolicy Bypass -Command
 
 CARGO := cargo
