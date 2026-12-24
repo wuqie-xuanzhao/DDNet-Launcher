@@ -12,7 +12,7 @@ use crate::models::{
 use crate::official_releases::OfficialRelease;
 use crate::paths;
 use crate::service::events::AppEvent;
-use crate::service::{AppUpdateCheck, Backend, CreateShortcutsRequest, DiskProbe};
+use crate::service::{AppUpdateCheck, Backend, CreateShortcutsRequest, DiskProbe, StorageOutcome};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -155,6 +155,35 @@ pub(crate) enum BackendRequest {
         /// 快捷方式请求。
         request: CreateShortcutsRequest,
     },
+    /// 读取数据目录、缓存与备份仓库的存储概览。
+    LoadStorage {
+        /// 当前生效的备份仓库目录。
+        backup_dir: String,
+    },
+    /// 创建一份数据库与启动器配置备份。
+    CreateBackup {
+        /// 当前生效的备份仓库目录。
+        backup_dir: String,
+    },
+    /// 从指定备份恢复数据库与启动器配置。
+    RestoreBackup {
+        /// 当前生效的备份仓库目录。
+        backup_dir: String,
+        /// 备份目录标识。
+        backup_id: String,
+    },
+    /// 删除指定备份目录。
+    DeleteBackup {
+        /// 当前生效的备份仓库目录。
+        backup_dir: String,
+        /// 备份目录标识。
+        backup_id: String,
+    },
+    /// 清理超过保留期的下载缓存文件。
+    ClearExpiredCache {
+        /// 当前生效的备份仓库目录。
+        backup_dir: String,
+    },
 }
 
 /// 后端送回 UI 的事件。
@@ -217,6 +246,11 @@ pub(crate) enum BackendEvent {
     DiskProbeFinished {
         /// 探测结果或错误。
         result: Result<DiskProbe, String>,
+    },
+    /// 存储概览或备份/恢复操作结果。
+    StorageUpdated {
+        /// 存储操作结果或错误。
+        result: Result<StorageOutcome, String>,
     },
     /// 启动客户端动作完成。
     LaunchFinished {
@@ -780,6 +814,82 @@ fn dispatch(
                         message: format!("创建快捷方式失败：{}", error_text(&error)),
                     },
                 ),
+            });
+        }
+        BackendRequest::LoadStorage { backup_dir } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .storage_overview(&backup_dir)
+                    .map(|overview| StorageOutcome {
+                        overview,
+                        message: None,
+                        restored_launcher_state: None,
+                        warnings: Vec::new(),
+                        data_restored: false,
+                    })
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::StorageUpdated { result });
+            });
+        }
+        BackendRequest::CreateBackup { backup_dir } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .create_backup(&backup_dir)
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::StorageUpdated { result });
+            });
+        }
+        BackendRequest::RestoreBackup {
+            backup_dir,
+            backup_id,
+        } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            let handle = runtime.handle().clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .restore_backup(&backup_dir, &backup_id)
+                    .map_err(|error| error_text(&error));
+                let restored = result.is_ok();
+                send(&out, BackendEvent::StorageUpdated { result });
+                if restored {
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                    // 备份中若保留了外部仍在运行客户端的打开会话，恢复后继续监控其退出。
+                    let resume_backend = backend.clone();
+                    handle.spawn(async move {
+                        resume_backend.resume_running_play_sessions();
+                    });
+                }
+            });
+        }
+        BackendRequest::DeleteBackup {
+            backup_dir,
+            backup_id,
+        } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .delete_backup(&backup_dir, &backup_id)
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::StorageUpdated { result });
+            });
+        }
+        BackendRequest::ClearExpiredCache { backup_dir } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .clear_expired_cache(&backup_dir)
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::StorageUpdated { result });
             });
         }
     }

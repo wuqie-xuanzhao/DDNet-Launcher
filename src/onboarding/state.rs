@@ -22,6 +22,9 @@ pub struct LauncherState {
     pub use_manifest_source: bool,
     /// 自维护 manifest 地址。
     pub manifest_url: String,
+    /// 自定义备份目录；`None` 时使用数据根目录下的 `backups`。
+    #[serde(default)]
+    pub backup_dir: Option<String>,
     /// 最近一次更新时间（UTC RFC3339）。
     pub updated_at: Option<String>,
 }
@@ -36,6 +39,7 @@ impl Default for LauncherState {
             player_name: String::new(),
             use_manifest_source: false,
             manifest_url: String::new(),
+            backup_dir: None,
             updated_at: None,
         }
     }

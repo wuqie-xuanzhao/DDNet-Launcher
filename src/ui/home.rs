@@ -13,7 +13,6 @@ mod playtime;
 
 /// 启动台页面。
 pub(crate) fn home_page(ctx: &UiCtx) -> View {
-    let ctx_header = ctx.clone();
     let ctx_content = ctx.clone();
     view()
         .size_full()
@@ -23,25 +22,7 @@ pub(crate) fn home_page(ctx: &UiCtx) -> View {
         .pt(px(PAGE_TOP_PADDING))
         .pb(px(24.0))
         .gap(px(18.0))
-        .child(
-            view()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(t_title("启动台", 28.0))
-                .child(dynamic(move || -> Vec<AnyElement> {
-                    let name = ctx_header.launcher.get().player_name;
-                    let subtitle = if name.trim().is_empty() {
-                        "管理默认客户端、检查更新，然后一键开始游戏。".to_string()
-                    } else {
-                        format!(
-                            "欢迎回来，{}。管理默认客户端、检查更新，然后一键开始游戏。",
-                            name.trim()
-                        )
-                    };
-                    vec![t_body(subtitle, 13.0).into_element()]
-                })),
-        )
+        .child(t_title("启动台", 28.0))
         .child(
             scroll()
                 .scrollbar(false)

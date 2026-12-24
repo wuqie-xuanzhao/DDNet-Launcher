@@ -55,6 +55,7 @@ impl Backend {
         client_id: &str,
         version: &str,
     ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
         let client_id = crate::client_catalog::normalize_client_id(client_id);
         if !supports_official_version_history(client_id) {
             return Err(ManagerError::NotFound(format!(

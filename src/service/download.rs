@@ -126,6 +126,7 @@ impl Backend {
         &self,
         request: StartUpdateDownloadRequest,
     ) -> Result<DownloadJob, ManagerError> {
+        self.ensure_storage_idle()?;
         let client_installation_id = request.client_installation_id.clone();
         let channel = request.channel.clone();
         // 用客户端+渠道作为在途锁键，覆盖 prepare（网络检查）阶段的重复点击。

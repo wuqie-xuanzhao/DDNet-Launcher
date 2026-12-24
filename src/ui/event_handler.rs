@@ -3,6 +3,8 @@
 use super::backend_bridge::{BackendEvent, UpsertClientTarget};
 use super::state::{AppUpdateUi, DiskUi, OfficialProgressUi, PrepareUi, ToastTone, UiCtx, UiPhase};
 use crate::service::events::AppEvent;
+use crate::service::StorageOutcome;
+use nsh_core::prelude::{set_color_scheme, Appearance};
 
 impl UiCtx {
     /// 处理一条后台事件。
@@ -219,6 +221,7 @@ impl UiCtx {
                     }));
                 }
             }
+            BackendEvent::StorageUpdated { result } => self.handle_storage_updated(result),
             BackendEvent::LaunchFinished { result } => {
                 self.launching.set(false);
                 match result {
@@ -280,6 +283,50 @@ impl UiCtx {
                 self.fatal.set(Some(message));
                 self.phase.set(UiPhase::Fatal);
             }
+        }
+    }
+
+    /// 处理存储概览读取、备份创建/恢复/删除与缓存清理结果。
+    fn handle_storage_updated(&self, result: Result<StorageOutcome, String>) {
+        self.storage_busy.set(None);
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.notify(ToastTone::Error, format!("存储操作失败：{error}"));
+                self.storage_error.set(Some(error));
+                return;
+            }
+        };
+        self.storage_error.set(None);
+        let overview_backup_dir = outcome.overview.backup_dir.clone();
+        self.storage.set(Some(outcome.overview));
+        if outcome.data_restored {
+            // 恢复会替换整套持久化数据，旧的内存下载卡片与未保存草稿不再有效。
+            self.download.set(None);
+            self.verify_progress.set(None);
+            self.update_result.set(None);
+            self.update_checking.set(false);
+            self.pending_update_target.set(None);
+            self.settings_dirty.set(false);
+        }
+        if let Some(state) = outcome.restored_launcher_state {
+            set_color_scheme(if state.light_mode {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            });
+            self.profile_name.set(state.player_name.clone());
+            self.launcher.set(state);
+        }
+        if let Some(message) = outcome.message {
+            self.notify(ToastTone::Success, message);
+        }
+        if !outcome.warnings.is_empty() {
+            self.notify(ToastTone::Error, outcome.warnings.join("；"));
+        }
+        // 恢复的启动器配置可能带有其他备份位置，切到该位置重新读取概览保持界面一致。
+        if outcome.data_restored && !overview_backup_dir.eq_ignore_ascii_case(&self.backup_dir()) {
+            self.load_storage();
         }
     }
 

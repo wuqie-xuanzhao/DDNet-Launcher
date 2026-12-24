@@ -50,6 +50,7 @@ impl Backend {
         &self,
         job_id: &str,
     ) -> Result<DownloadJob, ManagerError> {
+        self.ensure_storage_idle()?;
         let Some(job) = load_download_job_snapshot(&self.manager, &self.registry, job_id)? else {
             return Err(ManagerError::NotFound(format!(
                 "download job not found: {job_id}"
@@ -119,6 +120,7 @@ impl Backend {
         &self,
         history_id: &str,
     ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
         let rollback_ctx = resolve_rollback_context(&self.registry, history_id)?;
         if crate::process::is_client_running(Path::new(&rollback_ctx.client.executable_path))? {
             return Err(ManagerError::ClientRunning(

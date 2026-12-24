@@ -18,17 +18,7 @@ pub(super) fn updates_page(ctx: &UiCtx) -> View {
         .pt(px(PAGE_TOP_PADDING))
         .pb(px(24.0))
         .gap(px(18.0))
-        .child(
-            view()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(t_title("更新与下载", 28.0))
-                .child(t_body(
-                    "按客户端区分更新检查、下载校验、历史版本与安装记录。",
-                    13.0,
-                )),
-        )
+        .child(t_title("更新与下载", 28.0))
         .child(
             view()
                 .flex()

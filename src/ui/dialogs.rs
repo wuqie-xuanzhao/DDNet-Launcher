@@ -1,5 +1,7 @@
 //! 全局弹窗与提示条：添加客户端、移除确认、回滚确认、关闭确认与 Toast。
 
+mod storage;
+
 use super::backend_bridge::BackendRequest;
 use super::icons::{icon, Icon};
 use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
@@ -108,6 +110,18 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
         }
         if let Some(record) = ctx.confirm_rollback.get() {
             return vec![modal_backdrop(&ctx, rollback_dialog(&ctx, &record), || {}).into_element()];
+        }
+        if let Some(entry) = ctx.confirm_restore_backup.get() {
+            return vec![
+                modal_backdrop(&ctx, storage::restore_backup_dialog(&ctx, &entry), || {})
+                    .into_element(),
+            ];
+        }
+        if let Some(entry) = ctx.confirm_delete_backup.get() {
+            return vec![
+                modal_backdrop(&ctx, storage::delete_backup_dialog(&ctx, &entry), || {})
+                    .into_element(),
+            ];
         }
         if ctx.close_confirm.get() {
             let ctx_backdrop = ctx.clone();

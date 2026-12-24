@@ -22,6 +22,14 @@ pub(crate) enum Icon {
     FolderPlus,
     /// 快捷方式（显示器）。
     Monitor,
+    /// 文件夹（数据目录、备份位置）。
+    Folder,
+    /// 网络与连接（地球）。
+    Globe,
+    /// 数据库与存储（圆柱体）。
+    Database,
+    /// 关于与说明（信息）。
+    Info,
     /// 认识启动器（星芒）。
     Sparkles,
     /// 定位客户端（靶心）。
@@ -75,6 +83,7 @@ impl Icon {
             Icon::Monitor => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2.6"/><path d="M8 20.5h8M12 16.5v4"/></svg>"##
             }
+            Icon::Folder | Icon::Globe | Icon::Database | Icon::Info => self.settings_markup(),
             Icon::Sparkles => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.8l1.7 4.5 4.5 1.7-4.5 1.7L11 16.2l-1.7-4.5L4.8 10l4.5-1.7z"/><path d="M18.2 14.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>"##
             }
@@ -110,6 +119,24 @@ impl Icon {
             }
             Icon::ChevronRight => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>"##
+            }
+        }
+    }
+
+    /// 设置页分类与存储页面使用的图标集合。
+    fn settings_markup(self) -> &'static str {
+        match self {
+            Icon::Folder => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>"##
+            }
+            Icon::Globe => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.4 2.3 3.6 5.1 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.1-3.6-8.5S9.6 5.8 12 3.5z"/></svg>"##
+            }
+            Icon::Database => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6"/><path d="M4.5 12v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6"/></svg>"##
+            }
+            _ => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><circle cx="12" cy="7.7" r="1" fill="currentColor" stroke="none"/></svg>"##
             }
         }
     }

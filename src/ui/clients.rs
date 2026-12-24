@@ -39,38 +39,14 @@ pub(crate) fn clients_page(ctx: &UiCtx) -> View {
 }
 
 fn clients_header(ctx: &UiCtx) -> View {
-    let ctx_subtitle = ctx.clone();
     view()
         .flex()
         .flex_row()
-        .items_end()
+        .items_center()
         .justify_between()
         .gap_4()
         .w_full()
-        .child(
-            view()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(t_title("客户端管理", 28.0))
-                .child(dynamic(move || -> Vec<AnyElement> {
-                    let clients = ctx_subtitle.snapshot.get().clients;
-                    let default_name = clients
-                        .iter()
-                        .find(|client| client.is_default)
-                        .map(|client| client.display_name.clone())
-                        .unwrap_or_else(|| "未设置".to_string());
-                    vec![t_body(
-                        format!(
-                            "已登记 {} 个客户端 · 默认启动：{}。扫描常见位置，或手动导入已有客户端目录。",
-                            clients.len(),
-                            default_name
-                        ),
-                        13.0,
-                    )
-                    .into_element()]
-                })),
-        )
+        .child(t_title("客户端管理", 28.0))
         .child(clients_actions(ctx))
 }
 

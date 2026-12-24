@@ -291,6 +291,47 @@ impl DownloadManager {
         Ok(())
     }
 
+    /// 是否存在进行中的下载、校验或安装任务。
+    ///
+    /// 用于在恢复备份、清理缓存等会触碰缓存或持久化快照的操作前拒绝并发执行。
+    pub fn has_active_operations(&self) -> Result<bool, ManagerError> {
+        let jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        Ok(jobs.values().any(|job| {
+            matches!(
+                job.status,
+                DownloadJobStatus::Pending
+                    | DownloadJobStatus::Downloading
+                    | DownloadJobStatus::Installing
+            )
+        }))
+    }
+
+    /// 清空内存中的全部下载任务快照。
+    ///
+    /// 仅在确认没有进行中的任务时调用（例如从备份恢复后重新从注册表加载恢复项）。
+    pub fn clear_all(&self) -> Result<(), ManagerError> {
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        let mut verifying = self
+            .verifying
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?;
+        jobs.clear();
+        verifying.clear();
+        drop(verifying);
+        drop(jobs);
+        self.cancellers
+            .lock()
+            .map_err(|_| ManagerError::Internal("download job state is poisoned".to_string()))?
+            .clear();
+        Ok(())
+    }
+
     /// 原子进入哈希校验阶段：任务已取消时返回 `false`，此阶段拒绝取消。
     pub fn begin_verifying(&self, job_id: &str) -> Result<bool, ManagerError> {
         let jobs = self

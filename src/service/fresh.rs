@@ -166,6 +166,7 @@ impl Backend {
         &self,
         target_dir: &Path,
     ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
         let cancel = CancellationToken::new();
         self.prepare_cancel.set(cancel.clone());
         let timestamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos();

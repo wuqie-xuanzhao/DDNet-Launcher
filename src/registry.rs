@@ -15,6 +15,8 @@ use rusqlite::Connection;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+/// 数据库快照与从备份恢复。
+mod backup;
 /// 客户端安装记录相关表的读写。
 mod clients;
 /// 客户端指纹（sha256 → client_id/version）读写。

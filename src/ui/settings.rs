@@ -1,86 +1,222 @@
-//! 设置页面：外观、网络、启动行为、更新源、快捷方式与关于。
+//! 设置页面：左侧分类导航 + 右侧分区主面板，以及各分区共享的设置行组件。
 
 mod about;
 mod appearance;
+mod client_shortcuts;
+mod helpers;
+mod launch;
 mod network;
+mod profile;
+mod storage;
+mod update_source;
 
 use super::backend_bridge::BackendRequest;
+use super::icons::{icon, Icon};
 use super::shell::PAGE_TOP_PADDING;
-use super::state::{SettingsDraft, ToastTone, UiCtx, UiPhase};
+use super::state::{ToastTone, UiCtx};
 use super::theme::*;
-use crate::models::{ClientInstallation, NetworkRouteMode};
-use crate::paths;
-use crate::service::CreateShortcutsRequest;
+use helpers::saved_draft;
 use nsh_core::prelude::*;
 
-/// 设置分组之间的垂直间距。
-const SETTINGS_GROUP_GAP: f32 = 22.0;
-/// 设置行左右内边距。
-const SETTINGS_ROW_PADDING_X: f32 = 22.0;
-/// 设置行上下内边距。
-const SETTINGS_ROW_PADDING_Y: f32 = 16.0;
-/// 行内单行输入框宽度。
-const SETTINGS_INLINE_INPUT_WIDTH: f32 = 320.0;
+pub(super) use helpers::{
+    draft_area, draft_changed, draft_input, draft_toggle_row, field_dirty, setting_divider,
+    setting_label, setting_label_marked, setting_note, setting_row, setting_row_layout,
+    setting_stack_row, setting_stack_row_layout, settings_group, t_group, update_draft,
+    SETTINGS_INLINE_INPUT_WIDTH,
+};
+
+/// 设置页左侧分类导航宽度。
+const SETTINGS_NAV_WIDTH: f32 = 232.0;
+
+/// 设置页左侧导航分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    /// 界面外观。
+    Appearance,
+    /// 启动与关闭行为。
+    Launch,
+    /// 网络与下载。
+    Network,
+    /// 高级更新源。
+    UpdateSource,
+    /// 客户端目录与快捷方式。
+    ClientShortcut,
+    /// 玩家昵称与首次引导。
+    Profile,
+    /// 存储与备份。
+    Storage,
+    /// 关于与自更新检查。
+    About,
+}
+
+impl SettingsSection {
+    /// 全部设置分类，按左侧导航展示顺序排列。
+    const ALL: [SettingsSection; 8] = [
+        SettingsSection::Appearance,
+        SettingsSection::Launch,
+        SettingsSection::Network,
+        SettingsSection::UpdateSource,
+        SettingsSection::ClientShortcut,
+        SettingsSection::Profile,
+        SettingsSection::Storage,
+        SettingsSection::About,
+    ];
+
+    /// 分类显示名称。
+    fn title(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "界面外观",
+            SettingsSection::Launch => "启动与关闭",
+            SettingsSection::Network => "网络与下载",
+            SettingsSection::UpdateSource => "更新源",
+            SettingsSection::ClientShortcut => "客户端与快捷方式",
+            SettingsSection::Profile => "玩家与引导",
+            SettingsSection::Storage => "存储与备份",
+            SettingsSection::About => "关于",
+        }
+    }
+
+    /// 分类说明（显示在右侧主面板标题下方）。
+    fn description(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => {
+                "调整面板背景材质（背景模糊 / 亚克力 / 无）与各自的不透明度；改动在设置页实时预览，保存后生效。"
+            }
+            SettingsSection::Launch => {
+                "控制启动客户端后的面板行为、退出游戏后的窗口恢复、关闭主窗口方式、开机自启与自动检查更新。"
+            }
+            SettingsSection::Network => {
+                "选择直连、自动检测系统代理或本地代理，并维护额外信任的下载域名与公共反代前缀。"
+            }
+            SettingsSection::UpdateSource => {
+                "默认按客户端内置来源检查更新；需要自定义清单时可开启自维护 manifest 更新源。"
+            }
+            SettingsSection::ClientShortcut => {
+                "查看默认客户端目录、探测磁盘空间，并为默认客户端创建桌面或开始菜单快捷方式。"
+            }
+            SettingsSection::Profile => {
+                "设置启动器内显示的昵称，或重新播放首次引导与界面导览。"
+            }
+            SettingsSection::Storage => {
+                "查看数据目录、缓存与存储占用，创建或恢复包含客户端记录、设置与启动器配置的本地备份。"
+            }
+            SettingsSection::About => "查看当前版本、数据与缓存位置，以及检查启动器自身更新。",
+        }
+    }
+
+    /// 左侧导航分组标题。
+    fn group(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "界面",
+            SettingsSection::Launch | SettingsSection::Network | SettingsSection::UpdateSource => {
+                "行为"
+            }
+            SettingsSection::ClientShortcut | SettingsSection::Profile => "客户端",
+            SettingsSection::Storage => "数据",
+            SettingsSection::About => "其他",
+        }
+    }
+
+    /// 左侧导航与分区标题使用的图标。
+    fn icon(self) -> Icon {
+        match self {
+            SettingsSection::Appearance => Icon::Settings,
+            SettingsSection::Launch => Icon::Power,
+            SettingsSection::Network => Icon::Globe,
+            SettingsSection::UpdateSource => Icon::Download,
+            SettingsSection::ClientShortcut => Icon::Monitor,
+            SettingsSection::Profile => Icon::Sparkles,
+            SettingsSection::Storage => Icon::Database,
+            SettingsSection::About => Icon::Info,
+        }
+    }
+
+    /// 搜索关键字（中英文同义词，供左侧搜索过滤）。
+    fn keywords(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => {
+                "外观 界面 主题 背景 模糊 毛玻璃 亚克力 透明 不透明度 玻璃 appearance theme backdrop acrylic blur opacity"
+            }
+            SettingsSection::Launch => {
+                "启动 关闭 最小化 托盘 开机 自启 自动更新 退出 窗口 launch close tray autostart"
+            }
+            SettingsSection::Network => {
+                "网络 下载 代理 路由 镜像 反代 host 信任 直连 系统代理 proxy network mirror"
+            }
+            SettingsSection::UpdateSource => "更新 更新源 manifest 清单 地址 高级 update source",
+            SettingsSection::ClientShortcut => {
+                "客户端 快捷方式 桌面 开始菜单 磁盘 默认 目录 shortcut client disk"
+            }
+            SettingsSection::Profile => "玩家 昵称 名字 引导 导览 资料 profile name tour onboarding",
+            SettingsSection::Storage => {
+                "存储 备份 恢复 数据目录 缓存 数据库 配置 导出 导入 清理 占用 删除 backup storage restore database cache"
+            }
+            SettingsSection::About => "关于 版本 更新 检查 许可证 字体 about version license",
+        }
+    }
+
+    /// 关键字是否命中当前搜索词（忽略大小写）。
+    fn matches_query(self, query: &str) -> bool {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return true;
+        }
+        self.title().to_lowercase().contains(&query)
+            || self.description().to_lowercase().contains(&query)
+            || self.keywords().to_lowercase().contains(&query)
+    }
+}
 
 /// 设置页面。
 pub(crate) fn settings_page(ctx: &UiCtx) -> View {
+    let ctx_body = ctx.clone();
     view()
         .size_full()
         .flex()
         .flex_col()
         .px(px(34.0))
         .pt(px(PAGE_TOP_PADDING))
-        .pb(px(22.0))
+        .pb(px(24.0))
         .gap(px(18.0))
+        .child(settings_header(ctx))
         .child(
             view()
                 .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .w_full()
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(16.0))
-                        .w_full()
-                        .min_h(px(42.0))
-                        .child(t_title("设置", 28.0))
-                        .child(settings_actions(ctx)),
-                )
-                .child(t_body(
-                    "外观、网络、启动行为、更新源和玩家资料；修改后点击右上角「保存」生效。",
-                    13.0,
-                ))
-                .child(t_dim(
-                    "设置写入本地 SQLite；开机自启会同步到 Windows 注册表。",
-                    11.5,
-                )),
-        )
-        .child(
-            scroll()
-                .scrollbar(false)
+                .flex_row()
                 .flex_1()
                 .min_h(px(0.0))
+                .gap(px(16.0))
                 .w_full()
+                .child(settings_nav(ctx))
                 .child(
-                    view()
-                        .flex()
-                        .flex_col()
-                        .gap(px(SETTINGS_GROUP_GAP))
+                    scroll()
+                        .scrollbar(false)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(0.0))
                         .w_full()
-                        .pb(px(12.0))
-                        .child(appearance::appearance_section(ctx))
-                        .child(network::network_section(ctx))
-                        .child(launch_section(ctx))
-                        .child(update_source_section(ctx))
-                        .child(client_shortcut_section(ctx))
-                        .child(profile_section(ctx))
-                        .child(about::about_section(ctx)),
+                        .child(dynamic(move || -> Vec<AnyElement> {
+                            vec![settings_section_body(&ctx_body).into_element()]
+                        })),
                 ),
         )
+}
+
+/// 设置页右上角操作区高度（与按钮统一），固定标题行高度避免按钮出现时页面下沉。
+const SETTINGS_HEADER_HEIGHT: f32 = 42.0;
+
+/// 设置页标题与未保存操作区。
+fn settings_header(ctx: &UiCtx) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .w_full()
+        .h(px(SETTINGS_HEADER_HEIGHT))
+        .child(t_title("设置", 28.0))
+        .child(settings_actions(ctx))
 }
 
 /// 设置页右上角的未保存操作区：仅在草稿与已保存设置不同时显示。
@@ -108,6 +244,185 @@ fn settings_actions(ctx: &UiCtx) -> View {
         }))
 }
 
+/// 左侧分类导航：搜索框 + 分类列表 + 版本信息。
+fn settings_nav(ctx: &UiCtx) -> View {
+    let ctx_search = ctx.clone();
+    let ctx_rows = ctx.clone();
+    panel()
+        .w(px(SETTINGS_NAV_WIDTH))
+        .h_full()
+        .flex_shrink_0()
+        .p(px(12.0))
+        .gap(px(10.0))
+        .child(
+            text_input(
+                ctx.settings_search,
+                "搜索设置（如：备份、代理）",
+                move |value| {
+                    ctx_search.settings_search.set(value);
+                },
+            )
+            .bg(PANEL_ALT)
+            .border_color(BORDER),
+        )
+        .child(
+            scroll()
+                .scrollbar(false)
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .child(dynamic(move || -> Vec<AnyElement> {
+                    settings_nav_rows(&ctx_rows)
+                })),
+        )
+        .child(settings_nav_footer())
+}
+
+/// 根据搜索词过滤分类并按分组渲染导航项。
+fn settings_nav_rows(ctx: &UiCtx) -> Vec<AnyElement> {
+    let query = ctx.settings_search.get();
+    let selected = ctx.settings_section.get();
+    let matching: Vec<SettingsSection> = SettingsSection::ALL
+        .iter()
+        .copied()
+        .filter(|section| section.matches_query(&query))
+        .collect();
+    if matching.is_empty() {
+        return vec![view()
+            .w_full()
+            .px(px(8.0))
+            .py(px(6.0))
+            .child(t_dim("没有匹配的设置项。", 11.5))
+            .into_element()];
+    }
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut current_group = "";
+    for section in matching {
+        if section.group() != current_group {
+            current_group = section.group();
+            rows.push(settings_nav_group(current_group).into_element());
+        }
+        rows.push(settings_nav_item(ctx, section, section == selected).into_element());
+    }
+    rows
+}
+
+/// 左侧导航分组标题。
+fn settings_nav_group(title: &'static str) -> View {
+    view().w_full().px(px(10.0)).pt(px(8.0)).pb(px(2.0)).child(
+        text(title)
+            .font_family(FONT_BODY)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(10.5))
+            .text_color(MUTED),
+    )
+}
+
+/// 单个设置分类导航项。
+fn settings_nav_item(ctx: &UiCtx, section: SettingsSection, selected: bool) -> View {
+    let ctx_click = ctx.clone();
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .w_full()
+        .h(px(40.0))
+        .px(px(10.0))
+        .flex_shrink_0()
+        .rounded_xl()
+        .bg(if selected { ACCENT } else { TRANSPARENT })
+        .role(AccessibilityRole::Button)
+        .label(format!("设置分类：{}", section.title()))
+        .window_drag(false)
+        .on_press(move || {
+            ctx_click.settings_section.set(section);
+            if section == SettingsSection::Storage {
+                ctx_click.load_storage();
+            }
+        })
+        .hover(|style| {
+            if selected {
+                style.bg(ACCENT_HOVER)
+            } else {
+                style.bg(PANEL_ALT)
+            }
+        })
+        .transition_colors()
+        .duration(MOTION_FAST)
+        .ease_out()
+        .child(icon(
+            section.icon(),
+            16.0,
+            if selected { INK } else { TEXT_SOFT },
+        ))
+        .child(
+            text(section.title())
+                .font_family(FONT_BODY)
+                .text_size(px(12.5))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if selected { INK } else { TEXT_SOFT }),
+        )
+}
+
+/// 左侧导航底部的版本信息。
+fn settings_nav_footer() -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .px(px(6.0))
+        .pt(px(6.0))
+        .child(logo_mark(24.0))
+        .child(
+            text(format!("DDNet Launcher v{}", env!("CARGO_PKG_VERSION")))
+                .font_family(FONT_BODY)
+                .text_size(px(11.0))
+                .text_color(TEXT_SOFT)
+                .number_of_lines(1u32)
+                .truncate()
+                .flex_1()
+                .min_w(px(0.0)),
+        )
+}
+
+/// 右侧主面板：当前分类的标题与设置分组。
+fn settings_section_body(ctx: &UiCtx) -> View {
+    let section = ctx.settings_section.get();
+    let content = match section {
+        SettingsSection::Appearance => appearance::appearance_section(ctx),
+        SettingsSection::Launch => launch::launch_section(ctx),
+        SettingsSection::Network => network::network_section(ctx),
+        SettingsSection::UpdateSource => update_source::update_source_section(ctx),
+        SettingsSection::ClientShortcut => client_shortcuts::client_shortcut_section(ctx),
+        SettingsSection::Profile => profile::profile_section(ctx),
+        SettingsSection::Storage => storage::storage_section(ctx),
+        SettingsSection::About => about::about_section(ctx),
+    };
+    view()
+        .flex()
+        .flex_col()
+        .gap(px(18.0))
+        .w_full()
+        .pb(px(12.0))
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(icon(section.icon(), 20.0, TEXT))
+                .child(t_title(section.title(), 21.0)),
+        )
+        .child(content)
+}
+
 fn cancel_settings(ctx: &UiCtx) {
     if ctx.settings_saving.get_untracked() {
         return;
@@ -117,56 +432,15 @@ fn cancel_settings(ctx: &UiCtx) {
     ctx.notify(ToastTone::Info, "已取消未保存的修改。".to_string());
 }
 
-/// 根据已保存的设置与启动器状态构造当前基线草稿。
-fn saved_draft(ctx: &UiCtx) -> SettingsDraft {
-    SettingsDraft::from_parts(
-        &ctx.snapshot.get_untracked().settings,
-        &ctx.launcher.get_untracked(),
-    )
-}
-
-/// 草稿与已保存设置是否存在有效差异。
-fn drafts_differ(draft: &SettingsDraft, saved: &SettingsDraft) -> bool {
-    let mut comparable = draft.clone();
-    if comparable.route_mode != NetworkRouteMode::LocalProxy {
-        comparable.proxy_url = saved.proxy_url.clone();
-    }
-    comparable != *saved
-}
-
-/// 每次编辑草稿后重新计算未保存状态，改动回退到基线时自动隐藏保存入口。
-fn refresh_dirty(ctx: &UiCtx) {
-    let draft = ctx.settings_draft.get_untracked();
-    let saved = saved_draft(ctx);
-    ctx.settings_dirty.set(drafts_differ(&draft, &saved));
-}
-
-/// 响应式判定草稿字段是否与已保存设置不同。
-fn draft_changed(
-    ctx: &UiCtx,
-    changed: impl Fn(&SettingsDraft, &SettingsDraft) -> bool + 'static,
-) -> impl Fn() -> bool + 'static {
-    let ctx = ctx.clone();
-    move || {
-        if !ctx.settings_dirty.get() {
-            return false;
-        }
-        let draft = ctx.settings_draft.get();
-        let saved = SettingsDraft::from_parts(&ctx.snapshot.get().settings, &ctx.launcher.get());
-        changed(&draft, &saved)
-    }
-}
-
-/// 响应式判定草稿字段是否与已保存设置不同（按字段读取器比较）。
-fn field_dirty<T: PartialEq + 'static>(
-    ctx: &UiCtx,
-    getter: fn(&SettingsDraft) -> T,
-) -> impl Fn() -> bool + 'static {
-    draft_changed(ctx, move |draft, saved| getter(draft) != getter(saved))
-}
-
 fn save_settings(ctx: &UiCtx) {
     if ctx.settings_saving.get_untracked() {
+        return;
+    }
+    if ctx.storage_busy.get_untracked().is_some() {
+        ctx.notify(
+            ToastTone::Info,
+            "存储恢复或备份操作进行中，请稍后再保存设置。".to_string(),
+        );
         return;
     }
     let draft = ctx.settings_draft.get_untracked();
@@ -192,518 +466,18 @@ fn save_settings(ctx: &UiCtx) {
     ctx.request(BackendRequest::SaveSettings { settings });
 }
 
-/// 设置分组标题（位于卡片外上方的小号弱化文字）。
-fn t_group(title: &'static str) -> Text {
-    text(title)
-        .font_family(FONT_BODY)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(12.5))
-        .text_color(MUTED)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// 行间细分隔线，左右与行内文字对齐。
-fn setting_divider() -> View {
-    view()
-        .w_full()
-        .px(px(SETTINGS_ROW_PADDING_X))
-        .child(view().w_full().h(px(1.0)).bg(BORDER))
-}
-
-/// 设置行左侧的标签与说明。
-fn setting_label(label: &'static str, hint: &'static str) -> View {
-    view()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            t_body(label, 14.0)
-                .text_color(TEXT)
-                .font_weight(FontWeight::MEDIUM),
-        )
-        .child(t_dim(hint, 11.5))
-}
-
-/// 设置行左侧的标签与说明；`dirty` 为真时在标题右侧显示青色圆点。
-fn setting_label_marked(
-    label: &'static str,
-    hint: &'static str,
-    dirty: impl Fn() -> bool + 'static,
-) -> View {
-    view()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(7.0))
-                .child(
-                    t_body(label, 14.0)
-                        .text_color(TEXT)
-                        .font_weight(FontWeight::MEDIUM),
-                )
-                .child(dynamic(move || -> Vec<AnyElement> {
-                    if dirty() {
-                        vec![view()
-                            .size(px(6.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(ACCENT)
-                            .into_element()]
-                    } else {
-                        Vec::new()
-                    }
-                })),
-        )
-        .child(t_dim(hint, 11.5))
-}
-
-/// 左标签、右控件的设置行布局。
-fn setting_row_layout(label: View, control: impl IntoElement) -> View {
-    view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .gap(px(24.0))
-        .px(px(SETTINGS_ROW_PADDING_X))
-        .py(px(SETTINGS_ROW_PADDING_Y))
-        .child(view().flex_1().min_w(px(0.0)).child(label))
-        .child(view().flex_shrink_0().child(control))
-}
-
-/// 左标签、右控件的设置行。
-fn setting_row(label: &'static str, hint: &'static str, control: impl IntoElement) -> View {
-    setting_row_layout(setting_label(label, hint), control)
-}
-
-/// 标签在上、控件铺满的设置行布局（多行输入、列表信息等）。
-fn setting_stack_row_layout(label: View, control: impl IntoElement) -> View {
-    view()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .w_full()
-        .px(px(SETTINGS_ROW_PADDING_X))
-        .py(px(SETTINGS_ROW_PADDING_Y))
-        .child(label)
-        .child(control)
-}
-
-/// 标签在上、控件铺满的设置行（多行输入、列表信息等）。
-fn setting_stack_row(label: &'static str, hint: &'static str, control: impl IntoElement) -> View {
-    setting_stack_row_layout(setting_label(label, hint), control)
-}
-
-/// 设置分组：卡片外小标题 + 内部自动插入分隔线的行列表。
-fn settings_group(title: &'static str, rows: Vec<View>) -> View {
-    let mut card = panel().w_full();
-    for (index, row) in rows.into_iter().enumerate() {
-        if index > 0 {
-            card = card.child(setting_divider());
-        }
-        card = card.child(row);
+    #[test]
+    fn settings_search_matches_titles_and_keywords() {
+        assert!(SettingsSection::Storage.matches_query("备份"));
+        assert!(SettingsSection::Storage.matches_query("CACHE"));
+        assert!(SettingsSection::Storage.matches_query("数据库"));
+        assert!(SettingsSection::Network.matches_query("代理"));
+        assert!(SettingsSection::UpdateSource.matches_query("MANIFEST"));
+        assert!(!SettingsSection::About.matches_query("代理"));
+        assert!(SettingsSection::About.matches_query("  "));
     }
-    view()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .w_full()
-        .child(t_group(title))
-        .child(card)
-}
-
-/// 卡片下方的补充说明。
-fn setting_note(hint: &'static str) -> View {
-    view().w_full().px(px(4.0)).child(t_dim(hint, 11.0))
-}
-
-/// 绑定到 `SettingsDraft` 布尔字段的开关行。
-fn draft_toggle_row(
-    ctx: &UiCtx,
-    label: &'static str,
-    hint: &'static str,
-    getter: fn(&SettingsDraft) -> bool,
-    setter: fn(&mut SettingsDraft, bool),
-) -> View {
-    let ctx_toggle = ctx.clone();
-    view().w_full().child(dynamic(move || -> Vec<AnyElement> {
-        let checked = getter(&ctx_toggle.settings_draft.get());
-        let ctx_click = ctx_toggle.clone();
-        let control = toggle_switch(checked, move || {
-            let next = !getter(&ctx_click.settings_draft.get_untracked());
-            update_draft(&ctx_click, |draft| setter(draft, next));
-        });
-        let dirty = field_dirty(&ctx_toggle, getter);
-        vec![setting_row_layout(setting_label_marked(label, hint, dirty), control).into_element()]
-    }))
-}
-
-/// 绑定到 `SettingsDraft` 字符串字段的单行输入框。
-fn draft_input(
-    ctx: &UiCtx,
-    placeholder: &'static str,
-    getter: fn(&SettingsDraft) -> String,
-    setter: fn(&mut SettingsDraft, String),
-) -> Input {
-    let draft_value = ctx.settings_draft;
-    let ctx_change = ctx.clone();
-    text_input(
-        move || draft_value.with(getter),
-        placeholder,
-        move |value| {
-            ctx_change
-                .settings_draft
-                .update(|draft| setter(draft, value));
-            refresh_dirty(&ctx_change);
-        },
-    )
-}
-
-/// 绑定到 `SettingsDraft` 字符串字段的多行输入框。
-fn draft_area(
-    ctx: &UiCtx,
-    placeholder: &'static str,
-    height: f32,
-    getter: fn(&SettingsDraft) -> String,
-    setter: fn(&mut SettingsDraft, String),
-) -> Input {
-    let draft_value = ctx.settings_draft;
-    let ctx_change = ctx.clone();
-    text_area(
-        move || draft_value.with(getter),
-        placeholder,
-        height,
-        move |value| {
-            ctx_change
-                .settings_draft
-                .update(|draft| setter(draft, value));
-            refresh_dirty(&ctx_change);
-        },
-    )
-}
-
-/// 关闭主窗口行为的分段选择器。
-fn close_behavior_selector(ctx: &UiCtx) -> AnyElement {
-    let ctx_close_mode = ctx.clone();
-    dynamic(move || -> Vec<AnyElement> {
-        let behavior = ctx_close_mode
-            .settings_draft
-            .get()
-            .close_behavior
-            .to_ascii_lowercase();
-        let ctx_ask = ctx_close_mode.clone();
-        let ctx_exit = ctx_close_mode.clone();
-        let ctx_min = ctx_close_mode.clone();
-        vec![segmented_control(
-            360.0,
-            vec![
-                (
-                    "每次询问",
-                    behavior == "ask",
-                    Box::new(move || {
-                        update_draft(&ctx_ask, |draft| {
-                            draft.close_behavior = "ask".to_string();
-                        })
-                    }),
-                ),
-                (
-                    "直接退出",
-                    behavior == "exit",
-                    Box::new(move || {
-                        update_draft(&ctx_exit, |draft| {
-                            draft.close_behavior = "exit".to_string();
-                        })
-                    }),
-                ),
-                (
-                    "最小化到托盘",
-                    behavior == "minimize_to_tray" || behavior == "minimize",
-                    Box::new(move || {
-                        update_draft(&ctx_min, |draft| {
-                            draft.close_behavior = "minimize_to_tray".to_string();
-                        })
-                    }),
-                ),
-            ],
-        )
-        .into_element()]
-    })
-    .into_element()
-}
-
-fn launch_section(ctx: &UiCtx) -> View {
-    let rows = vec![
-        setting_row_layout(
-            setting_label_marked(
-                "关闭主窗口时",
-                "「最小化到托盘」会隐藏主窗口并只保留系统托盘图标；首次引导阶段会直接退出并保留当前引导进度。",
-                draft_changed(ctx, |draft, saved| {
-                    draft.close_behavior != saved.close_behavior
-                }),
-            ),
-            close_behavior_selector(ctx),
-        ),
-        draft_toggle_row(
-            ctx,
-            "启动客户端后最小化启动器",
-            "适合在游戏启动后把桌面让出来；游戏退出且下方选项开启时会自动恢复窗口。",
-            |draft| draft.close_panel_after_launch,
-            |draft, value| draft.close_panel_after_launch = value,
-        ),
-        draft_toggle_row(
-            ctx,
-            "退出游戏后显示启动器",
-            "检测到被启动的客户端进程退出后，将最小化的启动器恢复并前置。",
-            |draft| draft.exit_game_show_launcher,
-            |draft, value| draft.exit_game_show_launcher = value,
-        ),
-        draft_toggle_row(
-            ctx,
-            "启动后自动检查更新",
-            "进入主界面后自动检查默认客户端是否有新版本；首次引导阶段不触发。",
-            |draft| draft.auto_check_updates,
-            |draft, value| draft.auto_check_updates = value,
-        ),
-        draft_toggle_row(
-            ctx,
-            "开机自动启动",
-            "写入当前用户的启动项（Windows 注册表 Run 键）。",
-            |draft| draft.autostart,
-            |draft, value| draft.autostart = value,
-        ),
-    ];
-    view()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .w_full()
-        .child(settings_group("启动与关闭行为", rows))
-        .child(setting_note("这些选项保存在本地设置中，保存后立即生效。"))
-}
-
-fn update_source_section(ctx: &UiCtx) -> View {
-    let rows = vec![
-        draft_toggle_row(
-            ctx,
-            "使用自维护 manifest 更新源",
-            "默认按客户端内置来源检查更新；开启后检查更新与下载会强制读取 manifest。",
-            |draft| draft.use_manifest_source,
-            |draft, value| draft.use_manifest_source = value,
-        ),
-        setting_row_layout(
-            setting_label_marked(
-                "manifest 地址",
-                "仅在上方开关开启时使用；必须为 HTTPS 地址。",
-                draft_changed(ctx, |draft, saved| draft.manifest_url != saved.manifest_url),
-            ),
-            draft_input(
-                ctx,
-                "https://example.com/manifest.json",
-                |draft| draft.manifest_url.clone(),
-                |draft, value| draft.manifest_url = value,
-            )
-            .w(px(SETTINGS_INLINE_INPUT_WIDTH)),
-        ),
-    ];
-    view()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .w_full()
-        .child(settings_group("高级更新源", rows))
-        .child(setting_note(
-            "给需要自定义更新清单的玩家使用；普通流程保持默认即可。",
-        ))
-}
-
-/// 默认客户端所在磁盘的状态徽章。
-fn disk_status_badges(ctx: &UiCtx) -> AnyElement {
-    let ctx = ctx.clone();
-    dynamic(move || -> Vec<AnyElement> {
-        match ctx.disk_info.get() {
-            Some(disk) => {
-                let media = match disk.is_ssd {
-                    Some(true) => "SSD",
-                    Some(false) => "HDD",
-                    None => "未知介质",
-                };
-                vec![view()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(badge(
-                        format!(
-                            "可用 {} / 共 {}",
-                            format_bytes(disk.free_bytes),
-                            format_bytes(disk.total_bytes)
-                        ),
-                        TEXT_SOFT,
-                        PANEL_ALT,
-                    ))
-                    .child(badge(media, ACCENT, ACCENT_TINT))
-                    .into_element()]
-            }
-            None => vec![t_dim(
-                "点击「探测磁盘」查看默认客户端所在磁盘的可用空间与介质类型。",
-                11.0,
-            )
-            .into_element()],
-        }
-    })
-    .into_element()
-}
-
-fn client_shortcut_section(ctx: &UiCtx) -> View {
-    let ctx_shortcuts = ctx.clone();
-    let ctx_probe = ctx.clone();
-    let default_client = ctx.snapshot.get().default_client;
-    let default_info = match &default_client {
-        Some(client) => format!(
-            "{} {} · {}",
-            client.display_name,
-            client.version.as_deref().unwrap_or("版本未知"),
-            client.install_dir
-        ),
-        None => "尚未设置默认客户端；快捷方式与磁盘探测会使用默认安装目录。".to_string(),
-    };
-    let target_for_probe = default_client
-        .as_ref()
-        .map(|client| client.install_dir.clone())
-        .unwrap_or_else(|| {
-            paths::default_ddnet_client_dir()
-                .to_string_lossy()
-                .replace('\\', "/")
-        });
-    let ctx_desktop = ctx_shortcuts.clone();
-    let ctx_start_menu = ctx_shortcuts.clone();
-    let client_desktop = default_client.clone();
-    let client_start_menu = default_client.clone();
-    let info = view()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .w_full()
-        .child(t_mono(default_info, 12.0))
-        .child(disk_status_badges(ctx))
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_3()
-                .child(btn_secondary(text("探测磁盘"), move || {
-                    ctx_probe.request(BackendRequest::ProbeDisk {
-                        path: target_for_probe.clone(),
-                    });
-                }))
-                .child(btn_secondary(text("创建桌面快捷方式"), move || {
-                    create_shortcut_for_client(&ctx_desktop, client_desktop.as_ref(), true, false);
-                }))
-                .child(btn_secondary(
-                    text("创建开始菜单快捷方式"),
-                    move || {
-                        create_shortcut_for_client(
-                            &ctx_start_menu,
-                            client_start_menu.as_ref(),
-                            false,
-                            true,
-                        );
-                    },
-                )),
-        );
-    settings_group(
-        "客户端目录与快捷方式",
-        vec![setting_stack_row(
-            "当前默认客户端",
-            "快捷方式始终针对当前默认客户端创建；移除客户端记录不会删除磁盘目录。",
-            info,
-        )],
-    )
-}
-
-fn create_shortcut_for_client(
-    ctx: &UiCtx,
-    client: Option<&ClientInstallation>,
-    desktop: bool,
-    start_menu: bool,
-) {
-    let Some(client) = client else {
-        ctx.notify(
-            ToastTone::Error,
-            "还没有默认客户端，请先在「客户端管理」里设置默认客户端。".to_string(),
-        );
-        return;
-    };
-    ctx.request(BackendRequest::CreateShortcuts {
-        request: CreateShortcutsRequest {
-            executable_path: client.executable_path.clone(),
-            working_dir: client.install_dir.clone(),
-            display_name: client.display_name.clone(),
-            desktop,
-            start_menu,
-        },
-    });
-}
-
-fn profile_section(ctx: &UiCtx) -> View {
-    let ctx_guide = ctx.clone();
-    let rows = vec![
-        setting_row_layout(
-            setting_label_marked(
-                "启动器昵称",
-                "1–15 个字符，显示在启动台问候与告别页。",
-                draft_changed(ctx, |draft, saved| draft.player_name != saved.player_name),
-            ),
-            draft_input(
-                ctx,
-                "例如：DDNet Player",
-                |draft| draft.player_name.clone(),
-                |draft, value| draft.player_name = value,
-            )
-            .max_length(15u32)
-            .w(px(SETTINGS_INLINE_INPUT_WIDTH)),
-        ),
-        setting_row(
-            "重新打开首次引导",
-            "重新打开引导不会清除已登记的客户端，只会从头展示介绍、昵称、定位与导览。",
-            btn_secondary(text("重新打开首次引导"), move || {
-                let draft = ctx_guide.settings_draft.get_untracked();
-                let name = draft.player_name.trim().to_string();
-                ctx_guide.profile_name.set(name.clone());
-                ctx_guide.update_launcher(|state| {
-                    state.player_name = name;
-                    state.use_manifest_source = draft.use_manifest_source;
-                    state.manifest_url = draft.manifest_url.trim().to_string();
-                    state.restart_onboarding();
-                });
-                ctx_guide.locate_tab.set(super::state::LocateTab::Download);
-                ctx_guide.validate_result.set(None);
-                ctx_guide.prepare.set(None);
-                ctx_guide.prepare_target_touched.set(false);
-                ctx_guide.phase.set(UiPhase::Onboarding);
-                ctx_guide.go_to_page(super::state::Page::Home);
-                let target = ctx_guide.prepare_target.get_untracked();
-                ctx_guide.request(BackendRequest::ProbeDisk { path: target });
-            }),
-        ),
-    ];
-    view()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .w_full()
-        .child(settings_group("玩家昵称与首次引导", rows))
-        .child(setting_note(
-            "昵称只保存在本机启动器状态文件中；可以随时重新播放首次引导。",
-        ))
-}
-
-fn update_draft(ctx: &UiCtx, update: impl FnOnce(&mut SettingsDraft)) {
-    ctx.settings_draft.update(update);
-    refresh_dirty(ctx);
 }

@@ -14,7 +14,9 @@ pub const DATABASE_FILE_NAME: &str = "ddnet-launcher.sqlite";
 pub const LEGACY_DATABASE_FILE_NAME: &str = "ddnet-manager.sqlite";
 
 /// 首次引导与界面状态文件名。
-const LAUNCHER_STATE_FILE: &str = "launcher-state.json";
+pub const LAUNCHER_STATE_FILE_NAME: &str = "launcher-state.json";
+/// 默认备份目录名（位于数据根目录下）。
+pub const BACKUP_DIR_NAME: &str = "backups";
 
 /// 返回可执行文件所在目录。
 fn executable_dir() -> Option<PathBuf> {
@@ -65,7 +67,17 @@ pub fn legacy_database_path() -> PathBuf {
 
 /// 返回首次引导与界面状态文件路径。
 pub fn launcher_state_path() -> PathBuf {
-    data_root().join(LAUNCHER_STATE_FILE)
+    data_root().join(LAUNCHER_STATE_FILE_NAME)
+}
+
+/// 返回默认备份目录路径。
+pub fn default_backup_dir() -> PathBuf {
+    data_root().join(BACKUP_DIR_NAME)
+}
+
+/// 把路径规约为统一使用正斜杠的展示与持久化文本。
+pub fn normalize_path_text(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 /// 返回首次运行下载 DDNet 时的默认目标目录。
@@ -93,7 +105,12 @@ mod tests {
     fn state_and_database_share_data_root() {
         let root = data_root();
         assert_eq!(database_path(), root.join(DATABASE_FILE_NAME));
-        assert_eq!(launcher_state_path(), root.join(LAUNCHER_STATE_FILE));
+        assert_eq!(launcher_state_path(), root.join(LAUNCHER_STATE_FILE_NAME));
+    }
+
+    #[test]
+    fn default_backup_dir_lives_under_data_root() {
+        assert_eq!(default_backup_dir(), data_root().join(BACKUP_DIR_NAME));
     }
 
     #[test]

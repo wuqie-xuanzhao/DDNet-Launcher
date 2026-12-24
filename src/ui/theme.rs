@@ -245,6 +245,23 @@ pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static)
         .child(label)
 }
 
+/// 弱化文字按钮禁用/加载态。
+pub(crate) fn btn_quiet_disabled<L: IntoElement>(label: L) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .h(px(36.0))
+        .px(px(14.0))
+        .rounded_full()
+        .text_color(MUTED)
+        .text_size(px(12.5))
+        .font_family(FONT_BODY)
+        .window_drag(false)
+        .child(label)
+}
+
 /// 小标签/徽章。
 pub(crate) fn badge(
     label: impl IntoReactive<SharedString>,

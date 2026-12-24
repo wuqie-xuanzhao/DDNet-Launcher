@@ -17,6 +17,8 @@ mod playtime;
 /// 客户端扫描服务。
 pub mod scan;
 mod startup;
+/// 存储与备份服务。
+pub mod storage;
 mod system;
 mod versions;
 
@@ -36,6 +38,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
+/// 存储与备份概览、备份条目与操作结果类型。
+pub use storage::{BackupEntry, StorageOutcome, StorageOverview};
 /// 桌面快捷方式创建、目录选择、磁盘探测与相关请求类型。
 pub use system::{
     create_shortcuts, pick_directory, pick_directory_with_title, probe_disk,
@@ -84,6 +88,8 @@ pub struct Backend {
     pub(crate) prepare_cancel: Arc<PrepareCancelState>,
     /// 官方历史版本安装进行中标记，防止并发覆盖下载临时目录与取消状态。
     pub(crate) official_install_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// 存储恢复/清理等维护操作进行中标记，阻止并发写入被恢复的数据。
+    pub(crate) storage_maintenance: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) data_root: PathBuf,
     pub(crate) cache_dir: PathBuf,
     pub(crate) events: EventBus,
@@ -129,6 +135,7 @@ impl Backend {
             scan_cancel: Arc::new(ScanCancelState::default()),
             prepare_cancel: Arc::new(PrepareCancelState::default()),
             official_install_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            storage_maintenance: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             data_root: data_root.to_path_buf(),
             cache_dir: cache_dir.to_path_buf(),
             events: EventBus::new(),
@@ -172,6 +179,7 @@ impl Backend {
         is_default: bool,
         custom_name: Option<&str>,
     ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
         let mut client = self.validate_client_dir(Path::new(install_dir))?;
         if client.health != ClientHealth::Ok {
             return Err(ManagerError::Internal(format!(
@@ -204,6 +212,7 @@ impl Backend {
         id: &str,
         name: &str,
     ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err(ManagerError::Internal("客户端名称不能为空".to_string()));
@@ -221,11 +230,13 @@ impl Backend {
 
     /// 从注册表移除客户端记录，不删除磁盘文件。
     pub fn remove_client_installation(&self, id: &str) -> Result<(), ManagerError> {
+        self.ensure_storage_idle()?;
         self.registry.remove_client_installation(id)
     }
 
     /// 设置默认客户端，并重新验证目录健康与启动兼容性。
     pub fn set_default_client(&self, id: &str) -> Result<(), ManagerError> {
+        self.ensure_storage_idle()?;
         let client = self
             .registry
             .client_installation_by_id(id)?
@@ -279,6 +290,7 @@ impl Backend {
     ///
     /// 注册表同步失败时回滚 SQLite 中的设置，避免界面与持久化状态不一致。
     pub fn save_settings(&self, settings: &AppSettings) -> Result<AppSettings, ManagerError> {
+        self.ensure_storage_idle()?;
         let previous = self.registry.load_app_settings().ok();
         self.registry.save_app_settings(settings)?;
         #[cfg(target_os = "windows")]
@@ -298,6 +310,7 @@ impl Backend {
 
     /// 启动指定客户端并在后台监控退出。
     pub fn launch_client(&self, path: &str) -> Result<(), ManagerError> {
+        self.ensure_storage_idle()?;
         if self.is_client_running(Path::new(path)).unwrap_or(false) {
             return Err(ManagerError::Internal(
                 "客户端已在运行中，无需重复启动。".to_string(),
@@ -338,6 +351,7 @@ impl Backend {
 
     /// 重新验证并启动默认客户端，同时写入启动探测结果。
     pub fn launch_default_client(&self) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
         let client = self.registry.get_default_client()?.ok_or_else(|| {
             ManagerError::NotFound("default client is not configured".to_string())
         })?;
