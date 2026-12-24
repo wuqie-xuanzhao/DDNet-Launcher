@@ -125,11 +125,6 @@ pub enum AppEvent {
     InstallFailed(DownloadJob),
     /// 首次下载/准备客户端进度。
     PrepareProgress(Box<PrepareProgress>),
-    /// 扫描阶段因超时提前结束，已保留此前找到的结果。
-    ScanTimedOut {
-        /// 发生超时的扫描阶段。
-        phase: ScanPhase,
-    },
     /// 被启动的客户端进程已退出。
     ClientExited {
         /// 对应安装记录 ID（未知时为 `None`）。

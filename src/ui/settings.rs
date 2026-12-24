@@ -1,4 +1,4 @@
-//! 设置页面：外观、网络、扫描、启动行为、更新源、快捷方式与关于。
+//! 设置页面：外观、网络、启动行为、更新源、快捷方式与关于。
 
 mod appearance;
 
@@ -46,7 +46,6 @@ pub(crate) fn settings_page(ctx: &UiCtx) -> View {
                         .pb(px(12.0))
                         .child(appearance::appearance_section(ctx))
                         .child(network_section(ctx))
-                        .child(scan_section(ctx))
                         .child(launch_section(ctx))
                         .child(update_source_section(ctx))
                         .child(client_shortcut_section(ctx))
@@ -338,56 +337,6 @@ fn network_mirrors_field(ctx: &UiCtx) -> View {
             |draft| draft.mirror_prefixes.clone(),
             |draft, value| draft.mirror_prefixes = value,
         ),
-    )
-}
-
-fn scan_section(ctx: &UiCtx) -> View {
-    settings_section(
-        "客户端扫描",
-        "扫描只检查 Steam、各盘 Games 与用户 Downloads/Desktop/Documents 等常见位置，并对每个目录限制递归深度，不会扫描全盘。",
-        view()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .w_full()
-            .child(field_block(
-                "排除的目录",
-                "每行一个绝对路径；这些目录及其子目录会被跳过。",
-                draft_area(
-                    ctx,
-                    "例如 D:/Temp\nD:/Archive",
-                    80.0,
-                    |draft| draft.scan_excluded_paths.clone(),
-                    |draft, value| draft.scan_excluded_paths = value,
-                ),
-            ))
-            .child(
-                view()
-                    .flex()
-                    .flex_row()
-                    .gap_3()
-                    .w_full()
-                    .child(field_block(
-                        "最大结果数",
-                        "留空使用默认值 50。",
-                        draft_input(
-                            ctx,
-                            "50",
-                            |draft| draft.scan_max_results.clone(),
-                            |draft, value| draft.scan_max_results = value,
-                        ),
-                    ))
-                    .child(field_block(
-                        "扫描软超时（秒）",
-                        "留空使用默认值 180。常见目录树较大时可调到 600 以上。",
-                        draft_input(
-                            ctx,
-                            "180",
-                            |draft| draft.scan_timeout_secs.clone(),
-                            |draft, value| draft.scan_timeout_secs = value,
-                        ),
-                    )),
-            ),
     )
 }
 

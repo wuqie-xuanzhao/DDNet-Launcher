@@ -240,15 +240,6 @@ impl NetworkRouteConfig {
 pub struct AppSettings {
     /// 用户显式启用的网络代理或镜像路由。
     pub network_route: Option<NetworkRouteConfig>,
-    /// 扫描时排除的路径列表。
-    #[serde(default)]
-    pub scan_excluded_paths: Vec<String>,
-    /// 扫描最多收集多少条候选；None 用默认 (50)。
-    #[serde(default)]
-    pub scan_max_results: Option<usize>,
-    /// 扫描软超时（秒）；None 用默认 (180)。常见目录树很大时可调到 600+。
-    #[serde(default)]
-    pub scan_timeout_secs: Option<u64>,
     /// 启动客户端后是否最小化 Manager 面板。
     #[serde(default = "default_close_panel_after_launch")]
     pub close_panel_after_launch: bool,
@@ -306,9 +297,6 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             network_route: None,
-            scan_excluded_paths: Vec::new(),
-            scan_max_results: None,
-            scan_timeout_secs: None,
             close_panel_after_launch: default_close_panel_after_launch(),
             auto_check_updates: false,
             autostart: default_autostart(),

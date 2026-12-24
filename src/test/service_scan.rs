@@ -107,35 +107,14 @@ fn upsert_scan_hit_preserves_user_custom_name() {
 }
 
 fn scan_walker_for_test<'a>(
-    excluded: &'a [PathBuf],
     cancel: &'a CancellationToken,
     events: &'a EventBus,
 ) -> ScanWalker<'a> {
     ScanWalker {
-        excluded,
-        deadline: Instant::now() + Duration::from_secs(30),
         cancel,
         events,
-        max_results: 50,
         candidates: Vec::new(),
     }
-}
-
-#[test]
-fn scan_walker_keeps_candidates_when_deadline_expires() {
-    let dir = tempfile::tempdir().expect("临时目录");
-    let root = dir.path();
-    std::fs::write(root.join("noise.txt"), b"").expect("写入噪声文件");
-    let existing = root.join("client");
-    let events = EventBus::new();
-    let cancel = CancellationToken::new();
-    let mut walker = scan_walker_for_test(&[], &cancel, &events);
-    walker.candidates.push(existing.clone());
-    walker.deadline = Instant::now() - Duration::from_secs(1);
-
-    let stop = walker.walk_root(root);
-    assert!(matches!(stop, WalkStop::TimedOut));
-    assert_eq!(walker.candidates, vec![existing]);
 }
 
 #[test]
@@ -148,7 +127,7 @@ fn scan_walker_finds_executable_within_depth_limit() {
 
     let events = EventBus::new();
     let cancel = CancellationToken::new();
-    let mut walker = scan_walker_for_test(&[], &cancel, &events);
+    let mut walker = scan_walker_for_test(&cancel, &events);
     let stop = walker.walk_root(root);
     assert!(matches!(stop, WalkStop::Completed));
     assert_eq!(walker.candidates, vec![shallow]);
@@ -164,23 +143,7 @@ fn scan_walker_ignores_executable_beyond_depth_limit() {
 
     let events = EventBus::new();
     let cancel = CancellationToken::new();
-    let mut walker = scan_walker_for_test(&[], &cancel, &events);
-    let _ = walker.walk_root(root);
-    assert!(walker.candidates.is_empty());
-}
-
-#[test]
-fn scan_walker_prunes_excluded_subtree() {
-    let dir = tempfile::tempdir().expect("临时目录");
-    let root = dir.path();
-    let skipped = root.join("Archive");
-    std::fs::create_dir_all(&skipped).expect("创建目录");
-    std::fs::write(skipped.join("DDNet.exe"), b"").expect("写入 exe");
-
-    let events = EventBus::new();
-    let cancel = CancellationToken::new();
-    let excluded = vec![skipped.clone()];
-    let mut walker = scan_walker_for_test(&excluded, &cancel, &events);
+    let mut walker = scan_walker_for_test(&cancel, &events);
     let _ = walker.walk_root(root);
     assert!(walker.candidates.is_empty());
 }

@@ -247,19 +247,6 @@ impl UiCtx {
     fn handle_app_event(&self, event: AppEvent) {
         match event {
             AppEvent::ScanProgress(progress) => self.apply_scan_progress(progress),
-            AppEvent::ScanTimedOut { phase } => {
-                if !self.scan.get_untracked().running {
-                    return;
-                }
-                let note = match phase {
-                    crate::service::events::ScanPhase::Scanning => "扫描超时，已使用已发现的结果。",
-                    _ => "扫描已结束。",
-                };
-                self.scan.update(|scan| {
-                    scan.note = note.to_string();
-                });
-                self.notify(ToastTone::Info, "扫描超时，已保留已发现结果。".to_string());
-            }
             AppEvent::DownloadProgress(job) => {
                 if self.accept_job_event(&job.id) {
                     self.download.set(Some(job));

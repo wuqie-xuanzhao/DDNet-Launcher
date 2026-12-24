@@ -205,12 +205,6 @@ pub(crate) struct SettingsDraft {
     pub route_mode: NetworkRouteMode,
     /// 本地代理地址。
     pub proxy_url: String,
-    /// 扫描排除路径（每行一个）。
-    pub scan_excluded_paths: String,
-    /// 扫描最大结果数（留空为默认）。
-    pub scan_max_results: String,
-    /// 扫描超时秒数（留空为默认）。
-    pub scan_timeout_secs: String,
     /// 启动客户端后最小化面板。
     pub close_panel_after_launch: bool,
     /// 退出游戏后弹出启动器。
@@ -254,15 +248,6 @@ impl SettingsDraft {
         Self {
             route_mode,
             proxy_url,
-            scan_excluded_paths: settings.scan_excluded_paths.join("\n"),
-            scan_max_results: settings
-                .scan_max_results
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-            scan_timeout_secs: settings
-                .scan_timeout_secs
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
             close_panel_after_launch: settings.close_panel_after_launch,
             exit_game_show_launcher: settings.exit_game_show_launcher,
             close_behavior: settings.close_behavior.clone(),
@@ -308,13 +293,8 @@ impl SettingsDraft {
                 })
             }
         };
-        let scan_max_results = parse_optional_usize(&self.scan_max_results, "扫描最大结果数", 1)?;
-        let scan_timeout_secs = parse_optional_u64(&self.scan_timeout_secs, "扫描超时秒数", 3)?;
         let mut settings = base.clone();
         settings.network_route = route;
-        settings.scan_excluded_paths = split_lines(&self.scan_excluded_paths);
-        settings.scan_max_results = scan_max_results;
-        settings.scan_timeout_secs = scan_timeout_secs;
         settings.close_panel_after_launch = self.close_panel_after_launch;
         settings.exit_game_show_launcher = self.exit_game_show_launcher;
         settings.close_behavior = self.close_behavior.clone();
@@ -331,15 +311,6 @@ impl SettingsDraft {
     }
 }
 
-/// 把多行文本拆成非空项（保留路径中的逗号）。
-pub(crate) fn split_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 /// 把多行/逗号分隔文本拆成 host 或前缀列表。
 pub(crate) fn split_hosts(text: &str) -> Vec<String> {
     text.split(['\n', '\r', ',', ';'])
@@ -347,34 +318,6 @@ pub(crate) fn split_hosts(text: &str) -> Vec<String> {
         .filter(|item| !item.is_empty())
         .map(str::to_string)
         .collect()
-}
-
-fn parse_optional_usize(text: &str, label: &str, minimum: usize) -> Result<Option<usize>, String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let value = trimmed
-        .parse::<usize>()
-        .map_err(|_| format!("{label}需要是正整数"))?;
-    if value < minimum {
-        return Err(format!("{label}不能小于 {minimum}"));
-    }
-    Ok(Some(value))
-}
-
-fn parse_optional_u64(text: &str, label: &str, minimum: u64) -> Result<Option<u64>, String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    let value = trimmed
-        .parse::<u64>()
-        .map_err(|_| format!("{label}需要是正整数"))?;
-    if value < minimum {
-        return Err(format!("{label}不能小于 {minimum}"));
-    }
-    Ok(Some(value))
 }
 
 pub(crate) use motion::BootParticle;

@@ -6,14 +6,9 @@ use crate::error::ManagerError;
 use crate::models::{ClientHealth, ClientInstallation};
 use crate::registry::ClientRegistry;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
-/// 默认最多收集的候选数。
-const DEFAULT_SCAN_MAX_RESULTS: usize = 50;
-/// 默认扫描软超时（秒）。
-const DEFAULT_SCAN_TIMEOUT_SECS: u64 = 180;
 /// 常见目录扫描的最大递归深度（根目录为 0，直接子项为 1）。
 const MAX_SCAN_DEPTH: usize = 4;
 
@@ -76,20 +71,6 @@ impl Backend {
     /// 只读取 Steam common、各盘 Games、用户 Downloads/Desktop/Documents 以及已登记
     /// 客户端目录，限深递归；不会枚举整盘或其他目录。
     pub async fn scan_clients(&self) -> Result<Vec<ClientInstallation>, ManagerError> {
-        let settings = self.registry.load_app_settings()?;
-        let excluded: Vec<PathBuf> = settings
-            .scan_excluded_paths
-            .iter()
-            .map(PathBuf::from)
-            .collect();
-        let max_results = settings
-            .scan_max_results
-            .filter(|value| *value > 0)
-            .unwrap_or(DEFAULT_SCAN_MAX_RESULTS);
-        let timeout_secs = settings
-            .scan_timeout_secs
-            .filter(|value| *value > 0)
-            .unwrap_or(DEFAULT_SCAN_TIMEOUT_SECS);
         let master_cancel = CancellationToken::new();
         if !self.scan_cancel.try_set(master_cancel.clone()) {
             return Err(ManagerError::Internal(
@@ -104,9 +85,6 @@ impl Backend {
             run_local_scan(ScanRunRequest {
                 registry: &registry,
                 events: &events,
-                excluded: &excluded,
-                max_results,
-                timeout_secs,
                 cancel: &master_cancel,
             })
         })
@@ -123,9 +101,6 @@ impl Backend {
 struct ScanRunRequest<'a> {
     registry: &'a ClientRegistry,
     events: &'a EventBus,
-    excluded: &'a [PathBuf],
-    max_results: usize,
-    timeout_secs: u64,
     cancel: &'a CancellationToken,
 }
 
@@ -134,48 +109,25 @@ fn run_local_scan(request: ScanRunRequest<'_>) -> Result<Vec<ClientInstallation>
     if request.cancel.is_cancelled() {
         return Err(scan_canceled_error());
     }
-    let deadline = Instant::now() + Duration::from_secs(request.timeout_secs.max(1));
-    let budget = RootCollectBudget {
-        deadline,
-        cancel: request.cancel,
-    };
-    let roots = collect_scan_roots(request.registry, &budget)?;
+    let roots = collect_scan_roots(request.registry, request.cancel)?;
     if request.cancel.is_cancelled() {
         return Err(scan_canceled_error());
     }
     let mut walker = ScanWalker {
-        excluded: request.excluded,
-        deadline,
         cancel: request.cancel,
         events: request.events,
-        max_results: request.max_results,
         candidates: Vec::new(),
     };
-    let mut timed_out = false;
     for root in &roots {
         if request.cancel.is_cancelled() {
             return Err(scan_canceled_error());
         }
-        if Instant::now() >= deadline {
-            timed_out = true;
-            break;
-        }
         match walker.walk_root(root) {
             WalkStop::Completed => {}
-            WalkStop::LimitReached => break,
-            WalkStop::TimedOut => {
-                timed_out = true;
-                break;
-            }
             WalkStop::Canceled => return Err(scan_canceled_error()),
         }
     }
-    if timed_out {
-        request.events.emit(AppEvent::ScanTimedOut {
-            phase: ScanPhase::Scanning,
-        });
-    }
-    validate_candidates(&walker.candidates, request.registry, request.excluded)
+    validate_candidates(&walker.candidates, request.registry)
 }
 
 fn scan_canceled_error() -> ManagerError {
@@ -184,11 +136,8 @@ fn scan_canceled_error() -> ManagerError {
 
 /// 常见目录扫描器状态。
 struct ScanWalker<'a> {
-    excluded: &'a [PathBuf],
-    deadline: Instant,
     cancel: &'a CancellationToken,
     events: &'a EventBus,
-    max_results: usize,
     candidates: Vec<PathBuf>,
 }
 
@@ -196,14 +145,6 @@ impl ScanWalker<'_> {
     /// 扫描单个根目录，命中 `DDNet.exe`/`ddnet.exe` 时记录其父目录。
     fn walk_root(&mut self, root: &Path) -> WalkStop {
         let root_path = root.to_path_buf();
-        if is_excluded_path(root, self.excluded) {
-            self.events
-                .emit(AppEvent::ScanProgress(ScanProgress::DirectorySkipped {
-                    root: root_path,
-                    reason: "命中排除路径".to_string(),
-                }));
-            return WalkStop::Completed;
-        }
         self.events
             .emit(AppEvent::ScanProgress(ScanProgress::DirectoryStarted {
                 root: root_path.clone(),
@@ -213,15 +154,10 @@ impl ScanWalker<'_> {
         let walker = WalkDir::new(root)
             .max_depth(MAX_SCAN_DEPTH)
             .follow_links(false)
-            .into_iter()
-            .filter_entry(|entry| !is_excluded_path(entry.path(), self.excluded));
+            .into_iter();
         for entry in walker {
             if self.cancel.is_cancelled() {
                 stop = WalkStop::Canceled;
-                break;
-            }
-            if Instant::now() >= self.deadline {
-                stop = WalkStop::TimedOut;
                 break;
             }
             let entry = match entry {
@@ -248,10 +184,6 @@ impl ScanWalker<'_> {
                 .emit(AppEvent::ScanProgress(ScanProgress::FoundChanged {
                     found: self.candidates.len(),
                 }));
-            if self.candidates.len() >= self.max_results {
-                stop = WalkStop::LimitReached;
-                break;
-            }
         }
         self.events
             .emit(AppEvent::ScanProgress(ScanProgress::DirectoryCompleted {
@@ -266,8 +198,6 @@ impl ScanWalker<'_> {
 /// 单根目录扫描的终止原因。
 enum WalkStop {
     Completed,
-    LimitReached,
-    TimedOut,
     Canceled,
 }
 
@@ -283,13 +213,11 @@ fn is_ddnet_executable_name(name: &std::ffi::OsStr) -> bool {
 fn validate_candidates(
     candidates: &[PathBuf],
     registry: &ClientRegistry,
-    excluded: &[PathBuf],
 ) -> Result<Vec<ClientInstallation>, ManagerError> {
     let mut installations = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for parent in candidates {
-        if crate::client_scan::is_local_smoke_tmp_path(parent) || is_excluded_path(parent, excluded)
-        {
+        if crate::client_scan::is_local_smoke_tmp_path(parent) {
             continue;
         }
         let Ok(mut installation) = crate::client_scan::validate_client_dir(parent) else {
@@ -312,24 +240,6 @@ fn validate_candidates(
     }
     installations.sort_by(|a, b| a.install_dir.cmp(&b.install_dir));
     Ok(installations)
-}
-
-/// 判断候选目录是否命中排除路径（包含其子目录，Windows 下大小写不敏感）。
-fn is_excluded_path(path: &Path, excluded: &[PathBuf]) -> bool {
-    if excluded.is_empty() {
-        return false;
-    }
-    let normalized = crate::client_scan::normalize_for_compare(path);
-    excluded.iter().any(|item| {
-        let excluded_path = crate::client_scan::normalize_for_compare(item);
-        if excluded_path.is_empty() {
-            return true;
-        }
-        normalized == excluded_path
-            || normalized
-                .strip_prefix(&excluded_path)
-                .is_some_and(|rest| rest.starts_with('/'))
-    })
 }
 
 /// 用 registry 指纹库升级扫描识别结果。
@@ -408,26 +318,14 @@ fn upsert_scan_hit(
     to_upsert
 }
 
-/// 扫描根收集的预算：共享总超时与取消令牌，避免注册表遍历脱离门限。
-struct RootCollectBudget<'a> {
-    deadline: Instant,
-    cancel: &'a CancellationToken,
-}
-
-impl RootCollectBudget<'_> {
-    fn expired(&self) -> bool {
-        self.cancel.is_cancelled() || Instant::now() >= self.deadline
-    }
-}
-
 /// 扫描根目录：常见安装位置 + 注册表已保存的客户端目录。
 fn collect_scan_roots(
     registry: &ClientRegistry,
-    budget: &RootCollectBudget<'_>,
+    cancel: &CancellationToken,
 ) -> Result<Vec<PathBuf>, ManagerError> {
     let mut roots = collect_common_roots();
     #[cfg(windows)]
-    for path in collect_registry_roots(budget) {
+    for path in collect_registry_roots(cancel) {
         push_existing_dir(&mut roots, path);
     }
     for client in registry.list_client_installations()? {
@@ -518,7 +416,7 @@ fn push_existing_dir(roots: &mut Vec<PathBuf>, path: PathBuf) {
 /// 只读取明确带有 QmClient / DDNet 线索的条目，并只返回当前存在的目录；
 /// 注册表读取失败时静默跳过，不影响普通扫描。
 #[cfg(windows)]
-fn collect_registry_roots(budget: &RootCollectBudget<'_>) -> Vec<PathBuf> {
+fn collect_registry_roots(cancel: &CancellationToken) -> Vec<PathBuf> {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
@@ -538,12 +436,12 @@ fn collect_registry_roots(budget: &RootCollectBudget<'_>) -> Vec<PathBuf> {
         ),
     ];
     for (hive, path) in uninstall_paths {
-        if budget.expired() {
+        if cancel.is_cancelled() {
             break;
         }
         let key = RegKey::predef(hive);
         if let Ok(uninstall) = key.open_subkey(path) {
-            collect_uninstall_roots(&uninstall, &mut roots, budget);
+            collect_uninstall_roots(&uninstall, &mut roots, cancel);
         }
     }
     for (hive, path) in [
@@ -551,12 +449,12 @@ fn collect_registry_roots(budget: &RootCollectBudget<'_>) -> Vec<PathBuf> {
         (HKEY_LOCAL_MACHINE, "SOFTWARE\\QmClient"),
         (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\QmClient"),
     ] {
-        if budget.expired() {
+        if cancel.is_cancelled() {
             break;
         }
         let key = RegKey::predef(hive);
         if let Ok(software) = key.open_subkey(path) {
-            collect_qmclient_registry_paths(&software, 0, &mut roots, budget);
+            collect_qmclient_registry_paths(&software, 0, &mut roots, cancel);
         }
     }
     roots
@@ -567,7 +465,7 @@ fn collect_registry_roots(budget: &RootCollectBudget<'_>) -> Vec<PathBuf> {
 fn collect_uninstall_roots(
     uninstall: &winreg::RegKey,
     roots: &mut Vec<PathBuf>,
-    budget: &RootCollectBudget<'_>,
+    cancel: &CancellationToken,
 ) {
     const PATH_VALUES: [&str; 4] = [
         "InstallLocation",
@@ -576,7 +474,7 @@ fn collect_uninstall_roots(
         "UninstallString",
     ];
     for name in uninstall.enum_keys().flatten() {
-        if budget.expired() {
+        if cancel.is_cancelled() {
             break;
         }
         let Ok(entry) = uninstall.open_subkey(&name) else {
@@ -611,13 +509,13 @@ fn collect_qmclient_registry_paths(
     key: &winreg::RegKey,
     depth: usize,
     roots: &mut Vec<PathBuf>,
-    budget: &RootCollectBudget<'_>,
+    cancel: &CancellationToken,
 ) {
-    if budget.expired() {
+    if cancel.is_cancelled() {
         return;
     }
     for name in key.enum_values().flatten().map(|(name, _)| name) {
-        if budget.expired() {
+        if cancel.is_cancelled() {
             break;
         }
         if !is_install_path_value_name(&name) {
@@ -634,11 +532,11 @@ fn collect_qmclient_registry_paths(
         return;
     }
     for name in key.enum_keys().flatten() {
-        if budget.expired() {
+        if cancel.is_cancelled() {
             break;
         }
         if let Ok(subkey) = key.open_subkey(&name) {
-            collect_qmclient_registry_paths(&subkey, depth + 1, roots, budget);
+            collect_qmclient_registry_paths(&subkey, depth + 1, roots, cancel);
         }
     }
 }
