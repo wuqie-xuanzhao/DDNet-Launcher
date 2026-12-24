@@ -64,10 +64,18 @@ fn tour_card(ctx: &UiCtx, stop: TourStop) -> View {
         .p(px(24.0))
         .gap(px(14.0))
         .shadow_2xl()
-        .child(tour_header(stop, index, total))
-        .child(t_title(stop.title(), 22.0))
-        .child(t_body(stop.body(), 13.0))
-        .child(tour_dots(index, total))
+        .child(
+            // 导览切换即时替换说明内容；卡片与底部按钮保持静止。
+            view()
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .w_full()
+                .child(tour_header(stop, index, total))
+                .child(t_title(stop.title(), 22.0))
+                .child(t_body(stop.body(), 13.0))
+                .child(tour_dots(index, total)),
+        )
         .child(
             view()
                 .flex()
@@ -123,11 +131,13 @@ fn tour_dots(index: usize, total: usize) -> View {
     for position in 0..total {
         let current = position == index;
         dots.push(
-            view()
-                .h(px(7.0))
-                .w(px(if current { 22.0 } else { 7.0 }))
-                .rounded_full()
-                .bg(if current { ACCENT } else { rgba(0xffffff2e) }),
+            view().w(px(22.0)).h(px(7.0)).child(
+                view()
+                    .h(px(7.0))
+                    .w(px(if current { 22.0 } else { 7.0 }))
+                    .rounded_full()
+                    .bg(if current { ACCENT } else { TINT_2E }),
+            ),
         );
     }
     view()

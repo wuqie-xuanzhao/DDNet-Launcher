@@ -72,9 +72,9 @@ pub fn resolve_launch_target(path: &Path) -> Result<LaunchTarget, ManagerError> 
             ))
         })?;
 
-    if !is_ddnet_process_name(file_name) {
+    if !crate::client_catalog::is_known_client_executable_name(file_name) {
         return Err(ManagerError::Internal(format!(
-            "launch target is not a DDNet executable: {file_name}"
+            "launch target is not a supported client executable: {file_name}"
         )));
     }
 

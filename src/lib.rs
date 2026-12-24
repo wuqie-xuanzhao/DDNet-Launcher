@@ -24,6 +24,12 @@ pub mod mirror;
 pub mod models;
 /// 网络路由配置与探测。
 pub mod network_route;
+/// 官方客户端发布资产审核校验表。
+pub mod official_checksums;
+/// 官方历史版本中文摘要。
+pub mod official_notes_zh;
+/// 官方 DDNet / Teeworlds 历史版本索引。
+pub mod official_releases;
 /// 首次引导状态机。
 pub mod onboarding;
 /// 面板外观设置模型。

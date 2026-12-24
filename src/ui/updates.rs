@@ -11,54 +11,34 @@ use crate::models::{
 };
 use nsh_core::prelude::*;
 
+mod layout;
+mod official;
+
 /// 更新与下载页面。
 pub(crate) fn updates_page(ctx: &UiCtx) -> View {
-    let ctx_content = ctx.clone();
-    view()
-        .size_full()
-        .flex()
-        .flex_col()
-        .px(px(34.0))
-        .pt(px(30.0))
-        .pb(px(24.0))
-        .gap(px(18.0))
-        .child(
-            view()
-                .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .child(t_title("更新与下载", 28.0))
-                .child(t_body(
-                    "检查客户端更新、查看下载校验进度、安装更新，必要时回滚到上一版本。",
-                    13.0,
-                )),
-        )
-        .child(
-            scroll()
-                .scrollbar(false)
-                .flex_1()
-                .min_h(px(0.0))
-                .w_full()
-                .child(dynamic(move || -> Vec<AnyElement> {
-                    vec![updates_content(&ctx_content).into_element()]
-                })),
-        )
+    layout::updates_page(ctx)
 }
 
-fn updates_content(ctx: &UiCtx) -> View {
+pub(super) fn updates_content(ctx: &UiCtx) -> View {
     let snapshot = ctx.snapshot.get();
+    let selected_id = ctx.updates_selected_client.get();
+    let selected = selected_id
+        .as_deref()
+        .and_then(|id| snapshot.clients.iter().find(|client| client.id == id));
+    let selected_id = selected.map(|client| client.id.as_str());
     view()
         .flex()
         .flex_col()
         .gap_4()
         .w_full()
         .pb(px(12.0))
-        .child(update_check_panel(ctx, &snapshot))
-        .child(download_panel(ctx, &snapshot))
-        .child(history_panel(ctx, &snapshot))
+        .child(update_check_panel(ctx, selected))
+        .child(official::official_versions_panel(ctx, selected))
+        .child(download_panel(ctx, &snapshot, selected_id))
+        .child(history_panel(ctx, &snapshot, selected_id))
 }
 
-fn update_check_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
+fn update_check_panel(ctx: &UiCtx, selected: Option<&ClientInstallation>) -> View {
     let checking = ctx.update_checking.get();
     let channel = ctx.channel.get();
     let result = ctx.update_result.get();
@@ -103,7 +83,7 @@ fn update_check_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
                 .into_element(),
         );
     }
-    match &snapshot.default_client {
+    match selected {
         None => {
             let ctx_clients = ctx.clone();
             children.push(
@@ -253,12 +233,7 @@ fn update_result_view(
     result: Result<ClientUpdateCheck, String>,
 ) -> View {
     match result {
-        Err(error) => notice_box(
-            format!("检查更新失败：{error}"),
-            RED,
-            RED_TINT,
-            rgba(0xff8a8055),
-        ),
+        Err(error) => notice_box(format!("检查更新失败：{error}"), RED, RED_TINT, RED_LINE),
         Ok(check) => {
             let latest_text = if check.latest_version.is_empty() {
                 "未知".to_string()
@@ -343,7 +318,7 @@ fn update_result_view(
                             "当前已是最新版本，不需要更新。".to_string(),
                             GREEN,
                             GREEN_TINT,
-                            rgba(0x6fe3a155),
+                            GREEN_LINE,
                         )
                         .into_element(),
                     );
@@ -364,7 +339,7 @@ fn update_result_view(
             }
             panel()
                 .w_full()
-                .bg(rgba(0xffffff07))
+                .bg(TINT_07)
                 .p(px(16.0))
                 .gap_3()
                 .children(content)
@@ -410,7 +385,7 @@ fn start_download_request(ctx: &UiCtx, client_installation_id: &str, channel: &s
     });
 }
 
-fn download_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
+fn download_panel(ctx: &UiCtx, snapshot: &AppSnapshot, client_id: Option<&str>) -> View {
     let active = ctx.download.get();
     let active_id = active.as_ref().map(|job| job.id.clone());
     let recoveries: Vec<&DownloadJobRecovery> = snapshot
@@ -418,6 +393,7 @@ fn download_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
         .iter()
         .filter(|recovery| {
             Some(&recovery.job.id) != active_id.as_ref()
+                && client_id.is_some_and(|id| recovery.job.client_installation_id == id)
                 && (recovery.can_install || recovery.can_retry)
         })
         .collect();
@@ -525,10 +501,10 @@ fn download_job_card(
                                     .font_family(FONT_MONO)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(14.0))
-                                    .text_color(CYAN),
+                                    .text_color(ACCENT),
                             ),
                     )
-                    .child(progress_bar(move || value, CYAN, 7.0))
+                    .child(progress_bar(move || value, ACCENT, 7.0))
                     .child(
                         view()
                             .flex()
@@ -578,16 +554,16 @@ fn download_job_card(
                                 .items_center()
                                 .justify_between()
                                 .w_full()
-                                .child(t_body("正在校验安装包 sha256…", 12.0).text_color(CYAN))
+                                .child(t_body("正在校验安装包 sha256…", 12.0).text_color(ACCENT))
                                 .child(
                                     text(format!("{:.0}%", verify_fraction * 100.0))
                                         .font_family(FONT_MONO)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_size(px(13.0))
-                                        .text_color(CYAN),
+                                        .text_color(ACCENT),
                                 ),
                         )
-                        .child(progress_bar(move || verify_fraction, CYAN, 4.0))
+                        .child(progress_bar(move || verify_fraction, ACCENT, 4.0))
                         .into_element(),
                 );
             }
@@ -600,7 +576,7 @@ fn download_job_card(
                     "下载完成并通过 size 与 sha256 校验，可以安装。".to_string(),
                     GREEN,
                     GREEN_TINT,
-                    rgba(0x6fe3a155),
+                    GREEN_LINE,
                 )
                 .into_element(),
             );
@@ -623,7 +599,7 @@ fn download_job_card(
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(view().w(px(8.0)).h(px(8.0)).rounded_full().bg(CYAN))
+                    .child(view().w(px(8.0)).h(px(8.0)).rounded_full().bg(ACCENT))
                     .child(t_body("正在安装更新，请保持客户端关闭…", 12.0))
                     .into_element(),
             );
@@ -637,7 +613,7 @@ fn download_job_card(
                     ),
                     GREEN,
                     GREEN_TINT,
-                    rgba(0x6fe3a155),
+                    GREEN_LINE,
                 )
                 .into_element(),
             );
@@ -651,7 +627,7 @@ fn download_job_card(
                     "下载已取消，临时文件已清理。".to_string(),
                     YELLOW,
                     YELLOW_TINT,
-                    rgba(0xffcc6655),
+                    YELLOW_LINE,
                 )
                 .into_element(),
             );
@@ -676,7 +652,7 @@ fn download_job_card(
                     ),
                     RED,
                     RED_TINT,
-                    rgba(0xff8a8055),
+                    RED_LINE,
                 )
                 .into_element(),
             );
@@ -712,7 +688,7 @@ fn download_job_card(
     }
     panel()
         .w_full()
-        .bg(rgba(0xffffff07))
+        .bg(TINT_07)
         .p(px(16.0))
         .gap_3()
         .children(children)
@@ -725,85 +701,86 @@ fn recovery_row(ctx: &UiCtx, recovery: &DownloadJobRecovery) -> View {
     let job_for_install = job.clone();
     let target = job.client_installation_id.clone();
     let channel = job.channel.clone();
-    panel()
-        .w_full()
-        .bg(rgba(0xffffff07))
-        .p(px(14.0))
-        .gap_2()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .w_full()
-                .gap_3()
-                .child(
-                    view()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .flex_1()
-                        .child(
-                            t_body(format!("{} · v{}", job.client_id, job.version), 12.5)
-                                .text_color(TEXT),
-                        )
-                        .child(t_dim(recovery.user_message.clone(), 11.0))
-                        .child(t_dim(
-                            format!(
-                                "缓存状态：{} · 任务 {}",
-                                cache_state_label(&recovery.cache_state),
-                                job.id
-                            ),
-                            10.5,
-                        )),
-                )
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(if recovery.can_install {
-                            btn_primary(text("安装缓存"), {
-                                let ctx_install = ctx_install.clone();
-                                let job_for_install = job_for_install.clone();
-                                move || {
-                                    ctx_install.request_install_recovery(&job_for_install);
-                                }
-                            })
-                            .into_element()
-                        } else {
-                            view().into_element()
+    panel().w_full().bg(TINT_07).p(px(14.0)).gap_2().child(
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap_3()
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .flex_1()
+                    .child(
+                        t_body(format!("{} · v{}", job.client_id, job.version), 12.5)
+                            .text_color(TEXT),
+                    )
+                    .child(t_dim(recovery.user_message.clone(), 11.0))
+                    .child(t_dim(
+                        format!(
+                            "缓存状态：{} · 任务 {}",
+                            cache_state_label(&recovery.cache_state),
+                            job.id
+                        ),
+                        10.5,
+                    )),
+            )
+            .child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(if recovery.can_install {
+                        btn_primary(text("安装缓存"), {
+                            let ctx_install = ctx_install.clone();
+                            let job_for_install = job_for_install.clone();
+                            move || {
+                                ctx_install.request_install_recovery(&job_for_install);
+                            }
                         })
-                        .child(if recovery.can_retry {
-                            btn_secondary(text("重新下载"), {
-                                let ctx_retry = ctx_retry.clone();
-                                let target = target.clone();
-                                let channel = channel.clone();
-                                move || start_download_request(&ctx_retry, &target, &channel)
-                            })
-                            .into_element()
-                        } else {
-                            view().into_element()
-                        }),
-                ),
-        )
+                        .into_element()
+                    } else {
+                        view().into_element()
+                    })
+                    .child(if recovery.can_retry {
+                        btn_secondary(text("重新下载"), {
+                            let ctx_retry = ctx_retry.clone();
+                            let target = target.clone();
+                            let channel = channel.clone();
+                            move || start_download_request(&ctx_retry, &target, &channel)
+                        })
+                        .into_element()
+                    } else {
+                        view().into_element()
+                    }),
+            ),
+    )
 }
 
-fn history_panel(ctx: &UiCtx, snapshot: &AppSnapshot) -> View {
+fn history_panel(ctx: &UiCtx, snapshot: &AppSnapshot, client_id: Option<&str>) -> View {
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(t_section("安装历史").into_element());
-    if snapshot.history.is_empty() {
+    let records: Vec<&InstallHistoryRecord> = snapshot
+        .history
+        .iter()
+        .filter(|record| client_id.is_some_and(|id| record.client_installation_id == id))
+        .take(8)
+        .collect();
+    if records.is_empty() {
         children.push(
             t_dim(
-                "还没有安装历史。成功安装更新后会在这里保留一条记录，可用于回滚。",
+                "所选客户端还没有安装历史。成功安装后会在关闭窗口前保留回滚记录。",
                 12.0,
             )
             .into_element(),
         );
     } else {
-        for record in snapshot.history.iter().take(8) {
+        for record in records {
             children.push(history_row(ctx, record).into_element());
         }
     }
@@ -829,7 +806,7 @@ fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
             .is_some_and(|path| std::path::Path::new(path).exists());
     panel()
         .w_full()
-        .bg(rgba(0xffffff07))
+        .bg(TINT_07)
         .p(px(12.0))
         .gap_2()
         .child(
@@ -868,7 +845,6 @@ fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
                             let target = record.clone();
                             btn_quiet(text("回滚"), move || {
                                 ctx_rollback.confirm_rollback.set(Some(target.clone()));
-                                ctx_rollback.play_modal_enter();
                             })
                             .into_element()
                         } else {
@@ -905,7 +881,7 @@ fn status_steps(status: &DownloadJobStatus) -> View {
             let color = if done {
                 GREEN
             } else if active {
-                CYAN
+                ACCENT
             } else {
                 MUTED
             };
@@ -931,19 +907,24 @@ fn job_status_badge(status: &DownloadJobStatus) -> View {
         DownloadJobStatus::Verified => badge("已校验", GREEN, GREEN_TINT),
         DownloadJobStatus::Failed => badge("失败", RED, RED_TINT),
         DownloadJobStatus::Canceled => badge("已取消", YELLOW, YELLOW_TINT),
-        DownloadJobStatus::Installing => badge("安装中", CYAN, CYAN_TINT),
-        DownloadJobStatus::Downloading => badge("下载中", CYAN, CYAN_TINT),
+        DownloadJobStatus::Installing => badge("安装中", ACCENT, ACCENT_TINT),
+        DownloadJobStatus::Downloading => badge("下载中", ACCENT, ACCENT_TINT),
         DownloadJobStatus::Pending => badge("等待中", MUTED, PANEL_ALT),
     }
 }
 
-fn notice_box(message: String, fg: Rgba, bg: Rgba, border: Rgba) -> View {
+fn notice_box(
+    message: String,
+    fg: AdaptiveColor,
+    bg: AdaptiveColor,
+    border: AdaptiveColor,
+) -> View {
     view()
         .w_full()
         .p(px(12.0))
         .rounded_lg()
         .bg(bg)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(border)
         .child(t_body(message, 12.0).text_color(fg))
 }

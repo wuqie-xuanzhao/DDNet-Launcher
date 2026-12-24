@@ -18,6 +18,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 mod motion;
+mod official;
+mod playtime;
+pub(crate) use official::{OfficialProgressUi, OfficialReleasesResult};
 
 /// 顶层阶段。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +57,7 @@ pub(crate) fn quit_active_app() {
 pub(crate) fn show_active_window() {
     let ctx = ACTIVE_CTX.with(|slot| slot.borrow().clone());
     if let Some(ctx) = ctx {
-        ctx.restore_window_with_animation();
+        ctx.restore_window();
     } else {
         super::window_ops::show_main_window();
     }
@@ -225,7 +228,7 @@ pub(crate) struct SettingsDraft {
     pub manifest_url: String,
     /// 启动器昵称。
     pub player_name: String,
-    /// 面板背景外观设置（毛玻璃与不透明度）。
+    /// 面板背景外观设置（背景模糊与不透明度）。
     pub panel_appearance: PanelAppearanceSettings,
 }
 
@@ -302,11 +305,7 @@ impl SettingsDraft {
         settings.auto_check_updates = self.auto_check_updates;
         settings.extra_trusted_hosts = split_hosts(&self.extra_trusted_hosts);
         settings.mirror_prefixes = split_hosts(&self.mirror_prefixes);
-        settings.panel_appearance = PanelAppearanceSettings {
-            blur: self.panel_appearance.blur,
-            blur_opacity: self.panel_appearance.blur_opacity.min(100),
-            opacity: self.panel_appearance.opacity.min(100),
-        };
+        settings.panel_appearance = self.panel_appearance.normalized();
         Ok(settings)
     }
 }
@@ -320,8 +319,6 @@ pub(crate) fn split_hosts(text: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) use motion::BootParticle;
-
 /// UI 上下文：所有信号与后端请求入口。
 #[derive(Clone)]
 pub(crate) struct UiCtx {
@@ -331,6 +328,12 @@ pub(crate) struct UiCtx {
     pub phase: Signal<UiPhase>,
     /// 当前主页面。
     pub page: Signal<Page>,
+    /// 页面交叉淡入淡出期间正在退场的上一页面。
+    pub page_previous: Signal<Option<Page>>,
+    /// 页面交叉淡入淡出进度（0 → 1）。
+    pub page_fade_progress: Signal<f32>,
+    /// 页面切换动画代次；快速连续切页时旧帧自动失效。
+    pub page_fade_gen: Stored<u64>,
     /// 后端快照。
     pub snapshot: Signal<AppSnapshot>,
     /// 启动器持久状态。
@@ -367,6 +370,20 @@ pub(crate) struct UiCtx {
     pub pending_update_target: Signal<Option<(String, String)>>,
     /// 客户端更新检查请求序号。
     pub client_update_seq: Stored<u64>,
+    /// 更新页当前选中的客户端安装记录 ID。
+    pub updates_selected_client: Signal<Option<String>>,
+    /// 更新页左侧已展开的客户端分组（按 client_id）。
+    pub updates_expanded_clients: Signal<Vec<String>>,
+    /// 最近一次官方版本列表结果及其所属客户端。
+    pub official_releases: Signal<Option<OfficialReleasesResult>>,
+    /// 正在加载版本列表的客户端。
+    pub official_loading: Signal<Option<String>>,
+    /// 正在安装的官方版本：(client_id, version)。
+    pub official_installing: Signal<Option<(String, String)>>,
+    /// 官方版本安装进度。
+    pub official_progress: Signal<Option<OfficialProgressUi>>,
+    /// 已展开更新说明的官方版本号。
+    pub official_expanded_notes: Signal<Vec<String>>,
     /// 最近一次下载校验进度：(客户端安装 ID, 已读字节, 总字节)。
     pub verify_progress: Signal<Option<(String, u64, u64)>>,
     /// 最近一次磁盘探测结果。
@@ -377,6 +394,10 @@ pub(crate) struct UiCtx {
     pub settings_dirty: Signal<bool>,
     /// 是否正在执行启动动作。
     pub launching: Signal<bool>,
+    /// 游玩历史当前展示月份（`YYYY-MM`，空串表示跟随当前月）。
+    pub playtime_month: Signal<String>,
+    /// 游玩历史当前选中日期（`YYYY-MM-DD`，空串表示跟随今天）。
+    pub playtime_selected_day: Signal<String>,
     /// 后端致命错误信息。
     pub fatal: Signal<Option<String>>,
     /// 关闭确认弹窗。
@@ -411,43 +432,22 @@ pub(crate) struct UiCtx {
     pub channel: Signal<String>,
     /// 引导页昵称输入。
     pub profile_name: Signal<String>,
-    /// 页面/引导步骤入场位移（逻辑点，正值起始，弹簧归零）。
-    pub page_slide: AnimatedValue,
-    /// 弹窗进入动画（0 → 1）。
-    pub modal_enter: AnimatedValue,
-    /// Toast 进入动画（0 → 1）。
-    pub toast_enter: AnimatedValue,
-    /// 启动入场：左侧导航轴淡入进度（0 → 1，淡入完成后右侧主面板再展开）。
-    pub boot_side_alpha: AnimatedValue,
-    /// 右侧主面板入场横向位移（逻辑点，负值起始，弹簧归零，跟随左侧从左向右滑入）。
-    pub boot_main: AnimatedValue,
-    /// 启动卷轴：右侧主面板从左向右展开的裁剪形状。
-    pub boot_main_clip: Signal<nsh_core::ClipInset>,
-    /// 卷轴入场光点粒子集。
-    pub boot_particles: Vec<BootParticle>,
-    /// 退出出场动画进度（0 → 1）。
-    pub exit_progress: AnimatedValue,
-    /// 窗口最小化/恢复只做纯平移，命中 nsh 运动缓存保持高刷新率。
-    /// 最小化/恢复动画：横向位移（逻辑点）。
-    pub motion_dx: AnimatedValue,
-    /// 最小化/恢复动画：纵向位移（逻辑点）。
-    pub motion_dy: AnimatedValue,
-    /// 是否正在播放最小化/恢复动画。
+    /// 窗口向中心收缩淡出动画进度（0 → 1，0 完整显示，1 裁剪到中心）。
+    pub collapse_progress: Signal<f32>,
+    /// 是否正在播放窗口收起/恢复动画。
     pub motion_busy: Signal<bool>,
-    /// 窗口收起/展开动画代次；新动画开启后旧定时器自动失效，支持随时打断。
+    /// 窗口收起/恢复动画代次；新动画开启后旧定时器自动失效，支持随时打断。
     pub motion_gen: Stored<u64>,
-    /// 是否正在播放退出/隐藏动画，避免重复触发。
+    /// 是否正在播放退出动画，避免重复触发。
     pub exiting: Signal<bool>,
     /// 是否已收到首个后端快照。
     pub snapshot_seen: Stored<bool>,
-    /// 主窗口生命周期动效钩子是否已安装。
+    /// 主窗口前置钩子是否已安装。
     pub window_hooks: Stored<bool>,
     /// 应用根所有者：定时器挂在其下，不随弹窗/页面子树销毁而取消。
     pub root_owner: Owner,
-    /// 启动卷轴是否已播放或已落定（等到主窗口首次可见且获得焦点再播放，避免后台启动时耗掉动画）。
-    pub boot_started: Stored<bool>,
-    /// 启动等待代次：可见但未获焦点时延迟落定，窗口状态变化会取消旧回退。
-    pub boot_wait_gen: Stored<u32>,
+    /// 主窗口首次可见时是否已请求前置。
+    pub window_shown_once: Stored<bool>,
 }
 
 impl UiCtx {
@@ -458,11 +458,13 @@ impl UiCtx {
         let default_target = paths::default_ddnet_client_dir()
             .to_string_lossy()
             .replace('\\', "/");
-        let (boot_side_alpha, boot_main, boot_main_clip, boot_particles) = motion::initial_boot();
         let ctx = Self {
             tx,
             phase: signal(UiPhase::Main),
             page: signal(Page::Home),
+            page_previous: signal(None),
+            page_fade_progress: signal(1.0),
+            page_fade_gen: stored(0),
             snapshot: signal(AppSnapshot::default()),
             launcher: signal(launcher_state),
             toast: signal(None),
@@ -481,11 +483,20 @@ impl UiCtx {
             settings_saving: signal(false),
             pending_update_target: signal(None),
             client_update_seq: stored(0),
+            updates_selected_client: signal(None),
+            updates_expanded_clients: signal(Vec::new()),
+            official_releases: signal(None),
+            official_loading: signal(None),
+            official_installing: signal(None),
+            official_progress: signal(None),
+            official_expanded_notes: signal(Vec::new()),
             verify_progress: signal(None),
             disk_info: signal(None),
             settings_draft: signal(SettingsDraft::default()),
             settings_dirty: signal(false),
             launching: signal(false),
+            playtime_month: signal(String::new()),
+            playtime_selected_day: signal(String::new()),
             fatal: signal(None),
             close_confirm: signal(false),
             show_add_dialog: signal(false),
@@ -503,24 +514,14 @@ impl UiCtx {
             prepare_target_touched: signal(false),
             channel: signal("stable".to_string()),
             profile_name: signal(initial_name),
-            page_slide: animated_value(0.0),
-            modal_enter: animated_value(1.0),
-            toast_enter: animated_value(1.0),
-            boot_side_alpha,
-            boot_main,
-            boot_main_clip: signal(boot_main_clip),
-            boot_particles,
-            exit_progress: animated_value(0.0),
-            motion_dx: animated_value(0.0),
-            motion_dy: animated_value(0.0),
+            collapse_progress: signal(0.0),
             motion_busy: signal(false),
             motion_gen: stored(0),
             exiting: signal(false),
             snapshot_seen: stored(false),
             window_hooks: stored(false),
             root_owner: Owner::current(),
-            boot_started: stored(false),
-            boot_wait_gen: stored(0),
+            window_shown_once: stored(false),
         };
         (ctx, Rc::new(RefCell::new(rx)))
     }
@@ -542,32 +543,28 @@ impl UiCtx {
         self.request(BackendRequest::RefreshSnapshot);
     }
 
-    /// 切换主页面并播放入场动画。
+    /// 切换主页面：新页面立即挂载到顶层并淡入，旧页仅在底层短暂淡出且不接收输入。
     pub fn go_to_page(&self, page: Page) {
-        if self.page.get_untracked() == page {
+        let current = self.page.get_untracked();
+        if current == page {
             return;
         }
+        self.start_page_fade(current);
         self.page.set(page);
-        self.play_page_enter();
     }
 
     /// 更新并立即持久化启动器状态。
     pub fn update_launcher(&self, update: impl FnOnce(&mut LauncherState)) {
-        let before = self.launcher.get_untracked().onboarding_step;
-        self.launcher.update(update);
         let mut state = self.launcher.get_untracked();
+        update(&mut state);
         if let Err(error) = state.save(&paths::launcher_state_path()) {
             self.notify(ToastTone::Error, format!("保存启动器状态失败：{error}"));
             return;
         }
-        let step_changed = state.onboarding_step != before;
         self.launcher.set(state);
-        if step_changed {
-            self.play_page_enter();
-        }
     }
 
-    /// 把快照写入 UI 状态，必要时同步设置草稿。
+    /// 把快照写入 UI 状态，必要时同步设置草稿与更新页所选客户端。
     pub fn apply_snapshot(&self, snapshot: AppSnapshot) {
         let previous_default_id = self.snapshot.get_untracked().default_client.map(|c| c.id);
         let next_default_id = snapshot.default_client.as_ref().map(|c| c.id.clone());
@@ -577,11 +574,45 @@ impl UiCtx {
             self.update_checking.set(false);
             self.pending_update_target.set(None);
         }
+        let current_selected = self.updates_selected_client.get_untracked();
+        let still_valid = current_selected
+            .as_ref()
+            .is_some_and(|id| snapshot.clients.iter().any(|client| &client.id == id));
+        let next_selected = if still_valid {
+            current_selected
+        } else {
+            snapshot
+                .default_client
+                .as_ref()
+                .map(|client| client.id.clone())
+                .or_else(|| snapshot.clients.first().map(|client| client.id.clone()))
+        };
+        if let Some(client_id) = next_selected.as_ref().and_then(|id| {
+            snapshot
+                .clients
+                .iter()
+                .find(|client| &client.id == id)
+                .map(|client| client.client_id.clone())
+        }) {
+            // 首次载入快照或选中项变化时保证所选分组可见。
+            self.expand_updates_group(&client_id);
+        }
+        if self.updates_selected_client.get_untracked() != next_selected {
+            self.updates_selected_client.set(next_selected);
+            self.update_result.set(None);
+            self.update_checking.set(false);
+            self.pending_update_target.set(None);
+            self.official_releases.set(None);
+            self.official_loading.set(None);
+            self.official_expanded_notes.set(Vec::new());
+        }
         if !self.settings_dirty.get_untracked() {
             let launcher = self.launcher.get_untracked();
             self.settings_draft
                 .set(SettingsDraft::from_parts(&snapshot.settings, &launcher));
         }
+        let previous_today = self.snapshot.get_untracked().playtime.today;
+        playtime::sync_selection(self, &previous_today, &snapshot.playtime.today);
         self.snapshot.set(snapshot);
     }
 
@@ -736,7 +767,6 @@ impl UiCtx {
         self.validating.set(false);
         self.upsert_pending.set(None);
         self.show_add_dialog.set(true);
-        self.play_modal_enter();
     }
 
     /// 打开系统文件夹选择对话框，选中后填入路径并自动校验。
@@ -747,21 +777,67 @@ impl UiCtx {
         {
             return;
         }
-        let initial = self.add_dialog_path.get_untracked().trim().to_string();
+        let Some(path) = self.pick_existing_directory(
+            &self.add_dialog_path.get_untracked().clone(),
+            "选择客户端目录",
+        ) else {
+            return;
+        };
+        self.add_dialog_path.set(path);
+        self.validate_add_dialog();
+    }
+
+    /// 打开系统文件夹选择对话框，选中后填入安装目录并重新探测磁盘。
+    pub fn pick_prepare_directory(&self) {
+        if self.picking_directory.get_untracked()
+            || self
+                .prepare
+                .get_untracked()
+                .is_some_and(|prepare| !prepare.done)
+        {
+            return;
+        }
+        let Some(path) = self.pick_existing_directory(
+            &self.prepare_target.get_untracked().clone(),
+            "选择 DDNet 安装目录",
+        ) else {
+            return;
+        };
+        self.prepare_target.set(path.clone());
+        self.prepare_target_touched.set(true);
+        self.request(BackendRequest::ProbeDisk { path });
+    }
+
+    /// 打开系统文件夹选择对话框，选中后填入已有客户端目录并自动校验。
+    pub fn pick_locate_directory(&self) {
+        if self.picking_directory.get_untracked()
+            || self.validating.get_untracked()
+            || self.upsert_pending.get_untracked().is_some()
+        {
+            return;
+        }
+        let Some(path) = self.pick_existing_directory(
+            &self.locate_path.get_untracked().clone(),
+            "选择已有客户端目录",
+        ) else {
+            return;
+        };
+        self.locate_path.set(path);
+        self.validate_locate_dir();
+    }
+
+    /// 打开系统文件夹选择对话框；取消或失败时返回 `None`。
+    fn pick_existing_directory(&self, initial: &str, title: &str) -> Option<String> {
         self.picking_directory.set(true);
-        let initial = (!initial.is_empty()).then_some(initial.as_str());
-        match crate::service::pick_directory(initial) {
-            Ok(Some(path)) => {
-                self.picking_directory.set(false);
-                self.add_dialog_path.set(path);
-                self.validate_add_dialog();
-            }
-            Ok(None) => {
-                self.picking_directory.set(false);
-            }
+        let initial = initial.trim();
+        let initial = (!initial.is_empty()).then_some(initial);
+        let result = crate::service::pick_directory_with_title(initial, title);
+        self.picking_directory.set(false);
+        match result {
+            Ok(path) => path,
             Err(error) => {
-                self.picking_directory.set(false);
                 self.notify(ToastTone::Error, format!("选择文件夹失败：{error}"));
+                None
             }
         }
     }
@@ -773,7 +849,7 @@ impl UiCtx {
         }
         let path = self.add_dialog_path.get_untracked().trim().to_string();
         if path.is_empty() {
-            self.notify(ToastTone::Error, "请先填写 DDNet 客户端目录。".to_string());
+            self.notify(ToastTone::Error, "请先填写客户端目录。".to_string());
             return;
         }
         self.validate_result.set(None);
@@ -788,7 +864,7 @@ impl UiCtx {
         }
         let path = self.add_dialog_path.get_untracked().trim().to_string();
         if path.is_empty() {
-            self.notify(ToastTone::Error, "请先填写 DDNet 客户端目录。".to_string());
+            self.notify(ToastTone::Error, "请先填写客户端目录。".to_string());
             return;
         }
         let is_default = self.add_dialog_default.get_untracked();
@@ -807,7 +883,6 @@ impl UiCtx {
     pub fn open_rename_dialog(&self, client: &ClientInstallation) {
         self.rename_name.set(client.display_name.clone());
         self.rename_target.set(Some(client.clone()));
-        self.play_modal_enter();
     }
 
     /// 提交客户端重命名请求。
@@ -834,7 +909,7 @@ impl UiCtx {
         }
         let path = self.locate_path.get_untracked().trim().to_string();
         if path.is_empty() {
-            self.notify(ToastTone::Error, "请先填写已有 DDNet 目录。".to_string());
+            self.notify(ToastTone::Error, "请先填写已有客户端目录。".to_string());
             return;
         }
         self.validate_result.set(None);
@@ -849,7 +924,7 @@ impl UiCtx {
         }
         let path = self.locate_path.get_untracked().trim().to_string();
         if path.is_empty() {
-            self.notify(ToastTone::Error, "请先填写已有 DDNet 目录。".to_string());
+            self.notify(ToastTone::Error, "请先填写已有客户端目录。".to_string());
             return;
         }
         self.upsert_pending.set(Some(UpsertClientTarget::Locate));
@@ -916,7 +991,6 @@ impl UiCtx {
             }
             "ask" => {
                 self.close_confirm.set(true);
-                self.play_modal_enter();
             }
             _ => self.quit_with_animation(),
         }

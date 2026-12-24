@@ -1,102 +1,33 @@
-//! 暗黑工作台主题：中性近黑底、近白主按钮与克制的青色状态强调。
+//! 浅深色工作台主题：中性表面、高对比主强调色与自适应边框。
 
 use super::icons::{icon, Icon};
 use nsh_core::element::input;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
+mod palette;
+
+pub(crate) use palette::*;
+
 /// 动效规范：悬停/按压反馈时长（毫秒）。
 pub(crate) const MOTION_FAST: f32 = 140.0;
 /// 动效规范：开关、分段滑块等状态切换时长（毫秒）。
 pub(crate) const MOTION_BASE: f32 = 200.0;
-/// 动效规范：页面进入时的纵向位移（点）。
-pub(crate) const MOTION_SLIDE: f32 = 10.0;
-/// 退出出场动画时长（毫秒）。
-pub(crate) const MOTION_EXIT: f32 = 260.0;
-/// 退出出场时的纵向位移（点）。
-pub(crate) const MOTION_EXIT_SLIDE: f32 = 48.0;
-/// 启动入场：左侧导航轴淡入时长（毫秒）；淡入完成后右侧主面板才开始展开。
-pub(crate) const BOOT_SIDE_FADE_MS: f32 = 220.0;
-/// 启动入场：右侧主面板起始横向偏移（逻辑点），左侧轴淡入后从左向右展开。
-pub(crate) const BOOT_MAIN_TRAVEL: f32 = 32.0;
+/// 关闭窗口、最小化、隐藏到托盘以及恢复展开的时长（毫秒）。
+pub(crate) const MOTION_EXIT: f32 = 160.0;
+/// 左侧栏切换主页面时交叉淡入淡出的时长（毫秒）。
+pub(crate) const MOTION_PAGE: f32 = 160.0;
+/// 窗口收起/恢复共用的 cubic-bezier(0.16, 1, 0.3, 1) 缓动：先快后慢。
+pub(crate) const MOTION_WINDOW_EASE: Easing = Easing::Bezier(0.16, 1.0, 0.3, 1.0);
 
-/// 弹簧动效：面板、页面等空间入场（响应 400ms，临界阻尼无回弹，对齐 PCL 动效 token）。
-pub(crate) fn spring_spatial() -> Spring {
-    Spring::new(400.0).damping_ratio(1.0)
-}
-
-/// 弹簧动效：启动卷轴从左向右展开（响应 420ms、阻尼比 0.9，轻微越过目标边缘后收住）。
-pub(crate) fn spring_unroll() -> Spring {
-    Spring::new(420.0).damping_ratio(0.9)
-}
-
-/// 弹簧动效：弹窗、Toast 等小面积显示（响应 220ms，临界阻尼无回弹）。
-pub(crate) fn spring_reveal() -> Spring {
-    Spring::new(220.0).damping_ratio(1.0)
-}
-
-/// 是否允许播放动效；系统开启“减少动态效果”时直接落到终态。
+/// 是否允许播放窗口收起动画；系统开启“减少动态效果”时直接落到终态。
 pub(crate) fn motion_enabled() -> bool {
     !reduce_motion()
 }
-
-/// 让弹簧按实际显示器刷新率运行，顶满刷新周期而不额外限帧。
-pub(crate) fn paced(spring: Spring) -> Spring {
-    match super::window_ops::animation_frame_rate() {
-        Some(hz) => spring.frame_rate(hz),
-        None => spring,
-    }
-}
-/// 更深一层的背景（输入框、进度槽、分段轨道）。
-pub(crate) const BG_DEEP: Rgba = rgb(0x0b0c0e);
-/// 面板表面基色（与托盘菜单一致的深色黑，实际不透明度由外观设置动态合成）。
-pub(crate) const SURFACE_BASE: Rgba = rgb(0x20232a);
-/// 完全透明色（用于与面板背景融为一体的未选中项）。
-pub(crate) const TRANSPARENT: Rgba = rgba(0x00000000);
-/// 卡片背景。
-pub(crate) const PANEL: Rgba = rgb(0x1d1f23);
-/// 次级卡片/列表行背景。
-pub(crate) const PANEL_ALT: Rgba = rgb(0x26282d);
-/// 悬停背景。
-pub(crate) const PANEL_HOVER: Rgba = rgb(0x30323a);
-/// 弹窗与浮层底色。
-pub(crate) const POPUP: Rgba = rgb(0x1f2126);
-/// 主文字色。
-pub(crate) const TEXT: Rgba = rgb(0xf4f4f6);
-/// 次级文字色。
-pub(crate) const TEXT_SOFT: Rgba = rgb(0xd2d3d8);
-/// 弱化文字色。
-pub(crate) const MUTED: Rgba = rgb(0x8c8e96);
-/// 近白主强调色（主按钮、选中项）。
-pub(crate) const ACCENT: Rgba = rgb(0xe9e9ec);
-/// 主强调色悬停态。
-pub(crate) const ACCENT_HOVER: Rgba = rgb(0xffffff);
-/// 深色文字（放在近白按钮/选中项上）。
-pub(crate) const INK: Rgba = rgb(0x17181b);
-/// 青色强调（进度、开关、运行状态）。
-pub(crate) const CYAN: Rgba = rgb(0x41f2ff);
-/// 成功绿。
-pub(crate) const GREEN: Rgba = rgb(0x6fe3a1);
-/// 警告黄。
-pub(crate) const YELLOW: Rgba = rgb(0xffcc66);
-/// 错误红。
-pub(crate) const RED: Rgba = rgb(0xff8a80);
-/// 普通边框。
-pub(crate) const BORDER: Rgba = rgba(0xffffff14);
-/// 强边框。
-pub(crate) const BORDER_STRONG: Rgba = rgba(0xffffff2b);
-/// 青色淡背景。
-pub(crate) const CYAN_TINT: Rgba = rgba(0x41f2ff1a);
-/// 青色边框。
-pub(crate) const CYAN_LINE: Rgba = rgba(0x41f2ff66);
-/// 成功淡背景。
-pub(crate) const GREEN_TINT: Rgba = rgba(0x6fe3a11a);
-/// 警告淡背景。
-pub(crate) const YELLOW_TINT: Rgba = rgba(0xffcc661a);
-/// 错误淡背景。
-pub(crate) const RED_TINT: Rgba = rgba(0xff8a801f);
-/// 遮罩层。
-pub(crate) const OVERLAY: Rgba = rgba(0x040506c4);
+/// 卡片、输入框与按钮等标准边框粗细（逻辑点）。
+pub(crate) const BORDER_WIDTH: f32 = 1.5;
+/// 开关边框粗细（逻辑点），比普通描边更醒目。
+pub(crate) const TOGGLE_BORDER_WIDTH: f32 = 2.0;
 
 /// 标题字体。
 pub(crate) const FONT_DISPLAY: &str = "MiSans";
@@ -169,11 +100,11 @@ pub(crate) fn panel() -> View {
         .flex()
         .flex_col()
         .bg(PANEL)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .rounded_2xl()
 }
-/// 近白实心胶囊主按钮。
+/// 实心胶囊主按钮。
 pub(crate) fn btn_primary<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> View {
     view()
         .flex()
@@ -191,7 +122,7 @@ pub(crate) fn btn_primary<L: IntoElement>(label: L, on_press: impl Fn() + 'stati
         .window_drag(false)
         .on_press(on_press)
         .hover(|s| s.bg(ACCENT_HOVER))
-        .active(|s| s.bg(rgb(0xd2d2d6)).scale(0.98))
+        .active(|s| s.bg(ACCENT_HOVER).scale(0.98))
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
@@ -208,7 +139,7 @@ pub(crate) fn btn_primary_disabled<L: IntoElement>(label: L) -> View {
         .h(px(42.0))
         .px(px(22.0))
         .rounded_full()
-        .bg(rgba(0xe9e9ec33))
+        .bg(ACCENT_TINT)
         .text_color(MUTED)
         .text_size(px(13.5))
         .font_family(FONT_BODY)
@@ -228,7 +159,7 @@ pub(crate) fn btn_secondary<L: IntoElement>(label: L, on_press: impl Fn() + 'sta
         .px(px(20.0))
         .rounded_full()
         .bg(PANEL_ALT)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER_STRONG)
         .text_color(TEXT)
         .text_size(px(13.5))
@@ -237,7 +168,7 @@ pub(crate) fn btn_secondary<L: IntoElement>(label: L, on_press: impl Fn() + 'sta
         .window_drag(false)
         .on_press(on_press)
         .hover(|s| s.bg(PANEL_HOVER))
-        .active(|s| s.bg(rgb(0x22242a)).scale(0.98))
+        .active(|s| s.bg(PANEL_HOVER).scale(0.98))
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
@@ -255,7 +186,7 @@ pub(crate) fn btn_secondary_disabled<L: IntoElement>(label: L) -> View {
         .px(px(20.0))
         .rounded_full()
         .bg(BG_DEEP)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .text_color(MUTED)
         .text_size(px(13.5))
@@ -276,15 +207,15 @@ pub(crate) fn btn_danger<L: IntoElement>(label: L, on_press: impl Fn() + 'static
         .px(px(20.0))
         .rounded_full()
         .bg(RED_TINT)
-        .border_1()
-        .border_color(rgba(0xff8a8066))
+        .border(px(BORDER_WIDTH))
+        .border_color(RED_LINE)
         .text_color(RED)
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::SEMIBOLD)
         .window_drag(false)
         .on_press(on_press)
-        .hover(|s| s.bg(rgba(0xff8a8033)))
+        .hover(|s| s.bg(RED_HOVER))
         .active(|s| s.scale(0.98))
         .transition()
         .duration(MOTION_FAST)
@@ -307,7 +238,7 @@ pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static)
         .font_family(FONT_BODY)
         .window_drag(false)
         .on_press(on_press)
-        .hover(|s| s.bg(rgba(0xffffff0d)).text_color(TEXT))
+        .hover(|s| s.bg(TINT_0A).text_color(TEXT))
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
@@ -315,7 +246,11 @@ pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static)
 }
 
 /// 小标签/徽章。
-pub(crate) fn badge(label: impl IntoReactive<SharedString>, fg: Rgba, bg: Rgba) -> View {
+pub(crate) fn badge(
+    label: impl IntoReactive<SharedString>,
+    fg: AdaptiveColor,
+    bg: AdaptiveColor,
+) -> View {
     view()
         .flex()
         .items_center()
@@ -336,7 +271,7 @@ pub(crate) fn badge(label: impl IntoReactive<SharedString>, fg: Rgba, bg: Rgba) 
 /// 分段控制项：标签、是否选中、点击回调。
 pub(crate) type SegmentedItem = (&'static str, bool, Box<dyn Fn()>);
 
-/// 分段轨道控制：等宽选项 + 近白滑块指示器，切换时平滑滑动。
+/// 分段轨道控制：等宽选项 + 主强调滑块指示器，切换时平滑滑动。
 pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
     let count = items.len().max(1);
     let active_index = items.iter().position(|item| item.1).unwrap_or(0);
@@ -362,7 +297,7 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
                 })
                 .window_drag(false)
                 .on_press(on_press)
-                .hover(|s| if active { s } else { s.bg(rgba(0xffffff0a)) })
+                .hover(|s| if active { s } else { s.bg(TINT_0A) })
                 .transition_colors()
                 .duration(MOTION_BASE)
                 .ease_out()
@@ -376,7 +311,7 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
         .flex_shrink_0()
         .rounded_full()
         .bg(BG_DEEP)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .window_drag(false)
         .child(
@@ -415,8 +350,8 @@ pub(crate) fn icon_tile(kind: Icon, size: f32) -> View {
         .size(px(size))
         .flex_shrink_0()
         .rounded(px(size * 0.3))
-        .bg(rgba(0xffffff0f))
-        .border_1()
+        .bg(TINT_0A)
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .child(icon(kind, size * 0.5, TEXT))
 }
@@ -430,9 +365,9 @@ pub(crate) fn toggle_switch(checked: bool, on_toggle: impl Fn() + 'static) -> Vi
         .h(px(23.0))
         .flex_shrink_0()
         .rounded_full()
-        .border_1()
-        .border_color(if checked { CYAN_LINE } else { BORDER_STRONG })
-        .bg(if checked { CYAN_TINT } else { BG_DEEP })
+        .border(px(TOGGLE_BORDER_WIDTH))
+        .border_color(if checked { ACCENT_LINE } else { BORDER_STRONG })
+        .bg(if checked { ACCENT_TINT } else { BG_DEEP })
         .window_drag(false)
         .on_press(on_toggle)
         .transition_colors()
@@ -443,7 +378,7 @@ pub(crate) fn toggle_switch(checked: bool, on_toggle: impl Fn() + 'static) -> Vi
                 .size(px(15.0))
                 .rounded_full()
                 .ml(px(3.0))
-                .bg(if checked { CYAN } else { MUTED })
+                .bg(if checked { ACCENT } else { MUTED })
                 .translate_x(px(if checked { 18.0 } else { 0.0 }))
                 .transition_transform()
                 .duration(MOTION_BASE)
@@ -479,15 +414,19 @@ pub(crate) fn toggle_row(
 }
 
 /// 细进度条。
-pub(crate) fn progress_bar(progress: impl Fn() -> f32 + 'static, fill: Rgba, height: f32) -> View {
+pub(crate) fn progress_bar(
+    progress: impl Fn() -> f32 + 'static,
+    fill: AdaptiveColor,
+    height: f32,
+) -> View {
     view()
         .w_full()
         .h(px(height))
         .rounded_full()
         .bg(BG_DEEP)
         .overflow_hidden()
-        .border_1()
-        .border_color(rgba(0xffffff0f))
+        .border(px(BORDER_WIDTH))
+        .border_color(TINT_0A)
         .child(
             view()
                 .h_full()
@@ -510,7 +449,7 @@ pub(crate) fn text_input(
         .px_3()
         .rounded_xl()
         .bg(BG_DEEP)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER_STRONG)
         .text_color(TEXT)
         .text_size(px(13.0))
@@ -534,7 +473,7 @@ pub(crate) fn text_area(
         .p(px(10.0))
         .rounded_xl()
         .bg(BG_DEEP)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER_STRONG)
         .text_color(TEXT)
         .text_size(px(12.0))

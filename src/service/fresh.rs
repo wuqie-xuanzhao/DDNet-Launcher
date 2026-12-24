@@ -1,6 +1,6 @@
 //! 首次运行准备客户端：查询 DDNet 官方最新版、下载、校验、解压并登记。
 
-use super::events::{AppEvent, EventBus, PrepareProgress, PrepareStage};
+use super::events::{AppEvent, EventBus, OfficialInstallProgress, PrepareProgress, PrepareStage};
 use super::Backend;
 use crate::download::verify::VerifyProgressSink;
 use crate::error::ManagerError;
@@ -39,9 +39,38 @@ impl PrepareCancelState {
     }
 }
 
+/// 安装进度事件分流目标。
+#[derive(Clone, Debug)]
+pub(super) enum InstallProgressMode {
+    /// 首次引导准备客户端。
+    Prepare,
+    /// 主界面安装官方历史版本。
+    Official {
+        /// 客户端标识。
+        client_id: String,
+        /// 目标版本号。
+        version: String,
+    },
+}
+
+impl InstallProgressMode {
+    /// 进度提示中使用的客户端名称。
+    fn display_name(&self) -> &str {
+        match self {
+            Self::Prepare => "DDNet",
+            Self::Official { client_id, .. } => match client_id.as_str() {
+                "ddnet" => "DDNet",
+                "teeworlds" => "Teeworlds",
+                _ => client_id,
+            },
+        }
+    }
+}
+
 /// 校验阶段进度转发器。
 struct PrepareVerifySink {
     events: EventBus,
+    mode: InstallProgressMode,
     version: String,
     last_emit: Mutex<Option<Instant>>,
 }
@@ -72,10 +101,15 @@ impl VerifyProgressSink for PrepareVerifySink {
         };
         emit_prepare(
             &self.events,
+            &self.mode,
             PrepareProgress {
                 stage: PrepareStage::Verify,
                 progress: 0.45 + ratio * 0.05,
-                detail: format!("正在校验 DDNet {} 安装包…", self.version),
+                detail: format!(
+                    "正在校验 {} {} 安装包…",
+                    self.mode.display_name(),
+                    self.version
+                ),
                 done: false,
                 canceled: false,
                 error: None,
@@ -92,6 +126,30 @@ struct PrepareContext<'a> {
     cancel: CancellationToken,
     cache_file: PathBuf,
     staging_dir: PathBuf,
+    progress_mode: InstallProgressMode,
+}
+
+/// 已完成版本与校验信息解析的官方安装包。
+pub(super) struct InstallPackage {
+    /// 客户端标识。
+    pub(super) client_id: String,
+    /// 客户端展示名。
+    pub(super) display_name: String,
+    /// 版本号。
+    pub(super) version: String,
+    /// 安装包下载地址。
+    pub(super) asset_url: String,
+    /// 期望 SHA-256。
+    pub(super) sha256: String,
+    /// 安装包字节大小。
+    pub(super) size: u64,
+}
+
+/// 安装包下载使用的镜像候选与网络路由。
+struct PackageDownloadNetwork<'a> {
+    candidate_urls: &'a [String],
+    extra_hosts: &'a [String],
+    route: Option<&'a crate::models::NetworkRouteConfig>,
 }
 
 impl Backend {
@@ -125,50 +183,106 @@ impl Backend {
             cancel: cancel.clone(),
             cache_file,
             staging_dir,
+            progress_mode: InstallProgressMode::Prepare,
         };
         let result = prepare_and_install(&context).await;
         self.prepare_cancel.clear();
-        match result {
-            Ok(client) => {
-                let _ = std::fs::remove_dir_all(&context.staging_dir);
-                let _ = std::fs::remove_file(&context.cache_file);
-                emit_prepare(
-                    &self.events,
-                    PrepareProgress {
-                        stage: PrepareStage::Finished,
-                        progress: 1.0,
-                        detail: "已就绪，进入主界面后就能启动。".to_string(),
-                        done: true,
-                        canceled: false,
-                        error: None,
-                        client: Some(client.clone()),
-                    },
-                );
-                Ok(client)
-            }
-            Err(error) => {
-                let _ = std::fs::remove_dir_all(&context.staging_dir);
-                let _ = std::fs::remove_file(&context.cache_file);
-                let canceled = cancel.is_cancelled();
-                let detail = if canceled {
-                    "已取消准备。".to_string()
-                } else {
-                    "没有准备好 DDNet，可以稍后重试。".to_string()
-                };
-                emit_prepare(
-                    &self.events,
-                    PrepareProgress {
-                        stage: PrepareStage::Finished,
-                        progress: 0.0,
-                        detail,
-                        done: true,
-                        canceled,
-                        error: (!canceled).then(|| friendly_error(&error)),
-                        client: None,
-                    },
-                );
-                Err(error)
-            }
+        finish_prepare_job(self, &context, result)
+    }
+}
+
+/// 下载并安装已解析的官方安装包到指定目录。
+pub(super) async fn install_resolved_package(
+    backend: &Backend,
+    target_dir: &Path,
+    package: InstallPackage,
+    progress_mode: InstallProgressMode,
+) -> Result<ClientInstallation, ManagerError> {
+    let cancel = CancellationToken::new();
+    backend.prepare_cancel.set(cancel.clone());
+    let timestamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos();
+    let cache_file = backend
+        .cache_dir
+        .join("prepare")
+        .join(format!("{}-{timestamp}.bin", package.client_id));
+    let staging_dir = backend
+        .cache_dir
+        .join("staging")
+        .join(format!("prepare-{}-{timestamp}", package.client_id));
+    let context = PrepareContext {
+        backend,
+        target_dir,
+        cancel: cancel.clone(),
+        cache_file,
+        staging_dir,
+        progress_mode,
+    };
+    let result = async {
+        ensure_target_dir_available(target_dir)?;
+        emit_stage(
+            &context,
+            PrepareStage::QueryRelease,
+            0.05,
+            &format!(
+                "已选定 {} {}，准备下载…",
+                package.display_name, package.version
+            ),
+        );
+        install_package(&context, &package).await
+    }
+    .await;
+    backend.prepare_cancel.clear();
+    finish_prepare_job(backend, &context, result)
+}
+
+/// 清理临时文件并广播最终状态。
+fn finish_prepare_job(
+    backend: &Backend,
+    context: &PrepareContext<'_>,
+    result: Result<ClientInstallation, ManagerError>,
+) -> Result<ClientInstallation, ManagerError> {
+    match result {
+        Ok(client) => {
+            let _ = std::fs::remove_dir_all(&context.staging_dir);
+            let _ = std::fs::remove_file(&context.cache_file);
+            emit_prepare(
+                &backend.events,
+                &context.progress_mode,
+                PrepareProgress {
+                    stage: PrepareStage::Finished,
+                    progress: 1.0,
+                    detail: "下载校验完成，客户端已登记。".to_string(),
+                    done: true,
+                    canceled: false,
+                    error: None,
+                    client: Some(client.clone()),
+                },
+            );
+            Ok(client)
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&context.staging_dir);
+            let _ = std::fs::remove_file(&context.cache_file);
+            let canceled = context.cancel.is_cancelled();
+            let detail = if canceled {
+                "已取消准备。".to_string()
+            } else {
+                "没有准备好客户端，可以稍后重试。".to_string()
+            };
+            emit_prepare(
+                &backend.events,
+                &context.progress_mode,
+                PrepareProgress {
+                    stage: PrepareStage::Finished,
+                    progress: 0.0,
+                    detail,
+                    done: true,
+                    canceled,
+                    error: (!canceled).then(|| friendly_error(&error)),
+                    client: None,
+                },
+            );
+            Err(error)
         }
     }
 }
@@ -180,27 +294,46 @@ async fn prepare_and_install(
     let backend = context.backend;
     ensure_target_dir_available(context.target_dir)?;
     emit_stage(
-        backend,
+        context,
         PrepareStage::QueryRelease,
         0.0,
         "正在查询 DDNet 最新版本…",
     );
     let settings = backend.load_settings().unwrap_or_default();
     let route = settings.network_route.clone();
-    let asset = crate::ddnet_source::check_official_download(platform_id(), route.as_ref())
-        .await?
-        .ok_or_else(|| {
-            ManagerError::Internal("没有找到适用于当前平台的 DDNet 官方下载".to_string())
-        })?;
+    let asset = crate::ddnet_source::check_official_download(
+        crate::official_releases::current_platform_id(),
+        route.as_ref(),
+    )
+    .await?
+    .ok_or_else(|| ManagerError::Internal("没有找到适用于当前平台的 DDNet 官方下载".to_string()))?;
     emit_stage(
-        backend,
+        context,
         PrepareStage::QueryRelease,
         0.05,
         &format!("已找到 DDNet {}，准备下载…", asset.version),
     );
     ensure_not_canceled(&context.cancel)?;
+    let package = InstallPackage {
+        client_id: "ddnet".to_string(),
+        display_name: "DDNet".to_string(),
+        version: asset.version,
+        asset_url: asset.asset_url,
+        sha256: asset.sha256,
+        size: asset.size,
+    };
+    install_package(context, &package).await
+}
+
+/// 按下载、校验、解压、落盘顺序安装一个已解析官方安装包。
+async fn install_package(
+    context: &PrepareContext<'_>,
+    package: &InstallPackage,
+) -> Result<ClientInstallation, ManagerError> {
+    let settings = context.backend.load_settings().unwrap_or_default();
+    let route = settings.network_route.clone();
     let mirror_prefixes = crate::mirror::resolve_prefixes(&settings.mirror_prefixes);
-    let candidate_urls = crate::mirror::build_candidate_urls(&asset.asset_url, &mirror_prefixes);
+    let candidate_urls = crate::mirror::build_candidate_urls(&package.asset_url, &mirror_prefixes);
     let mut extra_hosts = settings.extra_trusted_hosts.clone();
     for host in crate::mirror::extract_mirror_hosts(&mirror_prefixes) {
         if !extra_hosts
@@ -210,17 +343,15 @@ async fn prepare_and_install(
             extra_hosts.push(host);
         }
     }
-    download_package(
-        context,
-        &asset,
-        &candidate_urls,
-        &extra_hosts,
-        route.as_ref(),
-    )
-    .await?;
-    verify_package(context, &asset).await?;
-    extract_package(context, &asset).await?;
-    finalize_package(context, &asset.version).await
+    let network = PackageDownloadNetwork {
+        candidate_urls: &candidate_urls,
+        extra_hosts: &extra_hosts,
+        route: route.as_ref(),
+    };
+    download_package(context, package, &network).await?;
+    verify_package(context, package).await?;
+    extract_package(context, package).await?;
+    finalize_package(context, package).await
 }
 
 /// 目标目录必须不存在或为空，避免误覆盖用户文件。
@@ -247,27 +378,27 @@ fn ensure_target_dir_available(target_dir: &Path) -> Result<(), ManagerError> {
 /// 下载安装包，实时映射 0.05..0.45 进度。
 async fn download_package(
     context: &PrepareContext<'_>,
-    asset: &crate::ddnet_source::DdnetDownloadAsset,
-    candidate_urls: &[String],
-    extra_hosts: &[String],
-    route: Option<&crate::models::NetworkRouteConfig>,
+    package: &InstallPackage,
+    network: &PackageDownloadNetwork<'_>,
 ) -> Result<(), ManagerError> {
     let cache_file = &context.cache_file;
     ensure_stage_dir(context, cache_file)?;
     let events = context.backend.events.clone();
-    let version = asset.version.clone();
-    let expected_size = asset.size;
+    let progress_mode = context.progress_mode.clone();
+    let version = package.version.clone();
+    let display_name = package.display_name.clone();
+    let expected_size = package.size;
     let mut last_emit = Instant::now();
     let mut last_bytes: u64 = 0;
     let cancel = context.cancel.clone();
     let result = crate::download::download_asset_to_file(
         crate::download::DownloadFileRequest {
-            asset_url: &asset.asset_url,
+            asset_url: &package.asset_url,
             cache_path: cache_file,
             expected_size,
-            route,
-            candidate_urls,
-            extra_hosts,
+            route: network.route,
+            candidate_urls: network.candidate_urls,
+            extra_hosts: network.extra_hosts,
         },
         Some(context.cancel.clone()),
         move |downloaded_bytes| {
@@ -287,10 +418,11 @@ async fn download_package(
                 };
                 emit_prepare(
                     &events,
+                    &progress_mode,
                     PrepareProgress {
                         stage: PrepareStage::Download,
                         progress: 0.05 + ratio * 0.40,
-                        detail: format!("正在下载 DDNet {version}…"),
+                        detail: format!("正在下载 {display_name} {version}…"),
                         done: false,
                         canceled: false,
                         error: None,
@@ -313,25 +445,21 @@ async fn download_package(
 /// 校验安装包，映射 0.45..0.50 进度。
 async fn verify_package(
     context: &PrepareContext<'_>,
-    asset: &crate::ddnet_source::DdnetDownloadAsset,
+    package: &InstallPackage,
 ) -> Result<(), ManagerError> {
     let cache_file = &context.cache_file;
-    emit_stage(
-        context.backend,
-        PrepareStage::Verify,
-        0.45,
-        "正在校验安装包…",
-    );
+    emit_stage(context, PrepareStage::Verify, 0.45, "正在校验安装包…");
     ensure_not_canceled(&context.cancel)?;
     let sink = PrepareVerifySink {
         events: context.backend.events.clone(),
-        version: asset.version.clone(),
+        mode: context.progress_mode.clone(),
+        version: package.version.clone(),
         last_emit: Mutex::new(None),
     };
     crate::download::verify::verify_downloaded_file_with_progress(
         cache_file,
-        &asset.sha256,
-        asset.size,
+        &package.sha256,
+        package.size,
         &sink,
     )
     .map_err(|error| {
@@ -350,45 +478,30 @@ async fn verify_package(
 /// 解压到 staging 并映射 0.50..0.90 进度。
 async fn extract_package(
     context: &PrepareContext<'_>,
-    asset: &crate::ddnet_source::DdnetDownloadAsset,
+    package: &InstallPackage,
 ) -> Result<(), ManagerError> {
     let cache_file = &context.cache_file;
-    emit_stage(
-        context.backend,
-        PrepareStage::Extract,
-        0.50,
-        "正在解压安装包…",
-    );
+    emit_stage(context, PrepareStage::Extract, 0.50, "正在解压安装包…");
     ensure_not_canceled(&context.cancel)?;
     let cache = cache_file.to_path_buf();
     let staging = context.staging_dir.clone();
-    let kind = crate::download::package_kind_for_asset_url(&asset.asset_url);
+    let kind = crate::download::package_kind_for_asset_url(&package.asset_url);
     tokio::task::spawn_blocking(move || {
         crate::download::extract_package_to_staging(&cache, &staging, kind)
     })
     .await
     .map_err(|error| ManagerError::Internal(format!("解压任务异常：{error}")))??;
     ensure_not_canceled(&context.cancel)?;
-    emit_stage(
-        context.backend,
-        PrepareStage::Extract,
-        0.90,
-        "正在安装到目标目录…",
-    );
+    emit_stage(context, PrepareStage::Extract, 0.90, "正在安装到目标目录…");
     Ok(())
 }
 
 /// 把 staging 安装到目标目录并写入注册表。
 async fn finalize_package(
     context: &PrepareContext<'_>,
-    version: &str,
+    package: &InstallPackage,
 ) -> Result<ClientInstallation, ManagerError> {
-    emit_stage(
-        context.backend,
-        PrepareStage::Finalize,
-        0.90,
-        "正在完成客户端配置…",
-    );
+    emit_stage(context, PrepareStage::Finalize, 0.90, "正在完成客户端配置…");
     // 安装一旦开始落盘就不允许取消，避免留下未登记的半成品目录。
     ensure_not_canceled(&context.cancel)?;
     // 下载/解压期间用户可能向目标目录写入内容，落盘前再确认一次。
@@ -413,7 +526,7 @@ async fn finalize_package(
     install_result?;
 
     let target_text = context.target_dir.to_string_lossy().replace('\\', "/");
-    let registered = register_prepared_client(context, &target_text, version);
+    let registered = register_prepared_client(context, &target_text, package);
     if let Err(error) = registered {
         // 仅当目标目录不是本次准备之前就存在时才清理，避免误删用户目录。
         if !target_existed {
@@ -428,7 +541,7 @@ async fn finalize_package(
 fn register_prepared_client(
     context: &PrepareContext<'_>,
     target_text: &str,
-    version: &str,
+    package: &InstallPackage,
 ) -> Result<ClientInstallation, ManagerError> {
     let mut client = crate::client_scan::validate_client_dir(context.target_dir)?;
     if client.health != crate::models::ClientHealth::Ok {
@@ -437,9 +550,15 @@ fn register_prepared_client(
             client.health
         )));
     }
-    client.version = Some(version.to_string());
+    client.client_id = package.client_id.clone();
+    if let Some(entry) = crate::client_catalog::catalog_entry_by_id(&package.client_id) {
+        client.display_name = entry.display_name.to_string();
+        client.upstream_url = entry.upstream_url.map(str::to_string);
+    }
+    client.version = Some(package.version.clone());
     client.install_source = crate::models::ClientInstallSource::OfficialDownload;
     client.manager_owned = true;
+    client.update_policy = crate::models::ClientUpdatePolicy::Notify;
     client.is_default = context.backend.registry.get_default_client()?.is_none();
     client.install_dir = target_text.to_string();
     context
@@ -468,30 +587,11 @@ fn ensure_not_canceled(cancel: &CancellationToken) -> Result<(), ManagerError> {
     }
 }
 
-/// 当前平台标识（与 ddnet_source 的资产匹配规则一致）。
-fn platform_id() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "windows-x86_64"
-    }
-    #[cfg(target_os = "linux")]
-    {
-        "linux-x86_64"
-    }
-    #[cfg(target_os = "macos")]
-    {
-        "macos"
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    {
-        "unknown"
-    }
-}
-
 /// 发送一条阶段进度事件。
-fn emit_stage(backend: &Backend, stage: PrepareStage, progress: f32, detail: &str) {
+fn emit_stage(context: &PrepareContext<'_>, stage: PrepareStage, progress: f32, detail: &str) {
     emit_prepare(
-        &backend.events,
+        &context.backend.events,
+        &context.progress_mode,
         PrepareProgress {
             stage,
             progress,
@@ -504,9 +604,22 @@ fn emit_stage(backend: &Backend, stage: PrepareStage, progress: f32, detail: &st
     );
 }
 
-/// 广播准备进度事件。
-fn emit_prepare(events: &EventBus, event: PrepareProgress) {
-    events.emit(AppEvent::PrepareProgress(Box::new(event)));
+/// 按安装来源广播准备进度或官方版本安装进度。
+fn emit_prepare(events: &EventBus, mode: &InstallProgressMode, event: PrepareProgress) {
+    match mode {
+        InstallProgressMode::Prepare => {
+            events.emit(AppEvent::PrepareProgress(Box::new(event)));
+        }
+        InstallProgressMode::Official { client_id, version } => {
+            events.emit(AppEvent::OfficialInstallProgress(Box::new(
+                OfficialInstallProgress {
+                    client_id: client_id.clone(),
+                    version: version.clone(),
+                    progress: event,
+                },
+            )));
+        }
+    }
 }
 
 /// 把底层错误转成面向用户的一句提示。

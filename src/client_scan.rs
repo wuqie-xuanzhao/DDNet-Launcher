@@ -1,7 +1,7 @@
 use crate::error::ManagerError;
 use crate::models::{
     ClientCompatibility, ClientConfidence, ClientHealth, ClientInstallSource, ClientInstallation,
-    CompatibilityReason, CompatibilityStatus,
+    ClientProfileMode, ClientUpdatePolicy, CompatibilityReason, CompatibilityStatus,
 };
 use std::path::{Path, PathBuf};
 use time::format_description::well_known::Rfc3339;
@@ -9,7 +9,6 @@ use time::OffsetDateTime;
 
 const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV1A_64_PRIME: u64 = 0x100000001b3;
-const DDNET_EXECUTABLE_NAMES: &[&str] = &["DDNet.exe", "ddnet.exe", "DDNet", "ddnet"];
 /// 超过此大小的 exe 不计算 sha256（避免对超大文件耗时）。
 /// DDNet 客户端 exe 通常 < 100 MB，1 GB 是宽松上限。
 const EXE_SHA256_MAX_SIZE: u64 = 1024 * 1024 * 1024;
@@ -18,6 +17,8 @@ const EXE_SHA256_MAX_SIZE: u64 = 1024 * 1024 * 1024;
 ///
 /// 身份识别优先级：sha256 命中 catalog known_hashes > 安装目录特征文件 >
 /// PE VS_VERSION_INFO 元信息 > 路径关键字匹配 > third_party fallback。
+/// Steam 目录是来源信息，不代表一定是官方 DDNet：目录内若命中其它客户端哈希、
+/// 特征文件或 PE 元信息，仍按实际客户端识别，并保留 Steam 来源。
 /// 所有识别方式失败时 PE 字段仍写入 ClientInstallation 供前端展示。
 pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerError> {
     if !path.is_dir() {
@@ -28,7 +29,7 @@ pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerErr
     }
 
     let executable_path =
-        find_ddnet_executable(path).unwrap_or_else(|| default_executable_path(path));
+        find_client_executable(path).unwrap_or_else(|| default_executable_path(path));
     let storage_cfg_path = find_storage_cfg_path(path);
     let data_dir = find_data_dir(path);
     let install_dir = normalize_path(path);
@@ -55,6 +56,7 @@ pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerErr
     let health = detect_client_health(&executable_path, &storage_cfg_path, &data_dir);
     let missing_items = missing_items_for_health(&health);
     let confidence = confidence_for_identity(&identity, &health);
+    let user_data_dir = find_client_user_data_dir(&identity.client_id);
 
     Ok(ClientInstallation {
         id: stable_installation_id(&identity.client_id, &id_seed),
@@ -65,7 +67,7 @@ pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerErr
         executable_path: normalize_path(&executable_path),
         storage_cfg_path: normalize_path(&storage_cfg_path),
         data_dir: normalize_path(&data_dir),
-        user_data_dir: find_ddnet_user_data_dir(),
+        user_data_dir,
         version: identity.version,
         is_default: false,
         health,
@@ -73,6 +75,8 @@ pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerErr
         install_source: identity.install_source,
         confidence,
         manager_owned: false,
+        profile_mode: ClientProfileMode::Shared,
+        update_policy: ClientUpdatePolicy::External,
         compatibility: detect_client_compatibility(&executable_path),
         upstream_url: identity.upstream_url,
         pe_company_name: pe_info.as_ref().and_then(|v| v.company_name.clone()),
@@ -464,18 +468,19 @@ fn confidence_for_identity(identity: &ClientIdentity, health: &ClientHealth) -> 
     }
 }
 
-fn find_ddnet_executable(path: &Path) -> Option<PathBuf> {
+fn find_client_executable(path: &Path) -> Option<PathBuf> {
     if is_macos_app_bundle(path) {
         return find_macos_app_executable(path);
     }
 
+    let candidates = crate::client_catalog::executable_candidates();
     let entries = std::fs::read_dir(path).ok()?;
     for entry in entries.flatten() {
         let file_name = entry.file_name();
         let Some(file_name) = file_name.to_str() else {
             continue;
         };
-        if DDNET_EXECUTABLE_NAMES
+        if candidates
             .iter()
             .any(|expected| file_name.eq_ignore_ascii_case(expected))
             && entry.path().is_file()
@@ -488,12 +493,21 @@ fn find_ddnet_executable(path: &Path) -> Option<PathBuf> {
 }
 
 fn default_executable_path(path: &Path) -> PathBuf {
+    let is_teeworlds =
+        crate::client_catalog::match_catalog_entry(&normalize_path(path).to_ascii_lowercase())
+            .is_some_and(|entry| entry.client_id == "teeworlds");
     if is_macos_app_bundle(path) {
-        path.join("Contents").join("MacOS").join("DDNet")
+        path.join("Contents")
+            .join("MacOS")
+            .join(if is_teeworlds { "teeworlds" } else { "DDNet" })
     } else if cfg!(target_os = "windows") {
-        path.join("DDNet.exe")
+        path.join(if is_teeworlds {
+            "teeworlds.exe"
+        } else {
+            "DDNet.exe"
+        })
     } else {
-        path.join("DDNet")
+        path.join(if is_teeworlds { "teeworlds" } else { "DDNet" })
     }
 }
 
@@ -598,20 +612,10 @@ fn infer_client_identity(
         .unwrap_or("DDNet Client");
     let haystack = normalize_path(path).to_ascii_lowercase();
     let install_source = install_source_for_path(&haystack);
+    let is_steam = install_source == ClientInstallSource::Steam;
     let fallback_version = pe_file_version.map(str::to_string);
-    // 1. Steam DDNet 强制识别（路径权威，跳过其他匹配）
-    if is_steam_ddnet_path(&haystack) {
-        return ClientIdentity {
-            client_id: "ddnet".to_string(),
-            display_name: "DDNet".to_string(),
-            install_source,
-            upstream_url: Some(crate::client_catalog::ddnet_steam_url().to_string()),
-            version: fallback_version,
-            identity_source: IdentitySource::PathMatch,
-        };
-    }
 
-    // 2. sha256 命中 catalog known_hashes（最高优先级，不可伪造）
+    // 1. sha256 命中 catalog known_hashes（最高置信度，不可伪造）
     if let Some((entry, version)) =
         exe_sha256.and_then(crate::client_catalog::match_catalog_by_hash)
     {
@@ -623,8 +627,14 @@ fn infer_client_identity(
         );
     }
 
-    // 3. 目录特征文件匹配（QmClient 安装器/辅助工具文件名；目录改名后仍可识别）
-    if let Some(entry) = crate::client_catalog::match_catalog_by_directory_markers(path) {
+    // 2. 目录特征文件匹配（QmClient 安装器/辅助工具文件名；目录改名后仍可识别）。
+    // Steam 目录名由平台决定，不能因为目录名是 ddnet 就忽略被替换进去的客户端特征。
+    let directory_markers = if is_steam {
+        crate::client_catalog::match_catalog_by_directory_markers_ignoring_dir_name(path)
+    } else {
+        crate::client_catalog::match_catalog_by_directory_markers(path)
+    };
+    if let Some(entry) = directory_markers {
         return identity_from_catalog_entry(
             entry,
             install_source,
@@ -633,7 +643,7 @@ fn infer_client_identity(
         );
     }
 
-    // 4. PE VS_VERSION_INFO 元信息匹配（优于路径匹配）
+    // 3. PE VS_VERSION_INFO 元信息匹配（优于路径匹配）
     if let Some((entry, strength)) =
         crate::client_catalog::match_catalog_by_pe(pe_company, pe_product)
     {
@@ -645,23 +655,118 @@ fn infer_client_identity(
         );
     }
 
-    // 5. 路径关键字匹配（fallback）
-    if let Some(entry) = crate::client_catalog::match_catalog_entry(&haystack) {
+    // 4. 路径关键字匹配（fallback）
+    let path_entry = crate::client_catalog::match_catalog_entry(&haystack);
+    resolve_path_identity(
+        PathIdentityContext {
+            name,
+            install_source,
+            fallback_version,
+            pe_company,
+            pe_product,
+        },
+        path_entry,
+        is_steam,
+    )
+}
+
+/// 路径与 Steam 兜底识别所需的上下文。
+struct PathIdentityContext<'a> {
+    name: &'a str,
+    install_source: ClientInstallSource,
+    fallback_version: Option<String>,
+    pe_company: Option<&'a str>,
+    pe_product: Option<&'a str>,
+}
+
+/// 按路径匹配或 Steam 默认规则生成身份，识别不出时回退第三方客户端。
+fn resolve_path_identity(
+    context: PathIdentityContext<'_>,
+    path_entry: Option<&'static crate::client_catalog::ClientCatalogEntry>,
+    is_steam: bool,
+) -> ClientIdentity {
+    if is_steam {
+        // Steam 安装目录默认归为官方 DDNet，但允许实际文件覆盖该默认值。
+        // 嵌套目录命中其它客户端时优先采用；未知第三方 PE 不应被 common/ddnet 目录名覆盖。
+        if let Some(entry) = path_entry.filter(|entry| entry.client_id != "ddnet") {
+            return identity_from_catalog_entry(
+                entry,
+                context.install_source,
+                context.fallback_version,
+                IdentitySource::PathMatch,
+            );
+        }
+        if has_unrecognized_third_party_pe(context.pe_company, context.pe_product) {
+            return third_party_identity(
+                context.name,
+                context.install_source,
+                context.fallback_version,
+            );
+        }
+        return ClientIdentity {
+            client_id: "ddnet".to_string(),
+            display_name: "DDNet".to_string(),
+            install_source: context.install_source,
+            upstream_url: Some(crate::client_catalog::ddnet_steam_url().to_string()),
+            version: context.fallback_version,
+            identity_source: IdentitySource::PathMatch,
+        };
+    }
+
+    if let Some(entry) = path_entry {
         return identity_from_catalog_entry(
             entry,
-            install_source,
-            fallback_version.clone(),
+            context.install_source,
+            context.fallback_version,
             IdentitySource::PathMatch,
         );
     }
 
-    // 6. third_party fallback
+    third_party_identity(
+        context.name,
+        context.install_source,
+        context.fallback_version,
+    )
+}
+
+/// PE 元信息存在但不属于 DDNet 家族已知值，说明 Steam 目录内很可能被第三方客户端替换。
+fn has_unrecognized_third_party_pe(pe_company: Option<&str>, pe_product: Option<&str>) -> bool {
+    let has_pe = pe_company.is_some_and(|value| !value.trim().is_empty())
+        || pe_product.is_some_and(|value| !value.trim().is_empty());
+    has_pe && !is_ddnet_family_pe(pe_company, pe_product)
+}
+
+/// 是否为 DDNet 家族常见的 PE 元信息值（衍生客户端也可能继承这组值）。
+fn is_ddnet_family_pe(pe_company: Option<&str>, pe_product: Option<&str>) -> bool {
+    const DDNET_COMPANY_NAMES: &[&str] = &["ddnet team", "ddnet-team"];
+    const DDNET_PRODUCT_NAMES: &[&str] = &["ddnet", "ddnet client"];
+    let company = pe_company
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let product = pe_product
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !company.is_empty() {
+        DDNET_COMPANY_NAMES.contains(&company.as_str())
+    } else {
+        DDNET_PRODUCT_NAMES.contains(&product.as_str())
+    }
+}
+
+/// 未知客户端兜底身份。
+fn third_party_identity(
+    name: &str,
+    install_source: ClientInstallSource,
+    version: Option<String>,
+) -> ClientIdentity {
     ClientIdentity {
         client_id: "third_party".to_string(),
         display_name: trim_app_extension(name).to_string(),
         install_source,
         upstream_url: None,
-        version: fallback_version,
+        version,
         identity_source: IdentitySource::Unknown,
     }
 }
@@ -714,11 +819,32 @@ fn normalize_id_seed(path: &str) -> String {
     path.to_string()
 }
 
-fn find_ddnet_user_data_dir() -> Option<String> {
-    let user_data_dir = dirs::config_dir()?.join("DDNet");
+fn find_client_user_data_dir(client_id: &str) -> Option<String> {
+    let config_root = dirs::config_dir()?;
+    find_client_user_data_dir_in(&config_root, client_id)
+}
 
-    if user_data_dir.is_dir() {
-        Some(normalize_path(&user_data_dir))
+/// 按官方客户端规则解析 `%APPDATA%` 下的用户数据目录。
+///
+/// - Teeworlds 固定使用 `Teeworlds`，不回退到 DDNet。
+/// - DDNet 优先使用 `DDNet`，仅在该目录不存在且 `Teeworlds` 存在时回退。
+/// - 其它客户端沿用 DDNet 查找规则，等待各自适配器收口。
+fn find_client_user_data_dir_in(config_root: &Path, client_id: &str) -> Option<String> {
+    let primary_name = if client_id == "teeworlds" {
+        "Teeworlds"
+    } else {
+        "DDNet"
+    };
+    let primary = config_root.join(primary_name);
+    if primary.is_dir() {
+        return Some(normalize_path(&primary));
+    }
+    if client_id == "teeworlds" {
+        return None;
+    }
+    let fallback = config_root.join("Teeworlds");
+    if fallback.is_dir() {
+        Some(normalize_path(&fallback))
     } else {
         None
     }

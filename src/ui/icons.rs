@@ -8,6 +8,8 @@ use nsh_core::prelude::*;
 pub(crate) enum Icon {
     /// 启动台（播放）。
     Play,
+    /// 游玩日历。
+    Calendar,
     /// 客户端管理（网格）。
     Grid,
     /// 更新（刷新）。
@@ -30,12 +32,20 @@ pub(crate) enum Icon {
     Compass,
     /// 最小化。
     Minimize,
-    /// 最大化。
-    Maximize,
+    /// 浅色模式（太阳，深色时点击切换）。
+    Sun,
+    /// 深色模式（月亮，浅色时点击切换）。
+    Moon,
     /// 关闭。
     Close,
     /// 电源（退出）。
     Power,
+    /// 向下展开（分组已展开）。
+    ChevronDown,
+    /// 向左展开（上一月）。
+    ChevronLeft,
+    /// 向右展开（分组已折叠）。
+    ChevronRight,
 }
 
 impl Icon {
@@ -43,6 +53,9 @@ impl Icon {
         match self {
             Icon::Play => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.2v13.6a1.2 1.2 0 0 0 1.84 1.02l10.2-6.8a1.2 1.2 0 0 0 0-2.04L9.84 4.18A1.2 1.2 0 0 0 8 5.2z"/></svg>"##
+            }
+            Icon::Calendar => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.8"/><path d="M8 3.2V6.5M16 3.2V6.5M3.5 10h17"/></svg>"##
             }
             Icon::Grid => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/></svg>"##
@@ -77,8 +90,11 @@ impl Icon {
             Icon::Minimize => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"##
             }
-            Icon::Maximize => {
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>"##
+            Icon::Sun => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.2M12 19v2.2M4.5 4.5l1.6 1.6M17.9 17.9l1.6 1.6M2.8 12H5M19 12h2.2M4.5 19.5l1.6-1.6M17.9 6.1l1.6-1.6"/></svg>"##
+            }
+            Icon::Moon => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.2A8.8 8.8 0 0 1 9.8 3.5a7.2 7.2 0 1 0 10.7 10.7z"/></svg>"##
             }
             Icon::Close => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg>"##
@@ -86,12 +102,21 @@ impl Icon {
             Icon::Power => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2v8.4"/><path d="M6.6 6.4a7.6 7.6 0 1 0 10.8 0"/></svg>"##
             }
+            Icon::ChevronDown => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"##
+            }
+            Icon::ChevronLeft => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg>"##
+            }
+            Icon::ChevronRight => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>"##
+            }
         }
     }
 }
 
 /// 渲染指定图标，颜色跟随 `color`（映射到 SVG `currentColor`）。
-pub(crate) fn icon(kind: Icon, size: f32, color: Rgba) -> Svg {
+pub(crate) fn icon(kind: Icon, size: f32, color: AdaptiveColor) -> Svg {
     svg(ImageSrc::svg_markup(kind.markup()))
         .w(px(size))
         .h(px(size))

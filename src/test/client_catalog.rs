@@ -5,10 +5,13 @@ use super::{
 };
 
 #[test]
-fn normalize_client_id_migrates_legacy_ddnet_vanilla() {
+fn normalize_client_id_migrates_legacy_ids() {
     assert_eq!(normalize_client_id("ddnet_vanilla"), "ddnet");
     assert_eq!(normalize_client_id("ddnet"), "ddnet");
     assert_eq!(normalize_client_id("qmclient"), "qmclient");
+    assert_eq!(normalize_client_id("taterclient"), "taterclient");
+    assert_eq!(normalize_client_id("bestclient"), "third_party");
+    assert_eq!(normalize_client_id("cactusclient"), "third_party");
     assert_eq!(normalize_client_id("third_party"), "third_party");
 }
 
@@ -40,6 +43,15 @@ fn match_catalog_entry_matches_by_alias_in_path() {
 
     let ddnet = match_catalog_entry("C:/Steam/steamapps/common/ddnet").expect("应匹配 DDNet");
     assert_eq!(ddnet.client_id, "ddnet");
+
+    let teeworlds = match_catalog_entry("D:/Games/Teeworlds").expect("应匹配 Teeworlds");
+    assert_eq!(teeworlds.client_id, "teeworlds");
+}
+
+#[test]
+fn match_catalog_entry_treats_unmaintained_forks_as_generic() {
+    assert!(match_catalog_entry("D:/Games/BestClient").is_none());
+    assert!(match_catalog_entry("D:/Games/Cactus").is_none());
 }
 
 #[test]
@@ -56,7 +68,11 @@ fn catalog_entries_contains_core_clients_and_excludes_third_party() {
         .map(|entry| entry.client_id)
         .collect();
     assert!(ids.contains(&"qmclient"));
+    assert!(ids.contains(&"taterclient"));
     assert!(ids.contains(&"ddnet"));
+    assert!(ids.contains(&"teeworlds"));
+    assert!(!ids.contains(&"bestclient"));
+    assert!(!ids.contains(&"cactusclient"));
     assert!(
         !ids.contains(&"third_party"),
         "third_party 不应出现在 catalog_entries（仅作为 fallback slot）"
@@ -77,7 +93,7 @@ fn ddnet_steam_url_points_to_steam_store_app() {
 
 #[test]
 fn match_catalog_by_pe_returns_none_when_ddnet_family_shares_pe() {
-    // 真实场景：DDNet / TaterClient / BestClient / Cactus 的 PE
+    // 真实场景：DDNet / TaterClient 的 PE
     // 都继承上游硬编码值 "DDNet Team" / "DDNet"，多个 entry 同时匹配，
     // PE 元信息无法区分 → 必须返回 None，让识别走路径 + sha256。
     assert!(
@@ -138,7 +154,7 @@ fn match_catalog_by_pe_returns_none_when_both_none() {
 fn catalog_pe_fields_use_real_ddnet_upstream_values() {
     // 数据完整性回归：继续继承上游 PE 的客户端必须使用真实值 "DDNet Team"/"DDNet"，
     // 而不是按 repo owner 推断的占位值（历史 bug 来源）。
-    let ddnet_family: &[&str] = &["taterclient", "bestclient", "cactusclient"];
+    let ddnet_family: &[&str] = &["ddnet", "taterclient"];
     for client_id in ddnet_family {
         let entry = catalog_entry_by_id(client_id).expect("catalog entry 应存在");
         assert!(

@@ -81,11 +81,13 @@ impl Backend {
         emit_scan_phase(&self.events, ScanPhase::Scanning);
         let registry = self.registry.clone();
         let events = self.events.clone();
+        let data_root = self.data_root.clone();
         let result = tokio::task::spawn_blocking(move || {
             run_local_scan(ScanRunRequest {
                 registry: &registry,
                 events: &events,
                 cancel: &master_cancel,
+                data_root: &data_root,
             })
         })
         .await;
@@ -102,6 +104,7 @@ struct ScanRunRequest<'a> {
     registry: &'a ClientRegistry,
     events: &'a EventBus,
     cancel: &'a CancellationToken,
+    data_root: &'a Path,
 }
 
 /// 执行一次常见目录扫描并校验候选目录。
@@ -127,7 +130,7 @@ fn run_local_scan(request: ScanRunRequest<'_>) -> Result<Vec<ClientInstallation>
             WalkStop::Canceled => return Err(scan_canceled_error()),
         }
     }
-    validate_candidates(&walker.candidates, request.registry)
+    validate_candidates(&walker.candidates, request.registry, request.data_root)
 }
 
 fn scan_canceled_error() -> ManagerError {
@@ -142,7 +145,7 @@ struct ScanWalker<'a> {
 }
 
 impl ScanWalker<'_> {
-    /// 扫描单个根目录，命中 `DDNet.exe`/`ddnet.exe` 时记录其父目录。
+    /// 扫描单个根目录，命中内置客户端可执行文件时记录其父目录。
     fn walk_root(&mut self, root: &Path) -> WalkStop {
         let root_path = root.to_path_buf();
         self.events
@@ -174,7 +177,9 @@ impl ScanWalker<'_> {
                 }
             };
             root_scanned = root_scanned.saturating_add(1);
-            if !entry.file_type().is_file() || !is_ddnet_executable_name(entry.file_name()) {
+            if !entry.file_type().is_file()
+                || !is_supported_client_executable_name(entry.file_name())
+            {
                 continue;
             }
             if let Some(parent) = entry.path().parent() {
@@ -201,18 +206,16 @@ enum WalkStop {
     Canceled,
 }
 
-fn is_ddnet_executable_name(name: &std::ffi::OsStr) -> bool {
-    name.to_str().is_some_and(|name| {
-        ["DDNet.exe", "ddnet.exe"]
-            .iter()
-            .any(|expected| name.eq_ignore_ascii_case(expected))
-    })
+fn is_supported_client_executable_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(crate::client_catalog::is_known_client_executable_name)
 }
 
 /// 校验候选目录并返回结构完整的客户端安装记录。
 fn validate_candidates(
     candidates: &[PathBuf],
     registry: &ClientRegistry,
+    data_root: &Path,
 ) -> Result<Vec<ClientInstallation>, ManagerError> {
     let mut installations = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -232,6 +235,15 @@ fn validate_candidates(
                 "[scan] fingerprint lookup failed for {}: {error}",
                 installation.install_dir
             );
+        }
+        if let Err(error) =
+            super::instances::classify_installation_instance(data_root, &mut installation)
+        {
+            eprintln!(
+                "[scan] skip instance with inconsistent managed layout {}: {error}",
+                installation.install_dir
+            );
+            continue;
         }
         let merged = upsert_scan_hit(registry, &installation, "common");
         if seen.insert(merged.id.clone()) {
@@ -253,7 +265,8 @@ fn upgrade_identity_with_registry_fingerprint(
     let Some(fingerprint) = registry.lookup_fingerprint_by_hash(hash)? else {
         return Ok(());
     };
-    client.client_id = fingerprint.client_id;
+    client.client_id =
+        crate::client_catalog::normalize_client_id(&fingerprint.client_id).to_string();
     client.display_name = fingerprint.display_name;
     if let Some(version) = fingerprint.version {
         client.version = Some(version);
@@ -281,6 +294,12 @@ fn merge_scan_hit(
     if existing.manager_owned {
         to_upsert.manager_owned = true;
         to_upsert.install_source = existing.install_source.clone();
+    }
+    if existing.profile_mode == crate::models::ClientProfileMode::Isolated {
+        to_upsert.profile_mode = crate::models::ClientProfileMode::Isolated;
+    }
+    if existing.update_policy == crate::models::ClientUpdatePolicy::Notify {
+        to_upsert.update_policy = crate::models::ClientUpdatePolicy::Notify;
     }
     if existing.compatibility.launch_verified {
         to_upsert.compatibility.launch_verified = true;
@@ -352,13 +371,16 @@ fn collect_common_roots() -> Vec<PathBuf> {
                 "\\Program Files (x86)\\QmClient",
                 "\\Program Files\\DDNet",
                 "\\Program Files (x86)\\DDNet",
+                "\\Teeworlds",
+                "\\Program Files\\Teeworlds",
+                "\\Program Files (x86)\\Teeworlds",
             ] {
                 push_existing_dir(&mut roots, PathBuf::from(format!("{drive}:{suffix}")));
             }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let programs = PathBuf::from(local).join("Programs");
-            for name in ["QmClient", "DDNet"] {
+            for name in ["QmClient", "DDNet", "Teeworlds"] {
                 push_existing_dir(&mut roots, programs.join(name));
             }
         }
@@ -413,7 +435,7 @@ fn push_existing_dir(roots: &mut Vec<PathBuf>, path: PathBuf) {
 
 /// 从 Windows 卸载信息和 QmClient 软件注册表收集已安装目录。
 ///
-/// 只读取明确带有 QmClient / DDNet 线索的条目，并只返回当前存在的目录；
+/// 只读取明确带有 QmClient / DDNet / Teeworlds 线索的条目，并只返回当前存在的目录；
 /// 注册表读取失败时静默跳过，不影响普通扫描。
 #[cfg(windows)]
 fn collect_registry_roots(cancel: &CancellationToken) -> Vec<PathBuf> {
@@ -592,7 +614,10 @@ fn expand_env_placeholders(value: &str) -> String {
 #[cfg(windows)]
 fn is_client_registry_hint(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
-    lower.contains("qmclient") || lower.contains("qm client") || lower.contains("ddnet")
+    lower.contains("qmclient")
+        || lower.contains("qm client")
+        || lower.contains("ddnet")
+        || lower.contains("teeworlds")
 }
 
 /// 从注册表字符串值中提取存在的安全目录：支持引号、图标索引和命令参数。

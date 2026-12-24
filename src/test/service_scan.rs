@@ -39,6 +39,8 @@ fn scan_hit_client(id: &str, health: ClientHealth, is_default: bool) -> ClientIn
         install_source: ClientInstallSource::Manual,
         confidence: ClientConfidence::Compatible,
         manager_owned: false,
+        profile_mode: crate::models::ClientProfileMode::Shared,
+        update_policy: crate::models::ClientUpdatePolicy::External,
         compatibility: ClientCompatibility::default(),
         upstream_url: None,
         pe_company_name: None,
@@ -106,15 +108,28 @@ fn upsert_scan_hit_preserves_user_custom_name() {
     assert_eq!(after.custom_name.as_deref(), Some("我的客户端"));
 }
 
-fn scan_walker_for_test<'a>(
-    cancel: &'a CancellationToken,
-    events: &'a EventBus,
-) -> ScanWalker<'a> {
+fn scan_walker_for_test<'a>(cancel: &'a CancellationToken, events: &'a EventBus) -> ScanWalker<'a> {
     ScanWalker {
         cancel,
         events,
         candidates: Vec::new(),
     }
+}
+
+#[test]
+fn scan_walker_finds_teeworlds_executable() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let root = dir.path();
+    let client_dir = root.join("Teeworlds");
+    std::fs::create_dir_all(&client_dir).expect("创建目录");
+    std::fs::write(client_dir.join("teeworlds.exe"), b"").expect("写入 exe");
+
+    let events = EventBus::new();
+    let cancel = CancellationToken::new();
+    let mut walker = scan_walker_for_test(&cancel, &events);
+    let stop = walker.walk_root(root);
+    assert!(matches!(stop, WalkStop::Completed));
+    assert_eq!(walker.candidates, vec![client_dir]);
 }
 
 #[test]
@@ -182,6 +197,7 @@ fn client_registry_hint_matches_qmclient_and_ddnet() {
     assert!(is_client_registry_hint("QmClient"));
     assert!(is_client_registry_hint("D:\\QmClient"));
     assert!(is_client_registry_hint("DDNet"));
+    assert!(is_client_registry_hint("Teeworlds"));
     assert!(!is_client_registry_hint("SomeGame"));
 }
 

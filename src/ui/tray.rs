@@ -32,28 +32,17 @@ pub(crate) fn poll_menu() {
     platform::poll_menu();
 }
 
-/// 返回托盘图标屏幕中心点（物理像素），用于最小化/恢复动画定位。
-pub(crate) fn tray_icon_point() -> Option<(i32, i32)> {
-    platform::tray_icon_point()
-}
-
 #[cfg(not(windows))]
 mod platform {
     /// 非 Windows 平台暂无自绘托盘菜单。
     pub(crate) fn poll_menu() {}
-    /// 非 Windows 平台暂无托盘图标坐标。
-    pub(crate) fn tray_icon_point() -> Option<(i32, i32)> {
-        None
-    }
 }
 
 #[cfg(windows)]
 mod platform {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::ffi::c_void;
-    use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
-    use std::time::Duration;
 
     use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
     use nsh_core::element::desktop::{open_window, window as app_window, WindowRef};
@@ -66,7 +55,6 @@ mod platform {
         },
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER},
             WindowsAndMessaging::{
                 CallWindowProcW, DefWindowProcW, GetCursorPos, GetForegroundWindow,
                 GetSystemMetrics, GetWindowLongPtrW, IsWindow, SetWindowLongPtrW, GWLP_WNDPROC,
@@ -104,13 +92,9 @@ mod platform {
     /// 当前托盘菜单窗口句柄，用于监听前台焦点变化并播放收起动画。
     static OPEN_MENU_RAW: AtomicIsize = AtomicIsize::new(0);
 
-    /// 托盘菜单运行态：窗口句柄与四个动画值（缩放/透明度各分入场、出场，形成复合动效）。
-    #[derive(Clone)]
+    /// 托盘菜单运行态：当前菜单窗口句柄。
     struct MenuRuntime {
         window: WindowRef,
-        exit_scale: AnimatedValue,
-        exit_alpha: AnimatedValue,
-        closing: Rc<Cell<bool>>,
     }
 
     thread_local! {
@@ -193,7 +177,7 @@ mod platform {
                 POSITION_PENDING.store(false, Ordering::Release);
             }
         }
-        // 菜单失去前台时先播放 120ms 收起动画，再真正关闭窗口。
+        // 菜单失去前台时立即关闭，不播放收起动画。
         let open_raw = OPEN_MENU_RAW.load(Ordering::Acquire);
         if open_raw != 0 {
             let hwnd = HWND(open_raw as *mut c_void);
@@ -205,29 +189,20 @@ mod platform {
                 // SAFETY: GetForegroundWindow 只读取当前前台窗口句柄。
                 let foreground = unsafe { GetForegroundWindow() };
                 if foreground.0 as isize != open_raw {
-                    let closing = MENU_RUNTIME
-                        .with(|slot| slot.borrow().as_ref().is_some_and(|rt| rt.closing.get()));
-                    if !closing {
-                        hide_menu_then(|| {});
-                    }
+                    hide_menu_then(|| {});
                 }
             }
         }
     }
 
-    /// 在光标上方打开与主界面一致的紧凑圆角菜单，播放缩放 + 透明度复合入场动画。
+    /// 在光标上方打开与主界面一致的紧凑圆角菜单（即时显示，无缩放/弹跳动画）。
     fn open_tray_menu(cursor_x: i32, cursor_y: i32) {
         let (x, y) = menu_position(cursor_x, cursor_y);
-        let reduced = reduce_motion();
-        let enter_scale = animated_value(if reduced { 1.0 } else { 0.97 });
-        let enter_alpha = animated_value(if reduced { 1.0 } else { 0.0 });
-        let exit_scale = animated_value(1.0);
-        let exit_alpha = animated_value(1.0);
         let mut attributes = WindowAttributes::default();
         attributes.transparent = Some(true);
         attributes.shadow = Some(false);
         attributes.resizable = Some(false);
-        // 关闭动画由轮询检测失焦后驱动，避免 nsh 默认失焦直接销毁窗口。
+        // 失焦关闭由轮询检测后直接关闭窗口，不依赖 nsh 默认失焦销毁。
         attributes.close_on_blur = Some(false);
         let menu = app_window()
             .id(MENU_WINDOW_ID)
@@ -236,61 +211,25 @@ mod platform {
             .default_size(size(px(MENU_WINDOW_WIDTH), px(MENU_WINDOW_HEIGHT)))
             .default_position(WindowPosition::At(point(px(x), px(y))))
             .attributes(attributes)
-            .content(move || tray_menu_view(enter_scale, enter_alpha, exit_scale, exit_alpha));
+            .content(tray_menu_view);
         if let Some(window) = open_window(menu) {
-            let closing = Rc::new(Cell::new(false));
-            MENU_RUNTIME.with(|slot| {
-                *slot.borrow_mut() = Some(MenuRuntime {
-                    window: window.clone(),
-                    exit_scale,
-                    exit_alpha,
-                    closing: closing.clone(),
-                });
-            });
-            if !reduced {
-                // 等菜单首帧呈现后再启动弹簧：从托盘侧右上角弹出 8pt 并缩放 0.97→1（PCL 动效 token）。
-                request_animation_frame(move |_| {
-                    if closing.get() {
-                        return;
-                    }
-                    enter_scale.set(0.97);
-                    let _ = enter_scale.spring(1.0, paced(spring_reveal()));
-                    enter_alpha.set(0.0);
-                    let _ = enter_alpha.spring(1.0, paced(spring_reveal()));
-                });
-            }
             window.focus();
+            MENU_RUNTIME.with(|slot| {
+                *slot.borrow_mut() = Some(MenuRuntime { window });
+            });
             POSITION_PENDING.store(true, Ordering::Release);
         }
     }
 
-    /// 播放收起动画（1→0.97 缩放 + 下移 8pt + 淡出，130ms ease-in；退场快于入场），结束后关闭菜单。
+    /// 立即关闭托盘菜单并执行后续动作。
     fn hide_menu_then(after: impl FnOnce() + 'static) {
-        let runtime = MENU_RUNTIME.with(|slot| slot.borrow().clone());
-        let Some(rt) = runtime else {
+        let Some(rt) = MENU_RUNTIME.with(|slot| slot.borrow_mut().take()) else {
             after();
             return;
         };
-        if rt.closing.replace(true) {
-            return;
-        }
-        if reduce_motion() {
-            rt.window.close();
-            OPEN_MENU_RAW.store(0, Ordering::Release);
-            MENU_RUNTIME.with(|slot| *slot.borrow_mut() = None);
-            after();
-            return;
-        }
-        rt.exit_scale.set(1.0);
-        let _ = rt.exit_scale.timing(0.97, 130.0, Easing::EaseIn);
-        rt.exit_alpha.set(1.0);
-        let _ = rt.exit_alpha.timing(0.0, 110.0, Easing::EaseIn);
-        set_timeout(Duration::from_millis(146), move || {
-            rt.window.close();
-            OPEN_MENU_RAW.store(0, Ordering::Release);
-            MENU_RUNTIME.with(|slot| *slot.borrow_mut() = None);
-            after();
-        });
+        rt.window.close();
+        OPEN_MENU_RAW.store(0, Ordering::Release);
+        after();
     }
 
     /// 按菜单窗口实际像素尺寸定位到光标上方靠右，并请求前台激活以支持失焦关闭。
@@ -453,84 +392,42 @@ mod platform {
         (0.0, 0.0, cx as f32 / scale, cy as f32 / scale)
     }
 
-    /// 查询 nsh 托盘图标矩形中心（物理像素）；托盘图标在隐藏宿主窗口上，uID 固定为 1。
-    pub(crate) fn tray_icon_point() -> Option<(i32, i32)> {
-        let main = crate::ui::window_ops::main_window_raw()?;
-        let host = crate::ui::window_ops::hook_windows_raw()
-            .into_iter()
-            .find(|raw| *raw != main)?;
-        let id = NOTIFYICONIDENTIFIER {
-            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
-            hWnd: HWND(host as *mut c_void),
-            uID: 1,
-            ..Default::default()
-        };
-        // SAFETY: id 是完整初始化的 NOTIFYICONIDENTIFIER；函数只查询图标矩形。
-        let rect = unsafe { Shell_NotifyIconGetRect(&id) }.ok()?;
-        Some(((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2))
-    }
-
-    /// 自绘托盘菜单内容：透明留白 + 圆角面板 + 图标行 + 内缩分隔线。
-    /// 外层两层包装分别承载入场与出场的缩放/透明度绑定，缩放中心为面板中心。
-    fn tray_menu_view(
-        enter_scale: AnimatedValue,
-        enter_alpha: AnimatedValue,
-        exit_scale: AnimatedValue,
-        exit_alpha: AnimatedValue,
-    ) -> View {
-        let enter_slide = enter_scale.interpolate(&[0.97, 1.0], &[8.0, 0.0]);
-        let exit_slide = exit_scale.interpolate(&[0.97, 1.0], &[8.0, 0.0]);
-        view()
-            .size_full()
-            .flex()
-            .flex_col()
-            .origin_top_right()
-            .bind_opacity(&enter_alpha)
-            .bind_scale(&enter_scale)
-            .bind_translate_y(&enter_slide)
-            .child(
-                view()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .bind_opacity(&exit_alpha)
-                    .bind_scale(&exit_scale)
-                    .bind_translate_y(&exit_slide)
-                    .child(
-                        view()
-                            .size_full()
-                            .p(px(MENU_SHADOW_PAD))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                view()
-                                    .w_full()
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .p(px(6.0))
-                                    .rounded(px(18.0))
-                                    .bg(SURFACE_BASE.alpha(0.96))
-                                    .border_1()
-                                    .border_color(BORDER)
-                                    .shadow_lg()
-                                    .shadow_color(rgba(0x00000080))
-                                    .child(menu_row(Icon::Monitor, "显示主窗口", move || {
-                                        hide_menu_then(crate::ui::state::show_active_window);
-                                    }))
-                                    .child(
-                                        view()
-                                            .w_full()
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .child(view().w_full().h(px(1.0)).bg(rgba(0xffffff14))),
-                                    )
-                                    .child(menu_row(Icon::Power, "退出启动器", move || {
-                                        hide_menu_then(crate::ui::state::quit_active_app);
-                                    })),
-                            ),
-                    ),
-            )
+    /// 自绘托盘菜单内容：透明留白 + 圆角面板 + 图标行 + 内缩分隔线（无入场动画）。
+    fn tray_menu_view() -> View {
+        view().size_full().flex().flex_col().child(
+            view()
+                .size_full()
+                .p(px(MENU_SHADOW_PAD))
+                .flex()
+                .flex_col()
+                .child(
+                    view()
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .p(px(6.0))
+                        .rounded(px(18.0))
+                        .bg(SURFACE_BASE.opacity(0.96))
+                        .border(px(BORDER_WIDTH))
+                        .border_color(BORDER)
+                        .shadow_lg()
+                        .shadow_color(rgba(0x00000080))
+                        .child(menu_row(Icon::Monitor, "显示主窗口", move || {
+                            hide_menu_then(crate::ui::state::show_active_window);
+                        }))
+                        .child(
+                            view()
+                                .w_full()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .child(view().w_full().h(px(1.0)).bg(TINT_14)),
+                        )
+                        .child(menu_row(Icon::Power, "退出启动器", move || {
+                            hide_menu_then(crate::ui::state::quit_active_app);
+                        })),
+                ),
+        )
     }
 
     /// 单行菜单项：左侧线条图标 + 紧凑文字 + 悬停高亮。
@@ -546,8 +443,8 @@ mod platform {
             .rounded(px(12.0))
             .window_drag(false)
             .on_press(on_press)
-            .hover(|s| s.bg(rgba(0xffffff16)))
-            .active(|s| s.bg(rgba(0xffffff24)).scale(0.99))
+            .hover(|s| s.bg(TINT_16))
+            .active(|s| s.bg(TINT_24).scale(0.99))
             .transition()
             .duration(MOTION_FAST)
             .ease_out()

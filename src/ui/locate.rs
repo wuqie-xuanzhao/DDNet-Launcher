@@ -116,13 +116,21 @@ fn download_tab(ctx: &UiCtx) -> View {
                     11.5,
                 )),
         )
-        .child(text_input(
-            ctx.prepare_target,
-            "例如 D:/Games/DDNet",
-            move |value| {
-                ctx_input.prepare_target.set(value);
-                ctx_input.prepare_target_touched.set(true);
+        .child(directory_input_row(
+            ctx,
+            text_input(
+                ctx.prepare_target,
+                "例如 D:/Games/DDNet",
+                move |value| {
+                    ctx_input.prepare_target.set(value);
+                    ctx_input.prepare_target_touched.set(true);
+                },
+            ),
+            {
+                let ctx = ctx.clone();
+                move || ctx.prepare.get().is_some_and(|prepare| !prepare.done)
             },
+            UiCtx::pick_prepare_directory,
         ))
         .child(
             text(format!("默认位置：{default_dir}"))
@@ -130,48 +138,89 @@ fn download_tab(ctx: &UiCtx) -> View {
                 .text_size(px(10.5))
                 .text_color(MUTED),
         )
-        .child(dynamic({
-            let ctx = ctx.clone();
-            move || -> Vec<AnyElement> {
-                match ctx.disk_info.get() {
-                    Some(disk) => {
-                        let media = match disk.is_ssd {
-                            Some(true) => "SSD",
-                            Some(false) => "HDD",
-                            None => "未知介质",
-                        };
-                        vec![view()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(badge(
-                                format!(
-                                    "可用 {} / 共 {}",
-                                    format_bytes(disk.free_bytes),
-                                    format_bytes(disk.total_bytes)
-                                ),
-                                TEXT_SOFT,
-                                PANEL_ALT,
-                            ))
-                            .child(badge(media, CYAN, CYAN_TINT))
-                            .child(badge(
-                                format!("挂载点 {}", disk.mount_point),
-                                MUTED,
-                                PANEL_ALT,
-                            ))
-                            .into_element()]
-                    }
-                    None => vec![t_dim("正在探测目标目录所在磁盘…", 11.5).into_element()],
-                }
-            }
-        }))
+        .child(disk_info_badges(ctx))
         .child(dynamic({
             let ctx = ctx.clone();
             move || -> Vec<AnyElement> {
                 prepare_status(&ctx)
             }
         }))
+}
+
+/// 安装目录输入框右侧的文件夹选择行。
+fn directory_input_row(
+    ctx: &UiCtx,
+    input: impl IntoElement,
+    disabled: impl Fn() -> bool + 'static,
+    pick: fn(&UiCtx),
+) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .child(view().flex_1().child(input))
+        .child(directory_picker_button(ctx, disabled, pick))
+}
+
+/// 目录输入框右侧的文件夹选择按钮。
+fn directory_picker_button(
+    ctx: &UiCtx,
+    disabled: impl Fn() -> bool + 'static,
+    pick: fn(&UiCtx),
+) -> AnyElement {
+    let ctx = ctx.clone();
+    dynamic(move || -> Vec<AnyElement> {
+        let ctx_pick = ctx.clone();
+        vec![if ctx.picking_directory.get() {
+            btn_secondary_disabled(text("选择中…")).into_element()
+        } else if disabled() {
+            btn_secondary_disabled(text("选择文件夹…")).into_element()
+        } else {
+            btn_secondary(text("选择文件夹…"), move || pick(&ctx_pick)).into_element()
+        }]
+    })
+    .into_element()
+}
+
+/// 目标目录所在磁盘的可用空间、介质与挂载点徽章。
+fn disk_info_badges(ctx: &UiCtx) -> AnyElement {
+    let ctx = ctx.clone();
+    dynamic(move || -> Vec<AnyElement> {
+        match ctx.disk_info.get() {
+            Some(disk) => {
+                let media = match disk.is_ssd {
+                    Some(true) => "SSD",
+                    Some(false) => "HDD",
+                    None => "未知介质",
+                };
+                vec![view()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(badge(
+                        format!(
+                            "可用 {} / 共 {}",
+                            format_bytes(disk.free_bytes),
+                            format_bytes(disk.total_bytes)
+                        ),
+                        TEXT_SOFT,
+                        PANEL_ALT,
+                    ))
+                    .child(badge(media, ACCENT, ACCENT_TINT))
+                    .child(badge(
+                        format!("挂载点 {}", disk.mount_point),
+                        MUTED,
+                        PANEL_ALT,
+                    ))
+                    .into_element()]
+            }
+            None => vec![t_dim("正在探测目标目录所在磁盘…", 11.5).into_element()],
+        }
+    })
+    .into_element()
 }
 
 /// 安装准备进度区。
@@ -195,7 +244,7 @@ fn prepare_done_notice(prepare: &super::state::PrepareUi) -> View {
             format!("没有准备好 DDNet：{error}"),
             RED,
             RED_TINT,
-            rgba(0xff8a8055),
+            RED_LINE,
         );
     }
     if prepare.canceled {
@@ -203,7 +252,7 @@ fn prepare_done_notice(prepare: &super::state::PrepareUi) -> View {
             "已取消准备，临时文件与 staging 目录已清理。".to_string(),
             YELLOW,
             YELLOW_TINT,
-            rgba(0xffcc6655),
+            YELLOW_LINE,
         );
     }
     let detail = prepare
@@ -222,7 +271,7 @@ fn prepare_done_notice(prepare: &super::state::PrepareUi) -> View {
         format!("已就绪，进入主界面后就能启动。{detail}"),
         GREEN,
         GREEN_TINT,
-        rgba(0x6fe3a155),
+        GREEN_LINE,
     )
 }
 
@@ -231,7 +280,7 @@ fn prepare_running_card(ctx: &UiCtx, prepare: &super::state::PrepareUi) -> View 
     let progress = prepare.progress;
     let stage = prepare_stage_label(prepare.stage);
     panel()
-        .bg(rgba(0xffffff07))
+        .bg(TINT_07)
         .p(px(18.0))
         .gap(px(12.0))
         .child(
@@ -247,10 +296,10 @@ fn prepare_running_card(ctx: &UiCtx, prepare: &super::state::PrepareUi) -> View 
                         .font_family(FONT_MONO)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(14.0))
-                        .text_color(CYAN),
+                        .text_color(ACCENT),
                 ),
         )
-        .child(progress_bar(move || progress, CYAN, 6.0))
+        .child(progress_bar(move || progress, ACCENT, 6.0))
         .child(
             view()
                 .flex()
@@ -282,86 +331,97 @@ fn existing_tab(ctx: &UiCtx) -> View {
                 .flex()
                 .flex_col()
                 .gap(px(5.0))
-                .child(t_body("DDNet 客户端目录", 12.5).text_color(TEXT))
+                .child(t_body("DDNet / Teeworlds 客户端目录", 12.5).text_color(TEXT))
                 .child(t_dim(
-                    "目录中需要包含 DDNet.exe、storage.cfg 和 data 目录。校验通过后会加入客户端列表并设为默认。",
+                    "目录需要包含客户端可执行文件、storage.cfg 和 data 目录。校验通过后会作为已有实例加入客户端列表并设为默认。",
                     11.5,
                 )),
         )
-        .child(text_input(
-            ctx.locate_path,
-            "例如 D:/Games/DDNet",
-            move |value| {
-                if ctx_input.upsert_pending.get_untracked().is_some() {
-                    return;
-                }
-                ctx_input.locate_path.set(value);
-                ctx_input.validate_result.set(None);
-                ctx_input.validating.set(false);
-            },
-        ))
-        .child(dynamic({
-            let ctx = ctx.clone();
-            move || -> Vec<AnyElement> {
-                if ctx.validating.get() {
-                    return vec![t_dim("正在校验目录与客户端结构…", 12.0).into_element()];
-                }
-                match ctx.validate_result.get() {
-                    None => vec![],
-                    Some(Err(error)) => vec![notice_box(
-                        format!("目录校验未通过：{error}"),
-                        RED,
-                        RED_TINT,
-                        rgba(0xff8a8055),
-                    )
-                    .into_element()],
-                    Some(Ok(client)) => {
-                        let healthy = client.health == crate::models::ClientHealth::Ok;
-                        let launchable = healthy && client.compatibility.can_launch;
-                        let warning = if !healthy {
-                            "目录结构不完整，不能保存为默认客户端。"
-                        } else if !launchable {
-                            "客户端结构可用，但当前平台启动兼容性诊断未通过，可能无法启动。"
-                        } else {
-                            "校验通过：目录结构与可执行文件就绪。"
-                        };
-                        let warning_color = if !healthy {
-                            RED
-                        } else if !launchable {
-                            YELLOW
-                        } else {
-                            GREEN
-                        };
-                        let warning_bg = if !healthy {
-                            RED_TINT
-                        } else if !launchable {
-                            YELLOW_TINT
-                        } else {
-                            GREEN_TINT
-                        };
-                        let warning_border = if !healthy {
-                            rgba(0xff8a8055)
-                        } else if !launchable {
-                            rgba(0xffcc6655)
-                        } else {
-                            rgba(0x6fe3a144)
-                        };
-                        vec![notice_box(
-                            format!(
-                                "{warning} {} {} · {}",
-                                client.display_name,
-                                client.version.as_deref().unwrap_or("版本未知"),
-                                client.install_dir
-                            ),
-                            warning_color,
-                            warning_bg,
-                            warning_border,
-                        )
-                        .into_element()]
+        .child(directory_input_row(
+            ctx,
+            text_input(
+                ctx.locate_path,
+                "例如 D:/Games/DDNet",
+                move |value| {
+                    if ctx_input.upsert_pending.get_untracked().is_some() {
+                        return;
                     }
-                }
+                    ctx_input.locate_path.set(value);
+                    ctx_input.validate_result.set(None);
+                    ctx_input.validating.set(false);
+                },
+            ),
+            {
+                let ctx = ctx.clone();
+                move || ctx.validating.get() || ctx.upsert_pending.get().is_some()
+            },
+            UiCtx::pick_locate_directory,
+        ))
+        .child(validation_notice(ctx))
+}
+
+/// 已有目录校验中的进度与结果提示。
+fn validation_notice(ctx: &UiCtx) -> AnyElement {
+    let ctx = ctx.clone();
+    dynamic(move || -> Vec<AnyElement> {
+        if ctx.validating.get() {
+            return vec![t_dim("正在校验目录与客户端结构…", 12.0).into_element()];
+        }
+        match ctx.validate_result.get() {
+            None => vec![],
+            Some(Err(error)) => {
+                vec![
+                    notice_box(format!("目录校验未通过：{error}"), RED, RED_TINT, RED_LINE)
+                        .into_element(),
+                ]
             }
-        }))
+            Some(Ok(client)) => {
+                let healthy = client.health == crate::models::ClientHealth::Ok;
+                let launchable = healthy && client.compatibility.can_launch;
+                let warning = if !healthy {
+                    "目录结构不完整，不能保存为默认客户端。"
+                } else if !launchable {
+                    "客户端结构可用，但当前平台启动兼容性诊断未通过，可能无法启动。"
+                } else {
+                    "校验通过：目录结构与可执行文件就绪。"
+                };
+                let warning_color = if !healthy {
+                    RED
+                } else if !launchable {
+                    YELLOW
+                } else {
+                    GREEN
+                };
+                let warning_bg = if !healthy {
+                    RED_TINT
+                } else if !launchable {
+                    YELLOW_TINT
+                } else {
+                    GREEN_TINT
+                };
+                let warning_border = if !healthy {
+                    RED_LINE
+                } else if !launchable {
+                    YELLOW_LINE
+                } else {
+                    GREEN_LINE
+                };
+                vec![notice_box(
+                    format!(
+                        "{warning} {} {} · {}",
+                        client.display_name,
+                        client.version.as_deref().unwrap_or("版本未知"),
+                        client.install_dir
+                    ),
+                    warning_color,
+                    warning_bg,
+                    warning_border,
+                )
+                .into_element()]
+            }
+        }
+    })
+    .into_element()
 }
 
 /// 稍后再说分页。
@@ -456,13 +516,18 @@ fn prepare_stage_label(stage: PrepareStage) -> &'static str {
 }
 
 /// 通用提示框。
-fn notice_box(message: String, fg: Rgba, bg: Rgba, border: Rgba) -> View {
+fn notice_box(
+    message: String,
+    fg: AdaptiveColor,
+    bg: AdaptiveColor,
+    border: AdaptiveColor,
+) -> View {
     view()
         .w_full()
         .p(px(14.0))
         .rounded_xl()
         .bg(bg)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(border)
         .child(t_body(message, 12.5).text_color(fg))
 }

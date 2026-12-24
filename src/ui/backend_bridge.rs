@@ -4,10 +4,12 @@
 //! nsh 引擎线程；UI 不直接持有数据库或网络连接。
 
 use crate::error::ManagerError;
+use crate::models::playtime::PlaytimeHistory;
 use crate::models::{
     AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck, DownloadJob,
     DownloadJobRecovery, InstallHistoryRecord, StartUpdateDownloadRequest,
 };
+use crate::official_releases::OfficialRelease;
 use crate::paths;
 use crate::service::events::AppEvent;
 use crate::service::{AppUpdateCheck, Backend, CreateShortcutsRequest, DiskProbe};
@@ -29,6 +31,8 @@ pub(crate) struct AppSnapshot {
     pub recoveries: Vec<DownloadJobRecovery>,
     /// 默认客户端当前是否正在运行。
     pub default_running: bool,
+    /// 首页游玩历史聚合数据。
+    pub playtime: PlaytimeHistory,
 }
 
 /// `UpsertClient` 请求来源，用于结果返回后决定关闭弹窗还是推进引导。
@@ -99,6 +103,18 @@ pub(crate) enum BackendRequest {
         request: CheckClientUpdateRequest,
         /// 请求序号，用于丢弃过期响应。
         request_id: u64,
+    },
+    /// 查询官方 DDNet / Teeworlds 当前平台历史版本列表。
+    ListOfficialReleases {
+        /// 客户端标识。
+        client_id: String,
+    },
+    /// 下载并安装指定官方历史版本到受管实例目录。
+    InstallOfficialRelease {
+        /// 客户端标识。
+        client_id: String,
+        /// 目标版本号。
+        version: String,
     },
     /// 检查启动器自身更新。
     CheckAppUpdate,
@@ -176,6 +192,22 @@ pub(crate) enum BackendEvent {
         /// 检查结果或错误。
         result: Result<ClientUpdateCheck, String>,
     },
+    /// 官方历史版本列表结果。
+    OfficialReleasesFinished {
+        /// 对应客户端。
+        client_id: String,
+        /// 版本列表或错误。
+        result: Result<Vec<OfficialRelease>, String>,
+    },
+    /// 官方历史版本安装结果。
+    OfficialInstallFinished {
+        /// 客户端标识。
+        client_id: String,
+        /// 目标版本号。
+        version: String,
+        /// 安装后的客户端记录或错误。
+        result: Result<ClientInstallation, String>,
+    },
     /// 启动器自身更新检查结果。
     AppUpdateFinished {
         /// 检查结果或错误。
@@ -251,6 +283,12 @@ fn run_worker(request_rx: Receiver<BackendRequest>, out: Sender<BackendEvent>) {
             return;
         }
     };
+    {
+        let backend_resume = backend.clone();
+        runtime.spawn(async move {
+            backend_resume.resume_running_play_sessions();
+        });
+    }
     // 实时事件转发任务：broadcast -> 标准库 mpsc。
     {
         let backend_events = backend.clone();
@@ -297,6 +335,7 @@ fn build_snapshot(backend: &Backend) -> AppSnapshot {
     let recoveries = backend
         .list_download_job_recoveries(None)
         .unwrap_or_default();
+    let playtime = backend.playtime_history().unwrap_or_default();
     let default_running = default_client
         .as_ref()
         .and_then(|client| {
@@ -312,6 +351,7 @@ fn build_snapshot(backend: &Backend) -> AppSnapshot {
         history,
         recoveries,
         default_running,
+        playtime,
     }
 }
 
@@ -533,6 +573,45 @@ fn dispatch(
                         result: Err(error_text(&error)),
                     },
                 ),
+            });
+        }
+        BackendRequest::ListOfficialReleases { client_id } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                let result = backend
+                    .list_official_releases(&client_id)
+                    .await
+                    .map_err(|error| error_text(&error));
+                send(
+                    &out,
+                    BackendEvent::OfficialReleasesFinished { client_id, result },
+                );
+            });
+        }
+        BackendRequest::InstallOfficialRelease { client_id, version } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                let result = backend
+                    .install_official_release(&client_id, &version)
+                    .await
+                    .map_err(|error| error_text(&error));
+                let installed = result.is_ok();
+                send(
+                    &out,
+                    BackendEvent::OfficialInstallFinished {
+                        client_id,
+                        version,
+                        result,
+                    },
+                );
+                if installed {
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
             });
         }
         BackendRequest::CheckClientUpdate {

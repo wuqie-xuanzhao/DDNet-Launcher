@@ -330,9 +330,12 @@ pub(crate) fn set_autostart_registry(enabled: bool) -> Result<(), ManagerError> 
 
 /// Windows 11 现代文件夹选择器（rfd 封装 IFileOpenDialog，遵循系统 DPI 与主题）。
 #[cfg(target_os = "windows")]
-fn pick_directory_windows(initial: Option<&str>) -> Result<Option<String>, ManagerError> {
-    let mut dialog = rfd::FileDialog::new().set_title("选择 DDNet 客户端目录");
-    if let Some(initial) = initial.filter(|value| !value.trim().is_empty()) {
+fn pick_directory_windows(
+    initial: Option<&str>,
+    title: &str,
+) -> Result<Option<String>, ManagerError> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if let Some(initial) = resolve_initial_directory(initial) {
         dialog = dialog.set_directory(initial);
     }
     Ok(dialog
@@ -340,21 +343,33 @@ fn pick_directory_windows(initial: Option<&str>) -> Result<Option<String>, Manag
         .map(|path| path.to_string_lossy().to_string()))
 }
 
-/// 打开系统文件夹选择对话框；取消时返回 `None`。
-pub fn pick_directory(initial: Option<&str>) -> Result<Option<String>, ManagerError> {
+/// 把初始路径规约到最近一个存在的目录并统一为平台分隔符，避免不存在的默认目录导致选择器定位失败。
+fn resolve_initial_directory(initial: Option<&str>) -> Option<PathBuf> {
+    let initial = initial?.trim();
+    if initial.is_empty() {
+        return None;
+    }
+    Path::new(initial)
+        .ancestors()
+        .find(|candidate| !candidate.as_os_str().is_empty() && candidate.is_dir())
+        .map(|candidate| candidate.components().collect())
+}
+
+/// 打开系统文件夹选择对话框并指定标题；取消时返回 `None`。
+pub fn pick_directory_with_title(
+    initial: Option<&str>,
+    title: &str,
+) -> Result<Option<String>, ManagerError> {
     #[cfg(target_os = "windows")]
     {
-        pick_directory_windows(initial)
+        pick_directory_windows(initial, title)
     }
     #[cfg(target_os = "linux")]
     {
-        let initial = initial.map(PathBuf::from);
+        let initial = resolve_initial_directory(initial);
         let mut command = std::process::Command::new("zenity");
-        command.args([
-            "--file-selection",
-            "--directory",
-            "--title=选择 DDNet 客户端目录",
-        ]);
+        let title_arg = format!("--title={title}");
+        command.args(["--file-selection", "--directory", &title_arg]);
         if let Some(path) = initial.as_ref() {
             command.arg(format!("--filename={}/", path.display()));
         }
@@ -375,7 +390,12 @@ pub fn pick_directory(initial: Option<&str>) -> Result<Option<String>, ManagerEr
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
-        let _ = initial;
+        let _ = (initial, title);
         Ok(None)
     }
+}
+
+/// 打开系统文件夹选择对话框；取消时返回 `None`。
+pub fn pick_directory(initial: Option<&str>) -> Result<Option<String>, ManagerError> {
+    pick_directory_with_title(initial, "选择 DDNet 目录")
 }

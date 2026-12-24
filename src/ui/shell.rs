@@ -1,7 +1,7 @@
 //! 主界面外壳：左侧独立悬浮导航面板 + 画布式内容区，不再用大面板包裹整页。
 
 use super::icons::{icon, Icon};
-use super::panel_surface::{panel_look, with_panel_surface};
+use super::panel_surface::with_panel_surface;
 use super::state::{Page, UiCtx};
 use super::theme::*;
 use super::{clients, home, settings, updates};
@@ -13,6 +13,8 @@ pub(crate) const SHELL_PADDING: f32 = 14.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 76.0;
 /// 导航面板与内容区间距。
 pub(crate) const CONTENT_GAP: f32 = 10.0;
+/// 主页面顶部留白（逻辑点）：避开右上角悬浮窗口控制胶囊，避免与页面操作按钮重叠。
+pub(crate) const PAGE_TOP_PADDING: f32 = 48.0;
 
 /// 主界面完整外壳。
 pub(crate) fn shell_view(ctx: &UiCtx) -> View {
@@ -29,13 +31,8 @@ pub(crate) fn shell_view(ctx: &UiCtx) -> View {
 }
 
 /// 拆分侧边导航面板与页面内容，供主界面与导览复用。
-/// 启动入场：左侧导航轴淡入，淡入完成后右侧主面板裁剪边从左向右卷轴展开。
 pub(crate) fn shell_parts(ctx: &UiCtx, tour_mode: bool) -> (View, View) {
-    let side_alpha = ctx.boot_side_alpha;
-    let main_x = ctx.boot_main;
-    let ctx_main_clip = ctx.clone();
-    let unroll = paced(spring_unroll());
-    let sidebar = sidebar(ctx, tour_mode).bind_opacity(&side_alpha);
+    let sidebar = sidebar(ctx, tour_mode);
     let content = view()
         .flex()
         .flex_row()
@@ -43,10 +40,7 @@ pub(crate) fn shell_parts(ctx: &UiCtx, tour_mode: bool) -> (View, View) {
         .min_w(px(0.0))
         .h_full()
         .overflow_hidden()
-        .clip_path(move || ctx_main_clip.boot_main_clip.get())
-        .transition_clip_path()
-        .ease_spring(unroll)
-        .child(content(ctx, !tour_mode).bind_translate_x(&main_x));
+        .child(content(ctx));
     (sidebar, content)
 }
 
@@ -108,7 +102,7 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .border_1()
+            .border(px(BORDER_WIDTH))
             .border_color(BORDER)
             .rounded_3xl()
             .py(px(14.0))
@@ -116,7 +110,7 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
             .gap(px(8.0))
             .shadow_lg()
             .window_drag(true),
-        panel_look(ctx),
+        ctx,
     )
     .child(logo_mark(38.0))
     .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
@@ -146,9 +140,9 @@ fn nav_item(
         } else {
             TRANSPARENT
         })
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(if tour_mode && active {
-            CYAN
+            ACCENT
         } else {
             TRANSPARENT
         })
@@ -178,7 +172,7 @@ fn nav_item(
                 .py(px(5.0))
                 .rounded_lg()
                 .bg(POPUP)
-                .border_1()
+                .border(px(BORDER_WIDTH))
                 .border_color(BORDER_STRONG)
                 .child(
                     text(label)
@@ -190,17 +184,70 @@ fn nav_item(
         )
 }
 
-fn content(ctx: &UiCtx, animated: bool) -> View {
+/// 渲染指定主页面内容。
+fn page_view(ctx: &UiCtx, page: Page) -> View {
+    match page {
+        Page::Home => home::home_page(ctx),
+        Page::Clients => clients::clients_page(ctx),
+        Page::Updates => updates::updates_page(ctx),
+        Page::Settings => settings::settings_page(ctx),
+    }
+}
+
+fn content(ctx: &UiCtx) -> View {
     let ctx_page = ctx.clone();
-    let page_dynamic = dynamic(move || -> Vec<AnyElement> {
-        let page = ctx_page.page.get();
-        let view = match page {
-            Page::Home => home::home_page(&ctx_page),
-            Page::Clients => clients::clients_page(&ctx_page),
-            Page::Updates => updates::updates_page(&ctx_page),
-            Page::Settings => settings::settings_page(&ctx_page),
-        };
-        vec![view.into_element()]
+    let fade = ctx.page_fade_progress;
+    let page_body = dynamic(move || -> Vec<AnyElement> {
+        let current = ctx_page.page.get();
+        let previous = ctx_page.page_previous.get();
+        let mut layers = Vec::with_capacity(3);
+        if let Some(previous) = previous {
+            let fade_out = fade;
+            layers.push(
+                view()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .z_index(0)
+                    .pointer_events(PointerEvents::None)
+                    .opacity(move || (1.0 - fade_out.get()).clamp(0.0, 1.0))
+                    .child(page_view(&ctx_page, previous))
+                    .into_element(),
+            );
+            // 拦截层位于旧页之上、新页之下：空区点击不再落到旧页控件，新页自身控件仍可点击。
+            layers.push(
+                view()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .bottom(px(0.0))
+                    .z_index(1)
+                    .pointer_events(PointerEvents::Auto)
+                    .on_press(|| {})
+                    .into_element(),
+            );
+        }
+        let fade_in = fade;
+        layers.push(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .flex()
+                .flex_col()
+                .z_index(2)
+                .opacity(move || fade_in.get().clamp(0.0, 1.0))
+                .child(page_view(&ctx_page, current))
+                .into_element(),
+        );
+        layers
     });
     let body = view()
         .flex()
@@ -208,13 +255,8 @@ fn content(ctx: &UiCtx, animated: bool) -> View {
         .flex_1()
         .min_h(px(0.0))
         .w_full()
-        .child(page_dynamic);
-    let page_area = if animated {
-        // 页面切换仅用纯平移弹簧，避免大容器透明度导致整页重绘。
-        body.bind_translate_y(&ctx.page_slide)
-    } else {
-        body
-    };
+        .relative()
+        .child(page_body);
     with_panel_surface(
         view()
             .flex()
@@ -224,9 +266,9 @@ fn content(ctx: &UiCtx, animated: bool) -> View {
             .h_full()
             .overflow_hidden()
             .rounded_3xl(),
-        panel_look(ctx),
+        ctx,
     )
-    .border_1()
+    .border(px(BORDER_WIDTH))
     .border_color(BORDER)
-    .child(page_area)
+    .child(body)
 }

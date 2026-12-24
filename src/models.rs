@@ -29,6 +29,13 @@ pub enum ClientInstallSource {
     Manager,
 }
 
+/// 版本实例的用户配置与更新策略模型。
+pub mod instance;
+/// 游玩时长计时与历史聚合模型。
+pub mod playtime;
+/// 重新导出版本实例的配置模式与更新策略。
+pub use instance::{ClientProfileMode, ClientUpdatePolicy};
+
 /// 表示客户端识别结果的可信度。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,6 +186,12 @@ pub struct ClientInstallation {
     /// 是否由 DDNet Launcher 管理安装目录。
     #[serde(default)]
     pub manager_owned: bool,
+    /// 该版本实例使用的用户配置目录隔离模式。
+    #[serde(default)]
+    pub profile_mode: ClientProfileMode,
+    /// 该版本实例的更新策略。
+    #[serde(default)]
+    pub update_policy: ClientUpdatePolicy,
     /// 当前机器对该客户端的启动兼容性诊断。
     #[serde(default)]
     pub compatibility: ClientCompatibility,

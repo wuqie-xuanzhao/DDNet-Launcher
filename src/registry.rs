@@ -7,6 +7,7 @@
 //! - [`settings`]：应用设置读写。
 //! - [`jobs`]：下载任务快照读写。
 //! - [`history`]：Manager-owned 安装历史读写。
+//! - [`playtime`]：游玩会话计时记录读写。
 //! - [`fingerprints`]：用户下载时记录的客户端 sha256 指纹（用于扫描时升级识别）。
 
 use crate::error::ManagerError;
@@ -22,8 +23,12 @@ pub mod fingerprints;
 mod history;
 /// 下载任务快照的持久化。
 mod jobs;
+/// 游玩会话计时记录的持久化。
+mod playtime;
 /// 应用设置的持久化。
 mod settings;
+
+pub(crate) use playtime::NewPlaySession;
 
 /// 表示一次启动探测写回请求。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,7 +163,22 @@ impl ClientRegistry {
                 company_name TEXT,
                 product_name TEXT,
                 recorded_at TEXT NOT NULL
-            );",
+            );
+            CREATE TABLE IF NOT EXISTS play_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                client_installation_id TEXT,
+                client_name TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                version TEXT,
+                executable_path TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER,
+                last_seen_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_play_sessions_started_at
+                ON play_sessions(started_at);
+            CREATE INDEX IF NOT EXISTS idx_play_sessions_open
+                ON play_sessions(ended_at) WHERE ended_at IS NULL;",
         )
         .map_err(|error| {
             ManagerError::Internal(format!("failed to initialize registry schema: {error}"))

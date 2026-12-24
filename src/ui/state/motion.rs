@@ -1,77 +1,31 @@
-//! UI 动效：nsh 原生弹簧 / 裁剪过渡；启动时左导航轴淡入完成后再从左向右卷轴展开右侧主面板，窗口与页面动效可反复打断。
-
-use super::{Toast, ToastTone, UiCtx};
+//! UI 动效：窗口收起/恢复；页面、弹窗、Toast 与托盘菜单即时呈现。
+use super::{Page, Toast, ToastTone, UiCtx, UiPhase};
 use crate::ui::{theme, window_ops};
 use nsh_core::prelude::*;
-use nsh_core::ClipInset;
 use std::time::{Duration, Instant};
 
-/// 入场卷轴动画中的单个光点粒子。
-#[derive(Clone, Copy)]
-pub(crate) struct BootParticle {
-    /// 粒子进度（0 起始，1 结束）。
-    pub anim: AnimatedValue,
-    /// 左侧位置（逻辑点）。
-    pub left: f32,
-    /// 顶部位置（逻辑点）。
-    pub top: f32,
-    /// 宽度（逻辑点）。
-    pub size: f32,
-    /// 高度（逻辑点）；纵向粒子为拉长光条。
-    pub height: f32,
-    /// 是否使用青色（否则为白色微光）。
-    pub cyan: bool,
-}
-
-/// 卷轴展开的闭合裁剪：面板从左侧 0 宽度按圆角向内收拢，右侧边缘随动画向右展开。
-pub(super) fn closed_clip() -> ClipInset {
-    ClipInset::new().right(percentage(1.0)).rounded(px(24.0))
-}
-
-/// 卷轴完全展开的裁剪形状（与面板 24pt 圆角一致）。
-pub(super) fn open_clip() -> ClipInset {
-    ClipInset::new().rounded(px(24.0))
-}
-
-/// 创建启动初始状态：左侧导航轴淡入、右侧主面板位移/裁剪与粒子集（减少动态效果时直接为终态）。
-pub(super) fn initial_boot() -> (AnimatedValue, AnimatedValue, ClipInset, Vec<BootParticle>) {
-    if !theme::motion_enabled() {
-        return (
-            animated_value(1.0),
-            animated_value(0.0),
-            open_clip(),
-            make_boot_particles(),
-        );
+/// 按共用的 cubic-bezier 缓动计算窗口收起/展开进度；0 → 1 即先快后慢。
+fn window_ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let Easing::Bezier(x1, y1, x2, y2) = theme::MOTION_WINDOW_EASE else {
+        return t;
+    };
+    // x(u) 单调递增，二分求出参数 u 使 x(u)=t，再按同一 u 计算 y(u)。
+    let mut low = 0.0f32;
+    let mut high = 1.0f32;
+    for _ in 0..14 {
+        let u = (low + high) * 0.5;
+        let inv = 1.0 - u;
+        let x = 3.0 * inv * inv * u * x1 + 3.0 * inv * u * u * x2 + u * u * u;
+        if x < t {
+            low = u;
+        } else {
+            high = u;
+        }
     }
-    (
-        animated_value(0.0),
-        animated_value(-theme::BOOT_MAIN_TRAVEL),
-        closed_clip(),
-        make_boot_particles(),
-    )
-}
-
-/// 生成固定分布的入场光点，位置与尺寸由确定性伪随机序列决定。
-/// 数量控制在小面积重绘范围内，避免粒子层拖累主内容合成帧率。
-pub(super) fn make_boot_particles() -> Vec<BootParticle> {
-    let mut seed = 0x9e37_79b9u32;
-    (0..18)
-        .map(|index| {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let left = 36.0 + (seed % 1180) as f32;
-            let top = 54.0 + ((seed >> 9) % 590) as f32;
-            let size = 1.8 + ((seed >> 18) % 28) as f32 / 10.0;
-            let height = if index % 4 == 0 { size * 3.4 } else { size };
-            BootParticle {
-                anim: animated_value(0.0),
-                left,
-                top,
-                size,
-                height,
-                cyan: index % 3 != 0,
-            }
-        })
-        .collect()
+    let u = (low + high) * 0.5;
+    let inv = 1.0 - u;
+    3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
 }
 
 impl UiCtx {
@@ -86,106 +40,16 @@ impl UiCtx {
         });
     }
 
-    /// 显示提示条。
+    /// 显示提示条（即时出现，不播放弹跳动画）。
     pub fn notify(&self, tone: ToastTone, message: impl Into<String>) {
         self.toast.set(Some(Toast {
             message: message.into(),
             tone,
         }));
         self.toast_at.with(|slot| *slot = Some(Instant::now()));
-        self.toast_enter.set(0.0);
-        if theme::motion_enabled() {
-            let _ = self
-                .toast_enter
-                .spring(1.0, theme::paced(theme::spring_reveal()));
-        } else {
-            self.toast_enter.set(1.0);
-        }
     }
 
-    /// 播放页面/引导步骤入场动画：从下往上弹簧归位，仅使用纯平移以走原生合成缓存。
-    pub fn play_page_enter(&self) {
-        self.page_slide.set(theme::MOTION_SLIDE);
-        if theme::motion_enabled() {
-            let _ = self
-                .page_slide
-                .spring(0.0, theme::paced(theme::spring_spatial()));
-        } else {
-            self.page_slide.set(0.0);
-        }
-    }
-
-    /// 播放弹窗入场动画：弹簧淡入。
-    pub fn play_modal_enter(&self) {
-        self.modal_enter.set(0.0);
-        if theme::motion_enabled() {
-            let _ = self
-                .modal_enter
-                .spring(1.0, theme::paced(theme::spring_reveal()));
-        } else {
-            self.modal_enter.set(1.0);
-        }
-    }
-
-    /// 不经动画直接落定启动状态：导航轴显示、主面板归位并完全展开、粒子完成。
-    pub fn settle_boot_enter(&self) {
-        self.boot_side_alpha.set(1.0);
-        self.boot_main.set(0.0);
-        self.boot_main_clip.set(open_clip());
-        for particle in &self.boot_particles {
-            particle.anim.set(1.0);
-        }
-    }
-
-    /// 播放启动入场：左侧导航轴先淡入（220ms ease-out），完成后右侧主面板从左向右卷轴展开，粒子随后错峰淡入并消散。
-    pub fn play_boot_enter(&self) {
-        if !theme::motion_enabled() {
-            self.settle_boot_enter();
-            return;
-        }
-        self.boot_side_alpha.set(0.0);
-        self.boot_main.set(-theme::BOOT_MAIN_TRAVEL);
-        self.boot_main_clip.set(closed_clip());
-        let ctx = self.clone();
-        // 等窗口首帧呈现后再开始：先让左侧导航轴淡入，轴就位后主面板才从左向右展开。
-        request_animation_frame(move |_| {
-            ctx.boot_side_alpha.set(0.0);
-            let _ = ctx.boot_side_alpha.timing_with(
-                1.0,
-                Timing {
-                    duration_ms: theme::BOOT_SIDE_FADE_MS,
-                    easing: Easing::EaseOut,
-                    delay_ms: 0.0,
-                    frame_rate: None,
-                },
-            );
-            let ctx_main = ctx.clone();
-            let schedule = ctx_main.clone();
-            schedule.schedule_timeout(
-                Duration::from_millis(theme::BOOT_SIDE_FADE_MS as u64),
-                move || {
-                    ctx_main.boot_main_clip.set(open_clip());
-                    let _ = ctx_main
-                        .boot_main
-                        .spring(0.0, theme::paced(theme::spring_spatial()));
-                    for (index, particle) in ctx_main.boot_particles.iter().enumerate() {
-                        particle.anim.set(0.0);
-                        let _ = particle.anim.timing_with(
-                            1.0,
-                            Timing {
-                                duration_ms: 820.0 + (index % 5) as f32 * 70.0,
-                                easing: Easing::EaseOut,
-                                delay_ms: 0.0,
-                                frame_rate: None,
-                            },
-                        );
-                    }
-                },
-            );
-        });
-    }
-
-    /// 安装主窗口生命周期钩子：任务栏恢复播放展开弹簧，窗口重新获得焦点播放轻微落定反馈。
+    /// 安装主窗口首次可见时的前置钩子；不再播放启动、恢复或聚焦动画。
     pub fn install_window_hooks(&self) {
         let installed = self.window_hooks.with(|flag| {
             if *flag {
@@ -199,127 +63,67 @@ impl UiCtx {
         }
         let window = nsh_core::element::desktop::current_window();
         let ctx = self.clone();
-        let previous = stored(None::<(bool, bool, bool)>);
+        let previous_minimized = stored(None::<bool>);
         effect(move || {
             let Some(state) = window.state() else {
                 return;
             };
-            let next = (state.focused, state.minimized, state.visible);
-            let last = previous.replace(Some(next));
-            // 首次可见时若已获焦点立即播放卷轴；可见但未聚焦则短暂等待焦点，
-            // 超时后直接落定终态，避免后台启动时窗口一直是空白。
-            let boot_state = ctx.boot_started.with(|flag| {
-                if *flag {
-                    return 0u32;
-                }
-                if next.0 && !next.1 && next.2 {
-                    *flag = true;
-                    return 1;
-                }
-                if next.2 && !next.1 && !next.0 {
-                    return 2;
-                }
-                0
-            });
-            match boot_state {
-                1 => ctx.play_boot_enter(),
-                2 => {
-                    let gen = ctx.boot_wait_gen.with(|g| {
-                        *g += 1;
-                        *g
-                    });
-                    let ctx_wait = ctx.clone();
-                    ctx.schedule_timeout(Duration::from_millis(900), move || {
-                        let still_waiting = ctx_wait.boot_wait_gen.with(|g| *g == gen)
-                            && !ctx_wait.boot_started.with(|flag| *flag);
-                        if still_waiting {
-                            ctx_wait.boot_started.with(|flag| *flag = true);
-                            ctx_wait.settle_boot_enter();
-                        }
-                    });
-                }
-                _ => {
-                    if next.1 || !next.2 {
-                        ctx.boot_wait_gen.with(|g| *g += 1);
-                    }
-                }
-            }
-            let Some(last) = last else {
+            let last_minimized = previous_minimized.replace(Some(state.minimized));
+            if !state.visible || state.minimized {
                 return;
-            };
-            if last.1 && !next.1 && next.2 {
-                ctx.play_restore_from_taskbar_motion();
-            } else if !last.0 && next.0 && !next.1 && next.2 && !ctx.motion_busy.get_untracked() {
-                ctx.play_activate_motion();
+            }
+            let first = ctx.window_shown_once.with(|flag| {
+                if *flag {
+                    return false;
+                }
+                *flag = true;
+                true
+            });
+            if first && !state.focused {
+                window_ops::focus_main_window();
+            }
+            // 任务栏最小化恢复：若此前由应用动画收起，则从中心以同一贝塞尔缓动反向展开；
+            // 不在恢复后强行重置进度，避免先把窗口闪成透明再淡入。
+            if last_minimized == Some(true)
+                && !ctx.exiting.get_untracked()
+                && ctx.collapse_progress.get_untracked() > 0.01
+            {
+                ctx.play_reveal_from_center_motion();
+            }
+        });
+        let ctx_focus = self.clone();
+        self.schedule_timeout(Duration::from_millis(600), move || {
+            if !ctx_focus.window_shown_once.with(|flag| *flag) {
+                ctx_focus.window_shown_once.with(|flag| *flag = true);
+                window_ops::focus_main_window();
             }
         });
     }
 
-    /// 从最小化恢复（点击任务栏/托盘）时播放落定弹簧：内容自下而上滑回原位，纯平移命中合成缓存。
-    /// 可反复打断：每次状态恢复都重新给出 24pt 位移再弹簧归零，不设 busy 门禁。
-    pub fn play_restore_from_taskbar_motion(&self) {
-        if !theme::motion_enabled() || self.exiting.get_untracked() {
-            return;
-        }
-        let gen = self.begin_motion();
-        self.motion_dx.set(0.0);
-        self.motion_dy.set(RESTORE_TRAVEL);
-        let ctx = self.clone();
-        request_animation_frame(move |_| {
-            let spring = theme::paced(theme::spring_reveal());
-            let _ = ctx.motion_dx.spring(0.0, spring);
-            let _ = ctx.motion_dy.spring(0.0, spring);
-            let ctx_done = ctx.clone();
-            let schedule = ctx_done.clone();
-            let settle = spring.settle_ms().max(0.0) as u64 + 40;
-            schedule.schedule_timeout(Duration::from_millis(settle), move || {
-                if ctx_done.motion_gen.with(|slot| *slot) != gen {
-                    return;
-                }
-                ctx_done.motion_busy.set(false);
-            });
-        });
-    }
-
-    /// 已可见窗口被再次唤起（点击任务栏或托盘图标）时，向上落定 8pt 作为反馈；纯平移走合成缓存。
-    /// 可反复打断：每次都从 8pt 重新弹簧归零。
-    pub fn play_activate_motion(&self) {
-        if !theme::motion_enabled() || self.exiting.get_untracked() {
-            return;
-        }
-        self.motion_dy.set(ACTIVATE_TRAVEL);
-        let _ = self
-            .motion_dy
-            .spring(0.0, theme::paced(theme::spring_reveal()));
-    }
-
-    /// 播退出动画后退出应用。
+    /// 播放窗口向中心收缩淡出动画后退出应用。
     pub fn quit_with_animation(&self) {
         if self.exiting.get_untracked() {
             return;
         }
         self.exiting.set(true);
-        self.exit_progress.set(0.0);
+        self.cancel_motion();
         if !theme::motion_enabled() {
             window_ops::quit_app();
             return;
         }
-        let _ = self.exit_progress.timing_with(
-            1.0,
-            Timing {
-                duration_ms: theme::MOTION_EXIT,
-                easing: Easing::EaseIn,
-                delay_ms: 0.0,
-                frame_rate: None,
-            },
-        );
-        self.schedule_timeout(
-            Duration::from_millis(theme::MOTION_EXIT as u64 + 16),
-            window_ops::quit_app,
-        );
+        let from = self.collapse_progress.get_untracked();
+        self.start_progress_motion(from, 1.0, window_ops::quit_app);
     }
 
-    /// 开启新动画代次，使旧的完成回调失效并返回新代次。
+    /// 取消进行中的收起/恢复动画驱动；旧帧回调会因代次不匹配自动失效。
+    fn cancel_motion(&self) {
+        self.motion_gen.with(|slot| {
+            *slot = slot.wrapping_add(1);
+        });
+        self.motion_busy.set(false);
+    }
+
+    /// 开启新动画代次，使旧的帧回调与完成回调失效并返回新代次。
     fn begin_motion(&self) -> u64 {
         let gen = self.motion_gen.with(|slot| {
             *slot = slot.wrapping_add(1);
@@ -329,72 +133,180 @@ impl UiCtx {
         gen
     }
 
-    /// 窗口整体滑向 `(dx, dy)`；`hide_after` 为真时弹簧落定后隐藏到托盘。
-    /// 连续调用只会重定向同一弹簧，不跳过动画。
-    fn slide_window_motion(&self, dx: f32, dy: f32, hide_after: bool) {
-        if !theme::motion_enabled() {
-            self.motion_dx.set(dx);
-            self.motion_dy.set(dy);
-            if hide_after {
-                window_ops::hide_main_window();
-            }
-            self.motion_busy.set(false);
-            return;
-        }
+    /// 用 requestAnimationFrame 手动驱动进度与贝塞尔缓动，避免整窗缩放导致的文字重栅格化抖动。
+    fn start_progress_motion(&self, from: f32, to: f32, on_done: impl FnOnce() + 'static) {
         let gen = self.begin_motion();
-        let spring = theme::paced(Spring::new(240.0).damping_ratio(1.0));
-        let _ = self.motion_dx.spring(dx, spring);
-        let _ = self.motion_dy.spring(dy, spring);
-        let ctx = self.clone();
-        let wait = spring.settle_ms().max(0.0).ceil() as u64 + 24;
-        self.schedule_timeout(Duration::from_millis(wait), move || {
-            if ctx.motion_gen.with(|slot| *slot) != gen {
+        let duration_ms = theme::MOTION_EXIT.max(1.0);
+        let duration = Duration::from_secs_f32(duration_ms / 1000.0);
+        let started = Instant::now();
+        self.collapse_progress.set(from);
+        let frame = ProgressFrame {
+            gen,
+            from,
+            to,
+            started,
+            duration_ms,
+        };
+        let loop_ctx = self.clone();
+        request_animation_frame(move |_| {
+            drive_progress_frame(loop_ctx, frame);
+        });
+        let ctx_done = self.clone();
+        self.schedule_timeout(duration + Duration::from_millis(16), move || {
+            if ctx_done.motion_gen.with(|slot| *slot) != gen {
                 return;
             }
-            if hide_after {
-                window_ops::hide_main_window();
-            }
-            ctx.motion_busy.set(false);
+            ctx_done.collapse_progress.set(to);
+            ctx_done.motion_busy.set(false);
+            on_done();
         });
     }
 
-    /// 播放“滑向托盘图标”动画后隐藏到系统托盘；纯平移保持满刷新率，可被新动画打断。
+    /// 窗口向中心裁剪收缩淡出，动画结束后执行 `finish`。
+    fn collapse_to_center_then(&self, finish: impl FnOnce() + 'static) {
+        if !theme::motion_enabled() {
+            self.collapse_progress.set(0.0);
+            finish();
+            return;
+        }
+        let from = self.collapse_progress.get_untracked();
+        self.start_progress_motion(from, 1.0, finish);
+    }
+
+    /// 从中心以同一贝塞尔缓动展开到完整窗口，与收起动画互为反向。
+    fn play_reveal_from_center_motion(&self) {
+        if self.motion_busy.get_untracked() {
+            return;
+        }
+        if !theme::motion_enabled() || self.exiting.get_untracked() {
+            self.collapse_progress.set(0.0);
+            self.motion_busy.set(false);
+            return;
+        }
+        let from = self.collapse_progress.get_untracked();
+        self.start_progress_motion(from, 0.0, || {});
+    }
+
+    /// 播放窗口向中心收缩动画后隐藏到系统托盘。
     pub fn hide_to_tray_with_animation(&self) {
         if self.exiting.get_untracked() {
             return;
         }
-        let (dx, dy) = window_ops::motion_target_offset().unwrap_or((0.0, TRAY_FALLBACK_TRAVEL));
-        self.slide_window_motion(dx, dy, true);
+        self.collapse_to_center_then(window_ops::hide_main_window);
     }
 
-    /// 从托盘图标展开主窗口；任务栏最小化恢复由窗口状态钩子播放落定弹簧。
-    pub fn restore_window_with_animation(&self) {
+    /// 播放窗口向中心收缩动画后最小化到任务栏。
+    pub fn minimize_with_animation(&self) {
         if self.exiting.get_untracked() {
             return;
         }
-        if window_ops::main_window_iconic() {
-            window_ops::show_main_window();
+        self.collapse_to_center_then(window_ops::minimize_main_window);
+    }
+
+    /// 启动一次主页面交叉淡入淡出：旧页立即退到输入禁用层，新页立即挂载到顶层。
+    pub(super) fn start_page_fade(&self, outgoing: Page) {
+        let gen = self.page_fade_gen.with(|slot| {
+            *slot = slot.wrapping_add(1);
+            *slot
+        });
+        if !theme::motion_enabled() || self.phase.get_untracked() != UiPhase::Main {
+            self.page_previous.set(None);
+            self.page_fade_progress.set(1.0);
             return;
         }
-        if !window_ops::window_hidden_or_iconic() {
-            window_ops::show_main_window();
-            if self.motion_busy.get_untracked() {
-                // 上一个收起/展开动画还在进行：反向重定向，取消其隐藏定时。
-                self.slide_window_motion(0.0, 0.0, false);
-            } else {
-                self.play_activate_motion();
+        self.page_previous.set(Some(outgoing));
+        self.page_fade_progress.set(0.0);
+        let ctx = self.clone();
+        let owner = self.root_owner;
+        // 页面切换由侧栏动态项触发，该项会随 page 变化被销毁；帧回调必须挂在应用根所有者下才不会被取消。
+        owner.run(move || {
+            request_animation_frame(move |_| drive_page_fade(ctx, gen, Instant::now()));
+        });
+        let ctx_done = self.clone();
+        let fallback = Duration::from_millis((theme::MOTION_PAGE as u64).saturating_add(40));
+        self.schedule_timeout(fallback, move || {
+            if ctx_done.page_fade_gen.with(|slot| *slot) != gen {
+                return;
             }
+            ctx_done.page_previous.set(None);
+            ctx_done.page_fade_progress.set(1.0);
+        });
+    }
+
+    /// 显示并恢复主窗口：从隐藏/最小化恢复时以与最小化相反的中心展开动画呈现；可见时仅前置。
+    pub fn restore_window(&self) {
+        if self.exiting.get_untracked() {
             return;
         }
-        // 隐藏到托盘时内容停在托盘方向的位移上；显示后从该位移直接滑回，避免先闪一帧全尺寸。
-        self.slide_window_motion(0.0, 0.0, false);
-        window_ops::show_main_window();
+        let hidden_or_iconic = window_ops::window_hidden_or_iconic();
+        let collapsing = self.motion_busy.get_untracked();
+        self.cancel_motion();
+        if hidden_or_iconic {
+            let collapsed = self.collapse_progress.get_untracked() > 0.01;
+            if collapsed {
+                window_ops::show_main_window();
+                self.play_reveal_from_center_motion();
+            } else {
+                window_ops::show_main_window();
+            }
+        } else if collapsing {
+            window_ops::show_main_window();
+            self.play_reveal_from_center_motion();
+        } else {
+            window_ops::show_main_window();
+        }
     }
 }
 
-/// 从任务栏最小化恢复时的纵向落定距离（逻辑点）。
-const RESTORE_TRAVEL: f32 = 24.0;
-/// 已可见窗口被唤起时的纵向落定距离（逻辑点）。
-const ACTIVATE_TRAVEL: f32 = 8.0;
-/// 无法查询托盘图标坐标时，关闭到托盘的下滑距离（逻辑点）。
-const TRAY_FALLBACK_TRAVEL: f32 = 120.0;
+/// 一次窗口收起/展开动画的帧推进参数。
+#[derive(Clone, Copy)]
+struct ProgressFrame {
+    /// 动画代次；不匹配时停止推进。
+    gen: u64,
+    /// 起始进度。
+    from: f32,
+    /// 目标进度。
+    to: f32,
+    /// 动画开始时间。
+    started: Instant,
+    /// 动画总时长（毫秒）。
+    duration_ms: f32,
+}
+
+/// 推进页面交叉淡入淡出；代次变化后停止，完成后移除旧页层。
+fn drive_page_fade(ctx: UiCtx, gen: u64, started: Instant) {
+    if ctx.page_fade_gen.with(|slot| *slot) != gen {
+        return;
+    }
+    let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+    let t = (elapsed_ms / theme::MOTION_PAGE).clamp(0.0, 1.0);
+    ctx.page_fade_progress.set(window_ease(t));
+    if t < 1.0 {
+        let next = ctx.clone();
+        let owner = ctx.root_owner;
+        owner.run(move || {
+            request_animation_frame(move |_| drive_page_fade(next, gen, started));
+        });
+    } else {
+        ctx.page_previous.set(None);
+        ctx.page_fade_progress.set(1.0);
+    }
+}
+
+/// 推进窗口收起/展开的动画帧；代次变化后立即停止。
+fn drive_progress_frame(ctx: UiCtx, frame: ProgressFrame) {
+    if ctx.motion_gen.with(|slot| *slot) != frame.gen {
+        return;
+    }
+    let elapsed_ms = frame.started.elapsed().as_secs_f32() * 1000.0;
+    let t = (elapsed_ms / frame.duration_ms).clamp(0.0, 1.0);
+    let eased = window_ease(t);
+    ctx.collapse_progress
+        .set(frame.from + (frame.to - frame.from) * eased);
+    if t < 1.0 {
+        let next = ctx.clone();
+        request_animation_frame(move |_| {
+            drive_progress_frame(next, frame);
+        });
+    }
+}

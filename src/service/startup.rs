@@ -61,6 +61,8 @@ fn cleanup_stale_install_artifacts(registry: &ClientRegistry) {
                         restored.id = installation.id.clone();
                         restored.is_default = installation.is_default;
                         restored.manager_owned = installation.manager_owned;
+                        restored.profile_mode = installation.profile_mode.clone();
+                        restored.update_policy = installation.update_policy.clone();
                         if let Some(custom_name) = installation.custom_name.clone() {
                             restored.custom_name = Some(custom_name.clone());
                             restored.display_name = custom_name;

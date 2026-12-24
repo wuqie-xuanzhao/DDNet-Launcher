@@ -1,7 +1,7 @@
 //! UI 顶层事件与业务事件处理。
 
 use super::backend_bridge::{BackendEvent, UpsertClientTarget};
-use super::state::{AppUpdateUi, DiskUi, PrepareUi, ToastTone, UiCtx, UiPhase};
+use super::state::{AppUpdateUi, DiskUi, OfficialProgressUi, PrepareUi, ToastTone, UiCtx, UiPhase};
 use crate::service::events::AppEvent;
 
 impl UiCtx {
@@ -149,6 +149,45 @@ impl UiCtx {
                 }
                 self.update_result.set(Some(result));
             }
+            BackendEvent::OfficialReleasesFinished { client_id, result } => {
+                if self.official_loading.get_untracked().as_deref() == Some(client_id.as_str()) {
+                    self.official_loading.set(None);
+                }
+                if let Err(error) = &result {
+                    self.notify(ToastTone::Error, format!("获取官方历史版本失败：{error}"));
+                }
+                let selected_client_id = self
+                    .selected_updates_client()
+                    .map(|client| client.client_id);
+                if selected_client_id.as_deref() == Some(client_id.as_str()) {
+                    self.official_releases.set(Some((client_id, result)));
+                }
+            }
+            BackendEvent::OfficialInstallFinished {
+                client_id,
+                version,
+                result,
+            } => {
+                let matches_current = self.official_installing.get_untracked().as_ref()
+                    == Some(&(client_id.clone(), version.clone()));
+                if matches_current {
+                    self.official_installing.set(None);
+                    self.official_progress.set(None);
+                }
+                match result {
+                    Ok(client) => self.notify(
+                        ToastTone::Success,
+                        format!(
+                            "已安装 {} v{}，目录：{}",
+                            client.display_name, version, client.install_dir
+                        ),
+                    ),
+                    Err(error) => self.notify(
+                        ToastTone::Error,
+                        format!("安装 {} v{} 失败：{error}", client_id, version),
+                    ),
+                }
+            }
             BackendEvent::AppUpdateFinished { result } => {
                 self.app_update_checking.set(false);
                 let mapped = result.map(|check| AppUpdateUi {
@@ -185,6 +224,7 @@ impl UiCtx {
                 match result {
                     Ok(name) => {
                         self.notify(ToastTone::Success, format!("已启动 {name}。"));
+                        self.refresh();
                         let settings = self.snapshot.get_untracked().settings;
                         if settings.close_panel_after_launch {
                             self.hide_to_tray_with_animation();
@@ -332,6 +372,22 @@ impl UiCtx {
                 }
                 self.prepare.set(Some(ui));
             }
+            AppEvent::OfficialInstallProgress(event) => {
+                if self.official_installing.get_untracked().as_ref()
+                    != Some(&(event.client_id.clone(), event.version.clone()))
+                {
+                    return;
+                }
+                let progress = event.progress;
+                self.official_progress.set(Some(OfficialProgressUi {
+                    client_id: event.client_id,
+                    version: event.version,
+                    stage: progress.stage,
+                    progress: progress.progress,
+                    detail: progress.detail,
+                    done: progress.done,
+                }));
+            }
             AppEvent::ClientExited {
                 client_installation_id,
             } => {
@@ -352,6 +408,9 @@ impl UiCtx {
                     .map(|client| client.display_name)
                     .unwrap_or_else(|| "游戏".to_string());
                 self.notify(ToastTone::Info, format!("{name} 已退出。"));
+            }
+            AppEvent::PlaytimeChanged => {
+                self.refresh();
             }
         }
     }

@@ -97,6 +97,17 @@ pub struct PrepareProgress {
     pub client: Option<ClientInstallation>,
 }
 
+/// 官方历史版本安装进度。
+#[derive(Debug, Clone)]
+pub struct OfficialInstallProgress {
+    /// 客户端标识。
+    pub client_id: String,
+    /// 目标版本号。
+    pub version: String,
+    /// 阶段进度明细。
+    pub progress: PrepareProgress,
+}
+
 /// 后端推送的应用事件。
 #[derive(Debug, Clone)]
 pub enum AppEvent {
@@ -125,11 +136,15 @@ pub enum AppEvent {
     InstallFailed(DownloadJob),
     /// 首次下载/准备客户端进度。
     PrepareProgress(Box<PrepareProgress>),
+    /// 官方历史版本下载与安装进度。
+    OfficialInstallProgress(Box<OfficialInstallProgress>),
     /// 被启动的客户端进程已退出。
     ClientExited {
         /// 对应安装记录 ID（未知时为 `None`）。
         client_installation_id: Option<String>,
     },
+    /// 游玩会话开始或计时状态发生变化，UI 应刷新快照。
+    PlaytimeChanged,
 }
 
 /// 应用事件广播总线。

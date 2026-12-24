@@ -9,7 +9,7 @@ use crate::models::{
     ClientInstallation, CompatibilityStatus, DownloadJob, DownloadJobStatus, InstallHistoryRecord,
     InstallHistoryStatus, NetworkRouteConfig, NetworkRouteMode,
 };
-use crate::panel_appearance::PanelAppearanceSettings;
+use crate::panel_appearance::{PanelAppearanceSettings, PanelBackdropMode};
 use crate::registry::{ClientRegistry, LaunchProbeStatus};
 
 fn test_client(id: &str, is_default: bool) -> ClientInstallation {
@@ -30,6 +30,8 @@ fn test_client(id: &str, is_default: bool) -> ClientInstallation {
         install_source: ClientInstallSource::Manual,
         confidence: ClientConfidence::Compatible,
         manager_owned: false,
+        profile_mode: crate::models::ClientProfileMode::Shared,
+        update_policy: crate::models::ClientUpdatePolicy::External,
         compatibility: ClientCompatibility {
             can_launch: true,
             ..ClientCompatibility::default()
@@ -241,9 +243,10 @@ fn registry_persists_app_settings() {
         mirror_prefixes: Vec::new(),
         has_scanned_clients: false,
         panel_appearance: PanelAppearanceSettings {
-            blur: false,
+            mode: PanelBackdropMode::Blur,
             blur_opacity: 40,
-            opacity: 70,
+            acrylic_opacity: 70,
+            plain_opacity: 60,
         },
     };
 
@@ -274,9 +277,10 @@ fn registry_does_not_persist_github_token_in_app_settings_json() {
         mirror_prefixes: Vec::new(),
         has_scanned_clients: false,
         panel_appearance: PanelAppearanceSettings {
-            blur: true,
+            mode: PanelBackdropMode::Acrylic,
             blur_opacity: 80,
-            opacity: 85,
+            acrylic_opacity: 85,
+            plain_opacity: 50,
         },
     };
 
@@ -350,9 +354,31 @@ fn registry_uses_launch_setting_defaults_for_legacy_app_settings_json() {
 
     assert!(settings.close_panel_after_launch);
     assert!(!settings.auto_check_updates);
-    assert!(settings.panel_appearance.blur);
-    assert_eq!(settings.panel_appearance.blur_opacity, 80);
-    assert_eq!(settings.panel_appearance.opacity, 85);
+    assert_eq!(settings.panel_appearance.mode, PanelBackdropMode::Acrylic);
+    assert_eq!(settings.panel_appearance.blur_opacity, 55);
+    assert_eq!(settings.panel_appearance.acrylic_opacity, 55);
+    assert_eq!(settings.panel_appearance.plain_opacity, 55);
+}
+
+#[test]
+fn panel_appearance_migrates_legacy_and_preserves_three_opacities() {
+    let legacy: PanelAppearanceSettings =
+        serde_json::from_str(r#"{"blur":true,"blur_opacity":80,"opacity":64}"#)
+            .expect("旧版面板外观应兼容");
+    assert_eq!(legacy.mode, PanelBackdropMode::Acrylic);
+    assert_eq!(legacy.blur_opacity, 55);
+    assert_eq!(legacy.acrylic_opacity, 64);
+    assert_eq!(legacy.plain_opacity, 55);
+
+    let settings = PanelAppearanceSettings {
+        mode: PanelBackdropMode::Off,
+        blur_opacity: 11,
+        acrylic_opacity: 22,
+        plain_opacity: 33,
+    };
+    let json = serde_json::to_string(&settings).expect("面板外观应可序列化");
+    let back: PanelAppearanceSettings = serde_json::from_str(&json).expect("面板外观应可反序列化");
+    assert_eq!(back, settings);
 }
 
 #[test]
@@ -623,8 +649,8 @@ fn lookup_fingerprint_is_case_insensitive() {
     let registry = open_test_registry();
     crate::registry::fingerprints::FingerprintRecord {
         sha256: "ABCDEF1234567890",
-        client_id: "bestclient",
-        display_name: "BestClient",
+        client_id: "taterclient",
+        display_name: "TaterClient",
         version: Some("2.0"),
         company_name: None,
         product_name: None,
@@ -636,7 +662,7 @@ fn lookup_fingerprint_is_case_insensitive() {
         .lookup_fingerprint_by_hash("abcdef1234567890")
         .expect("查询应成功")
         .expect("大小写不敏感查询应命中");
-    assert_eq!(fp.client_id, "bestclient");
+    assert_eq!(fp.client_id, "taterclient");
 }
 
 #[test]

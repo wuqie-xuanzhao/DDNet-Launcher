@@ -1,95 +1,147 @@
-//! 设置页「界面外观」分区：面板毛玻璃与不透明度独立控制。
+//! 设置页「界面外观」分区：背景材质模式切换与各模式独立不透明度。
 
-use super::{settings_section, update_draft};
-use crate::ui::state::{SettingsDraft, UiCtx};
+use super::{
+    draft_changed, field_dirty, setting_label_marked, setting_note, setting_row_layout,
+    settings_group, update_draft,
+};
+use crate::panel_appearance::PanelBackdropMode;
+use crate::ui::state::UiCtx;
 use crate::ui::theme::*;
 use nsh_base::{slider, SliderValue};
 use nsh_core::prelude::*;
 
-/// 滑块字段配置：标签、说明与读写草稿字段的访问器。
-struct SliderField {
-    /// 字段标题。
-    label: &'static str,
-    /// 字段说明。
-    hint: &'static str,
-    /// 读取 0–100 百分比。
-    getter: fn(&SettingsDraft) -> u8,
-    /// 写回 0–100 百分比。
-    setter: fn(&mut SettingsDraft, u8),
-}
+/// 外观滑块的轨道宽度。
+const SLIDER_WIDTH: f32 = 220.0;
+/// 分段控件宽度。
+const MODE_SEGMENT_WIDTH: f32 = 300.0;
+/// 百分比数值标签宽度。
+const SLIDER_VALUE_WIDTH: f32 = 40.0;
 
 /// 设置页「界面外观」分区。
 pub(crate) fn appearance_section(ctx: &UiCtx) -> View {
-    let blur_toggle = dynamic({
-        let ctx = ctx.clone();
-        move || -> Vec<AnyElement> {
-            let checked = ctx.settings_draft.get().panel_appearance.blur;
-            let ctx_toggle = ctx.clone();
-            vec![toggle_row(
-                "系统毛玻璃",
-                "在面板背景下方叠加 Windows 11 系统模糊；关闭后仍可独立设置面板背景与毛玻璃不透明度。",
-                checked,
-                move || {
-                    let next = !ctx_toggle
-                        .settings_draft
-                        .get_untracked()
-                        .panel_appearance
-                        .blur;
-                    update_draft(&ctx_toggle, |draft| draft.panel_appearance.blur = next);
-                },
-            )
-            .into_element()]
-        }
-    });
-    settings_section(
-        "界面外观",
-        "面板使用托盘菜单同款半透明深色背景；毛玻璃与面板背景不透明度相互独立，改动在设置页实时预览，保存后生效。",
-        view()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .w_full()
-            .child(blur_toggle)
-            .child(appearance_slider(
-                ctx,
-                SliderField {
-                    label: "毛玻璃不透明度",
-                    hint: "控制系统毛玻璃的强度；关闭毛玻璃后该值保留但暂不生效。",
-                    getter: |draft| draft.panel_appearance.blur_opacity,
-                    setter: |draft, value| draft.panel_appearance.blur_opacity = value,
-                },
-            ))
-            .child(appearance_slider(
-                ctx,
-                SliderField {
-                    label: "面板背景不透明度",
-                    hint: "控制面板深色背景的不透明度；即使关闭毛玻璃也可以单独调整。",
-                    getter: |draft| draft.panel_appearance.opacity,
-                    setter: |draft, value| draft.panel_appearance.opacity = value,
-                },
-            )),
-    )
+    let main_group = settings_group(
+        "主题与玻璃",
+        vec![backdrop_mode_row(ctx), appearance_slider_row(ctx)],
+    );
+    view()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .w_full()
+        .child(main_group)
+        .child(setting_note(
+            "背景模糊与亚克力均使用 Windows 11 原生 host backdrop 模糊；亚克力叠加更浓的主题着色。三种模式分别保存各自的玻璃浓度/不透明度，改动在设置页实时预览、保存后生效。",
+        ))
 }
 
-/// 绑定到 `SettingsDraft` 百分比字段（0–100）的滑块行。
-fn appearance_slider(ctx: &UiCtx, field: SliderField) -> View {
-    const TRACK_WIDTH: f32 = 360.0;
-    let getter = field.getter;
-    let setter = field.setter;
+/// 背景材质模式分段切换行：背景模糊 / 亚克力 / 无。
+fn backdrop_mode_row(ctx: &UiCtx) -> View {
+    let ctx_row = ctx.clone();
+    view().w_full().child(dynamic(move || -> Vec<AnyElement> {
+        let current = ctx_row.settings_draft.get().panel_appearance.mode;
+        let items: Vec<SegmentedItem> = PanelBackdropMode::ALL
+            .iter()
+            .map(|&mode| {
+                let ctx_click = ctx_row.clone();
+                let label = mode.label();
+                let on_press: Box<dyn Fn()> = Box::new(move || {
+                    update_draft(&ctx_click, |draft| {
+                        draft.panel_appearance.mode = mode;
+                    });
+                });
+                (label, mode == current, on_press)
+            })
+            .collect();
+        let control = segmented_control(MODE_SEGMENT_WIDTH, items);
+        let dirty = field_dirty(&ctx_row, |draft| draft.panel_appearance.mode);
+        vec![setting_row_layout(
+            setting_label_marked(
+                "背景模式",
+                "背景模糊为系统原生毛玻璃；亚克力叠加更浓的主题着色；无则关闭背景效果。",
+                dirty,
+            ),
+            control,
+        )
+        .into_element()]
+    }))
+}
+
+/// 当前模式对应的不透明度标签、说明与未保存标记。
+fn opacity_label(ctx: &UiCtx) -> View {
+    let ctx_title = ctx.clone();
+    let ctx_hint = ctx.clone();
+    let dirty = draft_changed(ctx, |draft, saved| {
+        let mode = draft.panel_appearance.mode;
+        draft.panel_appearance.opacity_for(mode) != saved.panel_appearance.opacity_for(mode)
+    });
+    view()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .child(
+                    text(
+                        move || match ctx_title.settings_draft.get().panel_appearance.mode {
+                            PanelBackdropMode::Off => "不透明度",
+                            PanelBackdropMode::Blur | PanelBackdropMode::Acrylic => "玻璃浓度",
+                        },
+                    )
+                    .font_family(FONT_BODY)
+                    .text_size(px(14.0))
+                    .text_color(TEXT)
+                    .font_weight(FontWeight::MEDIUM),
+                )
+                .child(dynamic(move || -> Vec<AnyElement> {
+                    if dirty() {
+                        vec![view()
+                            .size(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(ACCENT)
+                            .into_element()]
+                    } else {
+                        Vec::new()
+                    }
+                })),
+        )
+        .child(dynamic(move || -> Vec<AnyElement> {
+            let hint = match ctx_hint.settings_draft.get().panel_appearance.mode {
+                PanelBackdropMode::Blur => {
+                    "控制毛玻璃面板底色的深浅；越低越通透，越高越接近不透明。"
+                }
+                PanelBackdropMode::Acrylic => {
+                    "控制亚克力面板底色的深浅；越低越通透，越高越接近不透明。"
+                }
+                PanelBackdropMode::Off => {
+                    "背景效果已关闭，仅保留纯色面板底色；数值越高越接近不透明。"
+                }
+            };
+            vec![t_dim(hint, 11.5).into_element()]
+        }))
+}
+
+/// 绑定到当前背景模式不透明度（0–100）的内联滑块行。
+fn appearance_slider_row(ctx: &UiCtx) -> View {
     let ctx_value = ctx.clone();
     let ctx_control = ctx.clone();
     let ctx_write = ctx.clone();
     let control = slider()
         .value(move || {
-            let current = getter(&ctx_control.settings_draft.get());
+            let draft = ctx_control.settings_draft.get();
+            let current = draft.panel_appearance.active_opacity();
             Some(SliderValue::Single(current as f64))
         })
         .min(0.0)
         .max(100.0)
         .step(1.0)
-        .accessibility_label(field.label)
-        .w(px(TRACK_WIDTH))
-        .track_style(move |s| s.w(px(TRACK_WIDTH)).h(px(24.0)).justify_center())
+        .accessibility_label("背景不透明度")
+        .w(px(SLIDER_WIDTH))
+        .track_style(move |s| s.w(px(SLIDER_WIDTH)).h(px(24.0)).justify_center())
         .indicator_style(|s| s.h(px(6.0)).rounded_full().bg(BG_DEEP))
         .range_style(|s| s.rounded_full().bg(ACCENT))
         .thumb_style(|s| s.size(px(16.0)).rounded_full().bg(ACCENT))
@@ -98,30 +150,39 @@ fn appearance_slider(ctx: &UiCtx, field: SliderField) -> View {
                 return;
             };
             let next = raw.round().clamp(0.0, 100.0) as u8;
-            update_draft(&ctx_write, |draft| setter(draft, next));
+            let mode = ctx_write
+                .settings_draft
+                .get_untracked()
+                .panel_appearance
+                .mode;
+            update_draft(&ctx_write, |draft| {
+                draft.panel_appearance.set_opacity_for(mode, next);
+            });
         });
-    view()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .w_full()
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .w_full()
-                .child(t_body(field.label, 12.0).text_color(TEXT))
-                .child(
-                    text(move || {
-                        format_percent(getter(&ctx_value.settings_draft.get()) as f32 / 100.0)
-                    })
-                    .font_family(FONT_MONO)
-                    .text_size(px(12.0))
-                    .text_color(TEXT_SOFT),
-                ),
-        )
-        .child(control)
-        .child(t_dim(field.hint, 10.5))
+    let value_text = text(move || {
+        let value = ctx_value
+            .settings_draft
+            .get()
+            .panel_appearance
+            .active_opacity();
+        format_percent(value as f32 / 100.0)
+    })
+    .font_family(FONT_MONO)
+    .text_size(px(12.0))
+    .text_color(TEXT_SOFT);
+    setting_row_layout(
+        opacity_label(ctx),
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .child(control)
+            .child(
+                view()
+                    .w(px(SLIDER_VALUE_WIDTH))
+                    .justify_end()
+                    .child(value_text),
+            ),
+    )
 }

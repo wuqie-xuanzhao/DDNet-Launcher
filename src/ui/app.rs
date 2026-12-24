@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Once;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TOAST_VISIBLE_SECONDS: u64 = 4;
 
@@ -44,6 +44,11 @@ fn ensure_bundled_fonts() {
 pub(crate) fn AppRoot() -> impl IntoElement {
     ensure_bundled_fonts();
     let mut launcher_state = LauncherState::load(&paths::launcher_state_path());
+    set_color_scheme(if launcher_state.light_mode {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    });
     let mut save_error: Option<String> = None;
     let initial_phase = if launcher_state.onboarding_pending() {
         if launcher_state.needs_offer() {
@@ -113,106 +118,100 @@ fn prepare_initial_step(ctx: &UiCtx, phase: UiPhase, step: OnboardingStep) {
 fn app_window_content(ctx: UiCtx) -> View {
     ctx.install_window_hooks();
     let ctx_view = ctx.clone();
-    // 退场只用纯平移，保持 nsh 原生运动缓存命中（整窗缩放/透明度会每帧全窗重绘）。
-    let exit = ctx.exit_progress;
-    let exit_slide = exit.interpolate(&[0.0, 1.0], &[0.0, MOTION_EXIT_SLIDE]);
-    let motion_dx = ctx.motion_dx;
-    let motion_dy = ctx.motion_dy;
-    let particles = ctx.boot_particles.clone();
-    let particle_layer = view()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .right(px(0.0))
-        .bottom(px(0.0))
-        .z_index(200)
-        .pointer_events(PointerEvents::BoxNone)
-        .children(particles.into_iter().map(|particle| {
-            let opacity = particle
-                .anim
-                .interpolate(&[0.0, 0.3, 0.68, 1.0], &[0.0, 0.9, 0.55, 0.0]);
-            let drift = particle.anim.interpolate(&[0.0, 1.0], &[20.0, -34.0]);
-            let scale = particle
-                .anim
-                .interpolate(&[0.0, 0.35, 1.0], &[0.4, 1.0, 0.7]);
-            let color = if particle.cyan {
-                rgba(0x41f2ffcc)
-            } else {
-                rgba(0xffffff9e)
-            };
-            view()
-                .absolute()
-                .left(px(particle.left))
-                .top(px(particle.top))
-                .w(px(particle.size))
-                .h(px(particle.height))
-                .rounded_full()
-                .bg(color)
-                .bind_opacity(&opacity)
-                .bind_translate_y(&drift)
-                .bind_scale(&scale)
-        }));
+    // 关闭/最小化向中心轻幅收缩：只缩小 8%，避免硬矩形裁剪观感与文字栅格化抖动。
+    // 最小化/隐藏路径不做透明度淡入淡出——透明窗口淡入会先透出桌面，恢复时看起来像闪屏；
+    // 仅真正退出应用时才淡出到透明。
+    let collapse = ctx.collapse_progress;
+    let exiting = ctx.exiting;
     view()
         .size_full()
         .overflow_hidden()
+        .origin_center()
+        .scale(move || 1.0 - 0.08 * collapse.get())
+        .opacity(move || {
+            if !exiting.get() {
+                return 1.0;
+            }
+            let visible = (1.0 - collapse.get()).clamp(0.0, 1.0);
+            visible * visible * (3.0 - 2.0 * visible)
+        })
         .child(
-            view()
-                .size_full()
-                .flex()
-                .flex_col()
-                .bind_translate_y(&exit_slide)
-                .child(
-                    view()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .relative()
-                        .font_family(FONT_BODY)
-                        .text_color(TEXT)
-                        .overflow_hidden()
-                        .window_drag(false)
-                        .bind_translate_x(&motion_dx)
-                        .bind_translate_y(&motion_dy)
-                        .child(
-                            view()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h(px(0.0))
-                                .w_full()
-                                .relative()
-                                .child(dynamic(move || -> Vec<AnyElement> {
-                                    let phase = ctx_view.phase.get();
-                                    let page = match phase {
-                                        UiPhase::Fatal => fatal::fatal_view(
-                                            ctx_view
-                                                .fatal
-                                                .get()
-                                                .unwrap_or_else(|| "未知初始化错误".to_string()),
-                                        ),
-                                        UiPhase::Onboarding => {
-                                            onboarding::onboarding_view(&ctx_view)
-                                        }
-                                        UiPhase::Main => shell::shell_view(&ctx_view),
-                                    };
-                                    vec![page.into_element()]
-                                })),
-                        )
-                        .child(titlebar::panel_drag_region())
-                        .child(titlebar::title_bar_view(&ctx))
-                        .children(titlebar::resize_edges())
-                        .child(dialogs::overlay_layer(&ctx)),
-                ),
+            view().size_full().flex().flex_col().child(
+                view()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .relative()
+                    .font_family(FONT_BODY)
+                    .text_color(TEXT)
+                    .overflow_hidden()
+                    .window_drag(false)
+                    .child(
+                        view()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .w_full()
+                            .relative()
+                            .child(dynamic(move || -> Vec<AnyElement> {
+                                let phase = ctx_view.phase.get();
+                                let page = match phase {
+                                    UiPhase::Fatal => fatal::fatal_view(
+                                        ctx_view
+                                            .fatal
+                                            .get()
+                                            .unwrap_or_else(|| "未知初始化错误".to_string()),
+                                    ),
+                                    UiPhase::Onboarding => onboarding::onboarding_view(&ctx_view),
+                                    UiPhase::Main => shell::shell_view(&ctx_view),
+                                };
+                                vec![page.into_element()]
+                            })),
+                    )
+                    .child(titlebar::panel_drag_region())
+                    .child(titlebar::title_bar_view(&ctx))
+                    .children(titlebar::resize_edges())
+                    .child(dialogs::overlay_layer(&ctx)),
+            ),
         )
-        .child(particle_layer)
 }
 
 fn start_event_loop(ctx: UiCtx, events: Rc<RefCell<Receiver<BackendEvent>>>) {
+    let last_playtime_check = Rc::new(RefCell::new(Instant::now()));
     set_interval(Duration::from_millis(40), move || {
         drain_events(&ctx, &events);
         expire_toast(&ctx);
         tray::poll_menu();
+        refresh_playtime_snapshot(&ctx, &last_playtime_check);
     });
+}
+
+/// 游玩进行中或跨过本地午夜时定期刷新快照，让首页日期与计时保持更新。
+fn refresh_playtime_snapshot(ctx: &UiCtx, last_check: &Rc<RefCell<Instant>>) {
+    let due = last_check.borrow().elapsed() >= Duration::from_secs(20);
+    if !due {
+        return;
+    }
+    *last_check.borrow_mut() = Instant::now();
+    let snapshot = ctx.snapshot.get_untracked();
+    let active = snapshot.playtime.active.is_some();
+    let day_changed =
+        !snapshot.playtime.today.is_empty() && snapshot.playtime.today != local_day_key();
+    let read_failed = ctx.snapshot_seen.with(|seen| *seen) && snapshot.playtime.today.is_empty();
+    if active || day_changed || read_failed {
+        ctx.refresh();
+    }
+}
+
+fn local_day_key() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    format!(
+        "{:04}-{:02}-{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day()
+    )
 }
 
 fn drain_events(ctx: &UiCtx, events: &Rc<RefCell<Receiver<BackendEvent>>>) {

@@ -2,8 +2,8 @@
 
 use super::icons::Icon;
 use super::locate::locate_view;
-use super::panel_surface::{panel_look, with_panel_surface};
-use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
+use super::panel_surface::with_panel_surface;
+use super::shell::{CONTENT_GAP, PAGE_TOP_PADDING, SHELL_PADDING, SIDEBAR_WIDTH};
 use super::state::{Page, ToastTone, UiCtx, UiPhase};
 use super::theme::*;
 use super::tour::tour_view;
@@ -30,16 +30,10 @@ fn complete_onboarding(ctx: &UiCtx) {
 /// 引导内容区域视图。
 pub(crate) fn onboarding_view(ctx: &UiCtx) -> View {
     let ctx = ctx.clone();
-    let slide = ctx.page_slide;
-    // 页面入场仅绑定纯平移，命中 nsh 原生运动缓存。
-    let ctx_clip = ctx.clone();
+    // 引导步骤切换保持面板静止，仅替换内部内容；不绑定页面平移，避免“下一步/上一步”时整块面板跳动。
     view()
         .size_full()
         .flex()
-        .bind_translate_y(&slide)
-        .clip_path(move || ctx_clip.boot_main_clip.get())
-        .transition_clip_path()
-        .ease_spring(paced(spring_unroll()))
         .child(dynamic(move || -> Vec<AnyElement> {
             let step = ctx.launcher.get().onboarding_step;
             let page = match step {
@@ -65,16 +59,24 @@ fn onboarding_rail(ctx: &UiCtx, progress: Option<usize>) -> View {
         let width = if active { 10.0 } else { 6.0 };
         dots.push(
             view()
-                .w(px(width))
+                .w(px(10.0))
                 .h(px(10.0))
-                .rounded_full()
-                .bg(if active {
-                    ACCENT
-                } else if done {
-                    CYAN
-                } else {
-                    PANEL_HOVER
-                }),
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .w(px(width))
+                        .h(px(10.0))
+                        .rounded_full()
+                        .bg(if active {
+                            ACCENT
+                        } else if done {
+                            TEXT_SOFT
+                        } else {
+                            PANEL_HOVER
+                        }),
+                ),
         );
     }
     with_panel_surface(
@@ -85,7 +87,7 @@ fn onboarding_rail(ctx: &UiCtx, progress: Option<usize>) -> View {
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .border_1()
+            .border(px(BORDER_WIDTH))
             .border_color(BORDER)
             .rounded_3xl()
             .py(px(14.0))
@@ -93,7 +95,7 @@ fn onboarding_rail(ctx: &UiCtx, progress: Option<usize>) -> View {
             .gap(px(10.0))
             .shadow_lg()
             .window_drag(true),
-        panel_look(ctx),
+        ctx,
     )
     .child(logo_mark(38.0))
     .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
@@ -153,31 +155,16 @@ pub(crate) fn onboarding_frame(
                     .relative()
                     .overflow_hidden()
                     .rounded_3xl(),
-                panel_look(ctx),
+                ctx,
             )
-            .border_1()
+            .border(px(BORDER_WIDTH))
             .border_color(BORDER)
             .px(px(44.0))
-            .pt(px(30.0))
+            .pt(px(PAGE_TOP_PADDING))
             .pb(px(26.0))
             .gap(px(18.0))
             .child(frame_step(progress, badge_text))
-            .child(
-                view()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(t_title(title, 32.0))
-                    .child(t_body(subtitle, 13.5)),
-            )
-            .child(
-                scroll()
-                    .scrollbar(false)
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .child(view().flex().flex_col().w_full().pb(px(10.0)).child(body)),
-            )
+            .child(onboarding_content(title, subtitle, body))
             .child(
                 view()
                     .flex()
@@ -199,6 +186,34 @@ pub(crate) fn onboarding_frame(
         )
 }
 
+/// 引导内容区：标题、副标题与可滚动正文。
+fn onboarding_content(title: &'static str, subtitle: &'static str, body: impl IntoElement) -> View {
+    view()
+        .flex()
+        .flex_col()
+        .gap(px(18.0))
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .overflow_hidden()
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(t_title(title, 32.0))
+                .child(t_body(subtitle, 13.5)),
+        )
+        .child(
+            scroll()
+                .scrollbar(false)
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .child(view().flex().flex_col().w_full().pb(px(10.0)).child(body)),
+        )
+}
+
 fn frame_step(progress: Option<usize>, badge_text: &'static str) -> AnyElement {
     match progress {
         Some(current) => step_bar(current).into_element(),
@@ -208,7 +223,7 @@ fn frame_step(progress: Option<usize>, badge_text: &'static str) -> AnyElement {
             .items_center()
             .gap_2()
             .h(px(38.0))
-            .child(view().w(px(6.0)).h(px(6.0)).rounded_full().bg(CYAN))
+            .child(view().w(px(6.0)).h(px(6.0)).rounded_full().bg(ACCENT))
             .child(
                 text(badge_text)
                     .font_family(FONT_DISPLAY)
@@ -228,9 +243,9 @@ fn step_bar(current: usize) -> View {
         let bar_color = if index == current {
             ACCENT
         } else if index < current {
-            rgba(0xffffff40)
+            TINT_40
         } else {
-            rgba(0xffffff14)
+            TINT_14
         };
         let label_color = if index == current {
             TEXT
@@ -330,7 +345,7 @@ fn offer_card(kind: Icon, title: &'static str, description: &'static str) -> Vie
         .p(px(16.0))
         .rounded_2xl()
         .bg(PANEL)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .child(icon_tile(kind, 44.0))
         .child(
@@ -544,9 +559,9 @@ fn farewell_view(ctx: &UiCtx) -> View {
                     .rounded_3xl()
                     .items_center()
                     .justify_center(),
-                panel_look(ctx),
+                ctx,
             )
-            .border_1()
+            .border(px(BORDER_WIDTH))
             .border_color(BORDER)
             .child(
                 view()

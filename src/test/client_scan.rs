@@ -16,6 +16,64 @@ fn validate_client_dir_returns_ok_for_complete_directory() {
 }
 
 #[test]
+fn validate_client_dir_classifies_teeworlds_directory() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let install_dir = temp_dir.path().join("Teeworlds");
+    std::fs::create_dir(&install_dir).expect("测试安装目录应创建成功");
+    std::fs::write(install_dir.join("teeworlds.exe"), b"MZ").expect("测试可执行文件应写入成功");
+    std::fs::write(install_dir.join("storage.cfg"), b"").expect("测试 storage.cfg 应写入成功");
+    std::fs::create_dir(install_dir.join("data")).expect("测试 data 目录应创建成功");
+
+    let installation = scan::validate_client_dir(&install_dir).expect("完整目录应验证成功");
+
+    assert_eq!(installation.client_id, "teeworlds");
+    assert_eq!(installation.display_name, "Teeworlds");
+    assert_eq!(installation.health, crate::models::ClientHealth::Ok);
+    assert!(installation.executable_path.ends_with("teeworlds.exe"));
+}
+
+#[test]
+fn user_data_dir_prefers_teeworlds_folder_for_teeworlds_only() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let root = temp_dir.path();
+    std::fs::create_dir(root.join("Teeworlds")).expect("Teeworlds 目录应创建成功");
+    std::fs::create_dir(root.join("DDNet")).expect("DDNet 目录应创建成功");
+
+    let teeworlds = scan::find_client_user_data_dir_in(root, "teeworlds")
+        .expect("Teeworlds 应使用 Teeworlds 用户目录");
+    assert!(teeworlds.ends_with("Teeworlds"));
+    let ddnet =
+        scan::find_client_user_data_dir_in(root, "ddnet").expect("DDNet 应优先使用 DDNet 用户目录");
+    assert!(ddnet.ends_with("DDNet"));
+}
+
+#[test]
+fn user_data_dir_matches_ddnet_teeworlds_fallback_rules() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let root = temp_dir.path();
+
+    // 光有 Teeworlds 时：Teeworlds 使用它；DDNet 按官方规则回退到 Teeworlds。
+    std::fs::create_dir(root.join("Teeworlds")).expect("Teeworlds 目录应创建成功");
+    assert!(scan::find_client_user_data_dir_in(root, "ddnet")
+        .expect("DDNet 在自身目录不存在时应回退到 Teeworlds")
+        .ends_with("Teeworlds"));
+    assert!(scan::find_client_user_data_dir_in(root, "teeworlds")
+        .expect("Teeworlds 应使用 Teeworlds 目录")
+        .ends_with("Teeworlds"));
+
+    // 只有 DDNet 时：Teeworlds 不得误用 DDNet 目录。
+    std::fs::remove_dir(root.join("Teeworlds")).expect("清理 Teeworlds 目录");
+    std::fs::create_dir(root.join("DDNet")).expect("DDNet 目录应创建成功");
+    assert!(
+        scan::find_client_user_data_dir_in(root, "teeworlds").is_none(),
+        "Teeworlds 不应回退使用 DDNet 目录"
+    );
+    assert!(scan::find_client_user_data_dir_in(root, "ddnet")
+        .expect("DDNet 应使用 DDNet 目录")
+        .ends_with("DDNet"));
+}
+
+#[test]
 fn validate_client_dir_classifies_unknown_complete_directory_as_third_party() {
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
     let install_dir = temp_dir.path().join("CustomClient");
@@ -114,6 +172,31 @@ fn validate_client_dir_detects_steam_ddnet_source() {
         installation.upstream_url.as_deref(),
         Some("https://store.steampowered.com/app/412220/DDNet/")
     );
+}
+
+#[test]
+fn validate_client_dir_detects_third_party_replaced_inside_steam_dir() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let install_dir = temp_dir
+        .path()
+        .join("SteamLibrary")
+        .join("steamapps")
+        .join("common")
+        .join("ddnet");
+    std::fs::create_dir_all(&install_dir).expect("测试安装目录应创建成功");
+    std::fs::write(install_dir.join("DDNet.exe"), b"MZ").expect("测试可执行文件应写入成功");
+    std::fs::write(install_dir.join("storage.cfg"), b"").expect("测试 storage.cfg 应写入成功");
+    std::fs::create_dir(install_dir.join("data")).expect("测试 data 目录应创建成功");
+    std::fs::write(install_dir.join("QmClient-Setup.ini"), b"[Setup]\n")
+        .expect("测试 QmClient 标记应写入成功");
+    std::fs::write(install_dir.join("QmClient-Updater.exe"), b"")
+        .expect("测试 QmClient 更新器标记应写入成功");
+
+    let installation = scan::validate_client_dir(&install_dir).expect("完整目录应验证成功");
+
+    assert_eq!(installation.client_id, "qmclient");
+    assert_eq!(installation.display_name, "QmClient");
+    assert_eq!(installation.install_source, ClientInstallSource::Steam);
 }
 
 #[test]
@@ -404,28 +487,47 @@ fn infer_client_identity_falls_back_to_third_party_for_unknown_path() {
 
 #[test]
 fn infer_client_identity_falls_back_to_path_when_pe_indistinguishable() {
-    // 真实场景：PE 元信息是 "DDNet Team"/"DDNet"（DDNet 家族 4 个 entry 都匹配，
-    // match_catalog_by_pe 返回 None），路径同时含 "tclient" 与 "bestclient" →
-    // 按最长 alias 命中 bestclient。
-    // 历史反例：旧逻辑会把任何 PE="DDNet Team" 的客户端识别为 ddnet 原版，导致
-    // QmClient/TaterClient/BestClient/Cactus 全部误判。
+    // 真实场景：PE 元信息是 "DDNet Team"/"DDNet"（DDNet / TaterClient 都匹配，
+    // match_catalog_by_pe 返回 None），路径含 "tclient" → 命中 TaterClient。
+    // 历史反例：旧逻辑会把任何 PE="DDNet Team" 的客户端识别为 ddnet 原版。
     let identity = scan::infer_client_identity(
-        std::path::Path::new("D:/Games/tclient-fork/bestclient"),
+        std::path::Path::new("D:/Games/tclient-fork"),
         Some("DDNet Team"),
         Some("DDNet"),
         None,
         None,
     );
-    // 路径按最长 alias 匹配，bestclient 比 tclient 更具体，且 PE 不可区分不覆盖路径匹配。
     assert_eq!(
-        identity.client_id, "bestclient",
+        identity.client_id, "taterclient",
         "PE 不可区分时应 fallback 到路径匹配"
     );
 }
 
 #[test]
+fn infer_client_identity_treats_unmaintained_forks_as_third_party() {
+    // 仅维护 QmClient / TaterClient；其它衍生客户端统一归入 third_party。
+    for path in [
+        "D:/Games/BestClient",
+        "D:/Games/Cactus",
+        "D:/Games/cactusclient",
+    ] {
+        let identity = scan::infer_client_identity(
+            std::path::Path::new(path),
+            Some("DDNet Team"),
+            Some("DDNet"),
+            None,
+            None,
+        );
+        assert_eq!(
+            identity.client_id, "third_party",
+            "路径 {path} 应为通用第三方"
+        );
+    }
+}
+
+#[test]
 fn infer_client_identity_returns_third_party_when_pe_indistinguishable_and_path_misses() {
-    // 路径无任何 alias 命中，PE 元信息 DDNet 家族 4 个 entry 都匹配（"DDNet Team"/"DDNet"）
+    // 路径无任何 alias 命中，PE 元信息 DDNet 家族 entry 都匹配（"DDNet Team"/"DDNet"）
     // → match_catalog_by_pe 返回 None → 路径无命中 → third_party fallback。
     // 历史反例：旧逻辑会把这种场景识别为 ddnet，错误归属。
     let identity = scan::infer_client_identity(
@@ -467,12 +569,67 @@ fn infer_client_identity_falls_back_to_third_party_when_both_pe_and_path_miss() 
 }
 
 #[test]
-fn infer_client_identity_steam_path_overrides_pe_match() {
-    // Steam DDNet 路径权威，即使 PE 元信息显示是第三方 fork，也强制识别为 ddnet
+fn infer_client_identity_steam_path_detects_replaced_third_party_pe() {
+    // Steam DDNet 目录中若被替换成未知第三方客户端，PE 元信息应覆盖路径默认值。
     let identity = scan::infer_client_identity(
         std::path::Path::new("C:/Steam/steamapps/common/ddnet"),
         Some("Custom Studio"),
         Some("Custom Fork"),
+        None,
+        None,
+    );
+    assert_eq!(identity.client_id, "third_party");
+    assert_eq!(identity.install_source, ClientInstallSource::Steam);
+
+    // 自定义发行方但继承 ProductName "DDNet" 也应按第三方处理。
+    let inherited_product = scan::infer_client_identity(
+        std::path::Path::new("C:/Steam/steamapps/common/ddnet"),
+        Some("Custom Studio"),
+        Some("DDNet"),
+        None,
+        None,
+    );
+    assert_eq!(inherited_product.client_id, "third_party");
+    assert_eq!(inherited_product.install_source, ClientInstallSource::Steam);
+}
+
+#[test]
+fn infer_client_identity_steam_path_prefers_known_third_party_pe() {
+    // Steam 目录中被 QmClient 替换时，应识别为 qmclient 且保留 Steam 来源。
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("C:/Steam/steamapps/common/ddnet"),
+        Some("QmClient"),
+        Some("QmClient"),
+        None,
+        Some("18.9.1"),
+    );
+    assert_eq!(identity.client_id, "qmclient");
+    assert_eq!(identity.display_name, "QmClient");
+    assert_eq!(identity.install_source, ClientInstallSource::Steam);
+    assert_eq!(identity.version.as_deref(), Some("18.9.1"));
+}
+
+#[test]
+fn infer_client_identity_steam_path_defaults_to_official_ddnet_without_pe() {
+    // 没有相反证据时，Steam 目录仍按官方 DDNet 处理。
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("C:/Steam/steamapps/common/ddnet"),
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(identity.client_id, "ddnet");
+    assert_eq!(identity.install_source, ClientInstallSource::Steam);
+}
+
+#[test]
+fn infer_client_identity_steam_path_keeps_ddnet_family_pe_as_official() {
+    // 第三方衍生客户端常继承 DDNet 家族 PE，无法区分时维持 Steam 官方默认。
+    let identity = scan::infer_client_identity(
+        std::path::Path::new("C:/Steam/steamapps/common/ddnet"),
+        Some("DDNet Team"),
+        Some("DDNet"),
         None,
         None,
     );

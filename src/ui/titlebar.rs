@@ -4,11 +4,16 @@ use super::icons::{icon, Icon};
 use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
 use super::state::UiCtx;
 use super::theme::*;
-use nsh_core::desktop::WindowControl;
 use nsh_core::prelude::*;
 
 /// 顶部可交互区域高度。
 pub(crate) const TITLE_BAR_HEIGHT: f32 = 40.0;
+/// 窗口控制按钮宽度（逻辑点）。
+const TITLE_CONTROL_WIDTH: f32 = 46.0;
+/// 窗口控制按钮高度（逻辑点）。
+const TITLE_CONTROL_HEIGHT: f32 = 34.0;
+/// 窗口控制图标尺寸（逻辑点）。
+const TITLE_CONTROL_ICON: f32 = 16.0;
 /// 右侧面板顶部窗口拖拽热区高度：覆盖面板顶部留白，避开下方 30pt 起始的页面标题与操作控件。
 const PANEL_DRAG_HEIGHT: f32 = 28.0;
 /// 四边缩放热区厚度：覆盖窗口四周透明留白，并压住可见面板边缘 3pt。
@@ -31,7 +36,7 @@ pub(crate) fn panel_drag_region() -> View {
         .window_drag(true)
 }
 
-/// 渲染悬浮在内容面板右上角的窗口控制组。
+/// 渲染悬浮在内容面板右上角的窗口控制组：浅深色切换、最小化、关闭。
 pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
     let ctx_close = ctx.clone();
     let ctx_fatal = ctx.clone();
@@ -46,50 +51,50 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
         .child(
             view()
                 .absolute()
-                .top(px(11.0))
-                .right(px(22.0))
+                .top(px(8.0))
+                .right(px(18.0))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .p(px(4.0))
+                .p(px(5.0))
                 .rounded_2xl()
-                .bg(rgba(0x1f2126e8))
-                .border_1()
+                .bg(TITLEBAR_BG)
+                .border(px(BORDER_WIDTH))
                 .border_color(BORDER)
                 .shadow_lg()
                 .window_drag(false)
+                .child(theme_toggle_button(ctx))
                 .child(
                     view()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(40.0))
-                        .h(px(30.0))
+                        .w(px(TITLE_CONTROL_WIDTH))
+                        .h(px(TITLE_CONTROL_HEIGHT))
                         .rounded_xl()
+                        .role(AccessibilityRole::Button)
+                        .label("最小化")
                         .window_drag(false)
                         .on_press(move || {
-                            let _ = &ctx_min;
-                            crate::ui::window_ops::minimize_main_window();
+                            ctx_min.minimize_with_animation();
                         })
-                        .hover(|s| s.bg(rgba(0xffffff12)))
+                        .hover(|s| s.bg(TINT_12))
                         .transition_colors()
                         .duration(MOTION_FAST)
                         .ease_out()
-                        .child(icon(Icon::Minimize, 13.0, TEXT_SOFT)),
+                        .child(icon(Icon::Minimize, TITLE_CONTROL_ICON, TEXT_SOFT)),
                 )
-                .child(window_control_button(
-                    Icon::Maximize,
-                    WindowControl::Maximize,
-                ))
                 .child(
                     view()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .w(px(40.0))
-                        .h(px(30.0))
+                        .w(px(TITLE_CONTROL_WIDTH))
+                        .h(px(TITLE_CONTROL_HEIGHT))
                         .rounded_xl()
+                        .role(AccessibilityRole::Button)
+                        .label("关闭窗口")
                         .window_drag(false)
                         .on_press(move || {
                             if ctx_fatal.phase.get_untracked() == super::state::UiPhase::Fatal {
@@ -98,31 +103,50 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
                                 ctx_close.request_close();
                             }
                         })
-                        .hover(|s| s.bg(rgba(0xff6b7a45)))
+                        .hover(|s| s.bg(RED_TINT))
                         .transition_colors()
                         .duration(MOTION_FAST)
                         .ease_out()
-                        .child(icon(Icon::Close, 13.0, TEXT_SOFT)),
+                        .child(icon(Icon::Close, TITLE_CONTROL_ICON, TEXT_SOFT)),
                 ),
         )
 }
 
-/// 原生窗口控制按钮。
-fn window_control_button(kind: Icon, control: WindowControl) -> View {
+/// 浅色/深色模式切换按钮：深色时显示太阳，浅色时显示月亮。
+fn theme_toggle_button(ctx: &UiCtx) -> View {
+    let ctx_toggle = ctx.clone();
+    let ctx_icon = ctx.clone();
     view()
         .flex()
         .items_center()
         .justify_center()
-        .w(px(40.0))
-        .h(px(30.0))
+        .w(px(TITLE_CONTROL_WIDTH))
+        .h(px(TITLE_CONTROL_HEIGHT))
         .rounded_xl()
+        .role(AccessibilityRole::Button)
+        .label("切换浅色/深色模式")
         .window_drag(false)
-        .window_control(control)
-        .hover(|s| s.bg(rgba(0xffffff12)))
+        .on_press(move || {
+            let next = !ctx_toggle.launcher.get_untracked().light_mode;
+            set_color_scheme(if next {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            });
+            ctx_toggle.update_launcher(|state| state.light_mode = next);
+        })
+        .hover(|s| s.bg(TINT_12))
         .transition_colors()
         .duration(MOTION_FAST)
         .ease_out()
-        .child(icon(kind, 13.0, TEXT_SOFT))
+        .child(dynamic(move || -> Vec<AnyElement> {
+            let kind = if ctx_icon.launcher.get().light_mode {
+                Icon::Moon
+            } else {
+                Icon::Sun
+            };
+            vec![icon(kind, TITLE_CONTROL_ICON, TEXT_SOFT).into_element()]
+        }))
 }
 
 /// 无边框窗口四边/四角的缩放热区（直接作为根节点子元素挂载）。

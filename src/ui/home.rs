@@ -2,11 +2,14 @@
 
 use super::backend_bridge::{AppSnapshot, BackendRequest};
 use super::icons::Icon;
+use super::shell::PAGE_TOP_PADDING;
 use super::state::{Page, ToastTone, UiCtx};
 use super::theme::*;
 use crate::models::{ClientInstallation, InstallHistoryRecord, InstallHistoryStatus};
 use crate::service::CreateShortcutsRequest;
 use nsh_core::prelude::*;
+
+mod playtime;
 
 /// 启动台页面。
 pub(crate) fn home_page(ctx: &UiCtx) -> View {
@@ -17,7 +20,7 @@ pub(crate) fn home_page(ctx: &UiCtx) -> View {
         .flex()
         .flex_col()
         .px(px(34.0))
-        .pt(px(30.0))
+        .pt(px(PAGE_TOP_PADDING))
         .pb(px(24.0))
         .gap(px(18.0))
         .child(
@@ -70,6 +73,7 @@ fn home_content(ctx: &UiCtx) -> View {
                 .min_w(px(0.0))
                 .gap(px(16.0))
                 .child(stats_row(&snapshot))
+                .child(playtime::playtime_panel(ctx, &snapshot.playtime))
                 .child(quick_actions(ctx, &snapshot))
                 .child(recent_installs(&snapshot.history)),
         )
@@ -94,9 +98,6 @@ fn default_client_hero(
         .min_h(px(452.0))
         .p(px(22.0))
         .gap(px(14.0))
-        .bg_linear_to_br()
-        .gradient_from(PANEL)
-        .gradient_to(PANEL_ALT)
         .child(hero_status_row(client, running))
         .child(hero_identity(client))
         .child(hero_launch_button(ctx, client, launching, running))
@@ -133,7 +134,7 @@ fn hero_status_row(client: &ClientInstallation, running: bool) -> View {
                 .child(badge("默认客户端", INK, ACCENT))
                 .child(health_badge(&client.health))
                 .child(if running {
-                    badge("运行中", CYAN, CYAN_TINT).into_element()
+                    badge("运行中", ACCENT, ACCENT_TINT).into_element()
                 } else {
                     badge("未运行", MUTED, PANEL_ALT).into_element()
                 }),
@@ -163,10 +164,10 @@ fn hero_identity(client: &ClientInstallation) -> View {
                 .size(px(88.0))
                 .rounded(px(28.0))
                 .bg_linear_to_br()
-                .gradient_from(CYAN)
+                .gradient_from(ACCENT_HOVER)
                 .gradient_to(ACCENT)
                 .shadow_2xl()
-                .shadow_color(CYAN_TINT)
+                .shadow_color(ACCENT_TINT)
                 .child(
                     text(initial)
                         .font_family(FONT_DISPLAY)
@@ -270,8 +271,8 @@ fn disabled_action(label: &'static str) -> View {
         .w_full()
         .h(px(48.0))
         .rounded_full()
-        .bg(rgba(0xffffff0a))
-        .border_1()
+        .bg(TINT_0A)
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .text_color(MUTED)
         .text_size(px(13.5))
@@ -300,9 +301,6 @@ fn empty_hero(ctx: &UiCtx) -> View {
         .items_center()
         .justify_center()
         .gap_4()
-        .bg_linear_to_br()
-        .gradient_from(PANEL)
-        .gradient_to(PANEL_ALT)
         .child(logo_mark(64.0))
         .child(t_title("还没有默认客户端", 21.0).text_center())
         .child(
@@ -484,7 +482,7 @@ fn quick_card(
         .p(px(14.0))
         .rounded_2xl()
         .bg(PANEL)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .window_drag(false)
         .on_press(on_press)
@@ -538,7 +536,7 @@ fn recent_installs(history: &[InstallHistoryRecord]) -> View {
                         .p(px(10.0))
                         .px(px(12.0))
                         .rounded_xl()
-                        .bg(rgba(0xffffff06))
+                        .bg(TINT_06)
                         .child(
                             view()
                                 .flex()

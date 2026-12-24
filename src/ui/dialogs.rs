@@ -1,8 +1,9 @@
 //! 全局弹窗与提示条：添加客户端、移除确认、回滚确认、关闭确认与 Toast。
 
 use super::backend_bridge::BackendRequest;
+use super::icons::{icon, Icon};
 use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
-use super::state::{Toast, ToastTone, UiCtx, UiPhase};
+use super::state::{Toast, UiCtx, UiPhase};
 use super::theme::*;
 use nsh_core::prelude::*;
 use std::rc::Rc;
@@ -27,15 +28,11 @@ fn toast_layer(ctx: &UiCtx) -> AnyElement {
         match ctx.toast.get() {
             Some(toast) => {
                 let ctx_close = ctx.clone();
-                let enter = ctx.toast_enter;
-                let slide = enter.interpolate(&[0.0, 1.0], &[12.0, 0.0]);
                 vec![view()
                     .absolute()
                     .bottom(px(22.0))
                     .right(px(22.0))
                     .z_index(141)
-                    .bind_opacity(&enter)
-                    .bind_translate_y(&slide)
                     .child(toast_box(toast, move || {
                         ctx_close.toast.set(None);
                     }))
@@ -47,36 +44,38 @@ fn toast_layer(ctx: &UiCtx) -> AnyElement {
 }
 
 fn toast_box(toast: Toast, on_close: impl Fn() + 'static) -> View {
-    let accent = match toast.tone {
-        ToastTone::Info => CYAN,
-        ToastTone::Success => GREEN,
-        ToastTone::Error => RED,
-    };
     view()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(10.0))
         .max_w(px(420.0))
-        .p(px(12.0))
-        .px(px(14.0))
+        .py(px(8.0))
+        .pl(px(14.0))
+        .pr(px(8.0))
         .rounded_2xl()
         .bg(POPUP)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(BORDER_STRONG)
         .shadow_lg()
-        .on_press(on_close)
-        .hover(|s| s.bg(PANEL_HOVER))
-        .transition()
-        .duration(MOTION_FAST)
-        .ease_out()
-        .child(view().w(px(4.0)).h(px(24.0)).rounded_full().bg(accent))
         .child(t_body(toast.message, 12.5).text_color(TEXT).flex_1())
         .child(
-            text("关闭")
-                .font_family(FONT_BODY)
-                .text_size(px(10.5))
-                .text_color(MUTED),
+            view()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_lg()
+                .role(AccessibilityRole::Button)
+                .label("关闭提示")
+                .window_drag(false)
+                .on_press(on_close)
+                .hover(|s| s.bg(TINT_12))
+                .transition_colors()
+                .duration(MOTION_FAST)
+                .ease_out()
+                .child(icon(Icon::Close, 13.0, TEXT_SOFT)),
         )
 }
 
@@ -122,8 +121,6 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
 }
 
 fn modal_backdrop(ctx: &UiCtx, content: View, on_backdrop: impl Fn() + 'static) -> View {
-    let enter = ctx.modal_enter;
-    let scale = enter.interpolate(&[0.0, 1.0], &[0.97, 1.0]);
     let callback: Rc<dyn Fn()> = Rc::new(on_backdrop);
     // 遮罩按实际渲染的独立面板形状裁剪：左导航与右内容各自圆角，不覆盖透明外边距与圆角外区域。
     let backdrop = if ctx.phase.get() == UiPhase::Main {
@@ -183,8 +180,6 @@ fn modal_backdrop(ctx: &UiCtx, content: View, on_backdrop: impl Fn() + 'static) 
                 .relative()
                 .z_index(1)
                 .window_drag(false)
-                .bind_opacity(&enter)
-                .bind_scale(&scale)
                 .child(content),
         )
 }
@@ -234,7 +229,7 @@ fn add_dialog(ctx: &UiCtx) -> View {
         .child(dialog_header("添加客户端"))
         .child(t_title("添加已有客户端", 21.0))
         .child(t_body(
-            "填写一个已经存在的 DDNet 客户端目录。启动器只读取目录结构并登记，不会移动或删除文件。",
+            "填写一个已经存在的 DDNet / Teeworlds 等客户端目录。启动器只识别客户端类型与版本并登记为外部实例，不会移动或删除文件。",
             13.0,
         ))
         .child(
@@ -271,7 +266,7 @@ fn add_dialog(ctx: &UiCtx) -> View {
                         })),
                 )
                 .child(t_dim(
-                    "目录中需要包含 DDNet.exe（或 ddnet.exe）、storage.cfg 和 data 目录。",
+                    "目录需要包含 client 可执行文件、storage.cfg 和 data 目录；例如 DDNet.exe 或 teeworlds.exe。",
                     11.0,
                 )),
         )
@@ -389,13 +384,9 @@ fn validation_area(ctx: &UiCtx) -> Vec<AnyElement> {
         None => {
             vec![t_dim("先点击「校验目录」或直接点击「添加客户端」自动校验。", 11.5).into_element()]
         }
-        Some(Err(error)) => vec![notice_box(
-            format!("校验未通过：{error}"),
-            RED,
-            RED_TINT,
-            rgba(0xff8a8055),
-        )
-        .into_element()],
+        Some(Err(error)) => {
+            vec![notice_box(format!("校验未通过：{error}"), RED, RED_TINT, RED_LINE).into_element()]
+        }
         Some(Ok(client)) => {
             let healthy = client.health == crate::models::ClientHealth::Ok;
             let launchable = healthy && client.compatibility.can_launch;
@@ -421,11 +412,11 @@ fn validation_area(ctx: &UiCtx) -> Vec<AnyElement> {
                 GREEN_TINT
             };
             let border = if !healthy {
-                rgba(0xff8a8055)
+                RED_LINE
             } else if !launchable {
-                rgba(0xffcc6655)
+                YELLOW_LINE
             } else {
-                rgba(0x6fe3a155)
+                GREEN_LINE
             };
             vec![notice_box(
                 format!(
@@ -444,13 +435,18 @@ fn validation_area(ctx: &UiCtx) -> Vec<AnyElement> {
     }
 }
 
-fn notice_box(message: String, fg: Rgba, bg: Rgba, border: Rgba) -> View {
+fn notice_box(
+    message: String,
+    fg: AdaptiveColor,
+    bg: AdaptiveColor,
+    border: AdaptiveColor,
+) -> View {
     view()
         .w_full()
         .p(px(12.0))
         .rounded_xl()
         .bg(bg)
-        .border_1()
+        .border(px(BORDER_WIDTH))
         .border_color(border)
         .child(t_body(message, 12.0).text_color(fg))
 }
@@ -517,7 +513,7 @@ fn remove_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> Vie
                 .to_string(),
             YELLOW,
             YELLOW_TINT,
-            rgba(0xffcc6655),
+            YELLOW_LINE,
         ))
         .child(
             view()
@@ -559,7 +555,7 @@ fn rollback_dialog(ctx: &UiCtx, record: &crate::models::InstallHistoryRecord) ->
                 .unwrap_or_else(|| "没有可用的回滚目录。".to_string()),
             YELLOW,
             YELLOW_TINT,
-            rgba(0xffcc6655),
+            YELLOW_LINE,
         ))
         .child(
             view()

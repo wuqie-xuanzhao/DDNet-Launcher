@@ -1,11 +1,18 @@
 //! 客户端管理页面。
 
 use super::backend_bridge::BackendRequest;
+use super::shell::PAGE_TOP_PADDING;
 use super::state::{UiCtx, UiPhase};
 use super::theme::*;
 use crate::models::{ClientConfidence, ClientHealth, ClientInstallSource, ClientInstallation};
 use crate::service::events::ScanPhase;
+use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
+
+/// 客户端图标 RGBA（128×128，由官方 ddnet.exe 图标资源提取）。
+const CLIENT_ICON_RGBA: &[u8] = include_bytes!("../../assets/ddnet_icon.rgba");
+/// 客户端图标源边长（像素）。
+const CLIENT_ICON_SIDE: u32 = 128;
 
 /// 客户端管理页面。
 pub(crate) fn clients_page(ctx: &UiCtx) -> View {
@@ -15,7 +22,7 @@ pub(crate) fn clients_page(ctx: &UiCtx) -> View {
         .flex()
         .flex_col()
         .px(px(34.0))
-        .pt(px(30.0))
+        .pt(px(PAGE_TOP_PADDING))
         .pb(px(24.0))
         .gap(px(18.0))
         .child(clients_header(ctx))
@@ -55,7 +62,7 @@ fn clients_header(ctx: &UiCtx) -> View {
                         .unwrap_or_else(|| "未设置".to_string());
                     vec![t_body(
                         format!(
-                            "已登记 {} 个客户端 · 默认启动：{}。扫描常见位置，或手动添加已有客户端。",
+                            "已登记 {} 个客户端 · 默认启动：{}。扫描常见位置，或手动导入已有客户端目录。",
                             clients.len(),
                             default_name
                         ),
@@ -133,7 +140,7 @@ fn scan_card(ctx: &UiCtx, scan: &super::state::ScanUi) -> View {
         .w_full()
         .p(px(18.0))
         .gap_3()
-        .border_color(CYAN_LINE)
+        .border_color(ACCENT_LINE)
         .child(
             view()
                 .flex()
@@ -147,7 +154,7 @@ fn scan_card(ctx: &UiCtx, scan: &super::state::ScanUi) -> View {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .child(badge(phase, CYAN, CYAN_TINT))
+                        .child(badge(phase, ACCENT, ACCENT_TINT))
                         .child(t_body("正在扫描本机客户端", 13.5).text_color(TEXT)),
                 )
                 .child(
@@ -177,7 +184,7 @@ fn scan_card(ctx: &UiCtx, scan: &super::state::ScanUi) -> View {
                         .w(px(8.0))
                         .h(px(8.0))
                         .rounded_full()
-                        .bg(CYAN)
+                        .bg(ACCENT)
                         .animate_pulse(),
                 )
                 .child(t_dim(scan.note.clone(), 12.0)),
@@ -250,12 +257,6 @@ fn client_main_row(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> V
 }
 
 fn client_avatar(client: &ClientInstallation) -> View {
-    let initial = client
-        .display_name
-        .chars()
-        .next()
-        .map(|ch| ch.to_string())
-        .unwrap_or_else(|| "D".to_string());
     view()
         .flex()
         .items_center()
@@ -263,13 +264,17 @@ fn client_avatar(client: &ClientInstallation) -> View {
         .size(px(52.0))
         .flex_shrink_0()
         .rounded(px(18.0))
+        .overflow_hidden()
         .bg(if client.is_default { ACCENT } else { PANEL_ALT })
         .child(
-            text(initial)
-                .font_family(FONT_DISPLAY)
-                .font_weight(FontWeight::BOLD)
-                .text_size(px(21.0))
-                .text_color(if client.is_default { INK } else { TEXT }),
+            image(ImageSrc::rgba(
+                CLIENT_ICON_SIDE,
+                CLIENT_ICON_SIDE,
+                CLIENT_ICON_RGBA,
+            ))
+            .w(px(44.0))
+            .h(px(44.0))
+            .object_fit(ResizeMode::Contain),
         )
 }
 
@@ -290,13 +295,30 @@ fn client_summary(client: &ClientInstallation) -> View {
                 .gap_2()
                 .child(t_title(client.display_name.clone(), 18.0))
                 .child(if client.is_default {
-                    badge("默认", INK, CYAN).into_element()
+                    badge("默认", INK, ACCENT).into_element()
                 } else {
                     view().into_element()
                 })
                 .child(health_badge(&client.health))
                 .child(badge(
                     format!("v{}", client.version.as_deref().unwrap_or("未知")),
+                    TEXT_SOFT,
+                    PANEL_ALT,
+                ))
+                .child(badge(
+                    if client.manager_owned {
+                        "受管实例"
+                    } else {
+                        "外部实例"
+                    },
+                    TEXT_SOFT,
+                    PANEL_ALT,
+                ))
+                .child(badge(
+                    match client.profile_mode {
+                        crate::models::ClientProfileMode::Isolated => "独立配置",
+                        crate::models::ClientProfileMode::Shared => "共享配置",
+                    },
                     TEXT_SOFT,
                     PANEL_ALT,
                 )),
@@ -311,7 +333,7 @@ fn client_summary(client: &ClientInstallation) -> View {
                     text(client.client_id.clone())
                         .font_family(FONT_MONO)
                         .text_size(px(11.0))
-                        .text_color(CYAN),
+                        .text_color(ACCENT),
                 )
                 .child(t_dim("·", 11.0))
                 .child(
@@ -346,20 +368,29 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
     let client_id = client.id.clone();
     let executable = client.executable_path.clone();
     let can_launch = healthy && client.compatibility.can_launch;
+    let launching = ctx.launching.get();
     view()
         .flex()
         .flex_row()
         .items_center()
         .gap_2()
-        .child(if can_launch {
+        .child(if !can_launch {
+            btn_secondary_disabled(text("无法启动")).into_element()
+        } else if launching {
+            btn_secondary_disabled(text("正在启动…")).into_element()
+        } else {
             btn_secondary(text("启动"), move || {
-                ctx_launch.request(BackendRequest::LaunchClient {
+                if ctx_launch.launching.get_untracked() {
+                    return;
+                }
+                ctx_launch.launching.set(true);
+                if !ctx_launch.request(BackendRequest::LaunchClient {
                     path: executable.clone(),
-                });
+                }) {
+                    ctx_launch.launching.set(false);
+                }
             })
             .into_element()
-        } else {
-            btn_secondary_disabled(text("无法启动")).into_element()
         })
         .child(if !client.is_default {
             if can_launch {
@@ -387,7 +418,6 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
             let target = client.clone();
             move || {
                 ctx_remove.confirm_remove.set(Some(target.clone()));
-                ctx_remove.play_modal_enter();
             }
         }))
 }
@@ -431,7 +461,7 @@ fn client_detail_box(client: &ClientInstallation, healthy: bool) -> View {
         .w_full()
         .p(px(12.0))
         .rounded_xl()
-        .bg(if healthy { rgba(0xffffff06) } else { RED_TINT })
+        .bg(if healthy { TINT_06 } else { RED_TINT })
         .children(messages)
 }
 

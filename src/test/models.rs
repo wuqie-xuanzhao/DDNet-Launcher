@@ -22,6 +22,8 @@ fn serializes_client_installation_with_snake_case_fields_and_ok_health() {
         install_source: ClientInstallSource::Manual,
         confidence: ClientConfidence::Compatible,
         manager_owned: false,
+        profile_mode: crate::models::ClientProfileMode::Shared,
+        update_policy: crate::models::ClientUpdatePolicy::External,
         compatibility: ClientCompatibility {
             status: CompatibilityStatus::Unknown,
             can_launch: true,

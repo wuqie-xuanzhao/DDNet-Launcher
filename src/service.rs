@@ -10,10 +10,15 @@ pub mod events;
 pub mod fresh;
 /// 安装事务与回滚。
 pub mod install;
+/// 已有客户端的实例识别与导入。
+mod instances;
+/// 游玩时长计时与历史聚合。
+mod playtime;
 /// 客户端扫描服务。
 pub mod scan;
 mod startup;
 mod system;
+mod versions;
 
 use crate::download::DownloadManager;
 use crate::error::ManagerError;
@@ -24,6 +29,7 @@ use crate::models::{
 use crate::registry::ClientRegistry;
 use crate::service::events::{AppEvent, EventBus};
 use crate::service::fresh::PrepareCancelState;
+use crate::service::playtime::PlayClientInfo;
 use crate::service::scan::ScanCancelState;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +37,10 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 /// 桌面快捷方式创建、目录选择、磁盘探测与相关请求类型。
-pub use system::{create_shortcuts, pick_directory, probe_disk, CreateShortcutsRequest, DiskProbe};
+pub use system::{
+    create_shortcuts, pick_directory, pick_directory_with_title, probe_disk,
+    CreateShortcutsRequest, DiskProbe,
+};
 
 /// 启动器运行时信息。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -61,12 +70,6 @@ pub struct AppUpdateCheck {
     pub release_notes: Option<String>,
 }
 
-/// 客户端启动后的监控参数。
-const MONITOR_STARTUP_MAX_POLLS: usize = 60;
-/// 启动探测轮询间隔（毫秒）。
-const MONITOR_STARTUP_POLL_INTERVAL_MS: u64 = 500;
-/// 运行中轮询间隔（秒）。
-const MONITOR_RUNNING_POLL_INTERVAL_SECS: u64 = 1;
 /// 启动探测超时（秒）。
 const LAUNCH_PROBE_TIMEOUT_SECS: u64 = 2;
 
@@ -79,6 +82,9 @@ pub struct Backend {
     pub(crate) download_start_notify: Arc<tokio::sync::Notify>,
     pub(crate) scan_cancel: Arc<ScanCancelState>,
     pub(crate) prepare_cancel: Arc<PrepareCancelState>,
+    /// 官方历史版本安装进行中标记，防止并发覆盖下载临时目录与取消状态。
+    pub(crate) official_install_busy: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) data_root: PathBuf,
     pub(crate) cache_dir: PathBuf,
     pub(crate) events: EventBus,
 }
@@ -122,10 +128,13 @@ impl Backend {
             download_start_notify: Arc::new(tokio::sync::Notify::new()),
             scan_cancel: Arc::new(ScanCancelState::default()),
             prepare_cancel: Arc::new(PrepareCancelState::default()),
+            official_install_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            data_root: data_root.to_path_buf(),
             cache_dir: cache_dir.to_path_buf(),
             events: EventBus::new(),
         };
         startup::run_startup_cleanup(&backend);
+        backend.settle_open_play_sessions();
         Ok(backend)
     }
 
@@ -170,6 +179,7 @@ impl Backend {
                 client.health
             )));
         }
+        instances::classify_installation_instance(&self.data_root, &mut client)?;
         if is_default && crate::client_scan::is_local_smoke_tmp_path(Path::new(&client.install_dir))
         {
             return Err(ManagerError::Internal(
@@ -288,6 +298,11 @@ impl Backend {
 
     /// 启动指定客户端并在后台监控退出。
     pub fn launch_client(&self, path: &str) -> Result<(), ManagerError> {
+        if self.is_client_running(Path::new(path)).unwrap_or(false) {
+            return Err(ManagerError::Internal(
+                "客户端已在运行中，无需重复启动。".to_string(),
+            ));
+        }
         let probe = crate::process::launch_executable_with_probe(
             path,
             Duration::from_secs(LAUNCH_PROBE_TIMEOUT_SECS),
@@ -298,7 +313,7 @@ impl Backend {
                 probe.message
             )));
         }
-        let client_id = self
+        let matched_client = self
             .registry
             .list_client_installations()
             .ok()
@@ -306,11 +321,16 @@ impl Backend {
                 clients
                     .into_iter()
                     .find(|client| client.executable_path.eq_ignore_ascii_case(path))
-                    .map(|client| client.id)
             });
+        let client_installation_id = matched_client.as_ref().map(|client| client.id.clone());
+        let play_client = matched_client
+            .as_ref()
+            .map(PlayClientInfo::from_client)
+            .unwrap_or_else(|| PlayClientInfo::from_unknown_path(path));
         self.monitor_client_exit(
             path.to_string(),
-            client_id,
+            client_installation_id,
+            play_client,
             probe.status == crate::registry::LaunchProbeStatus::Verified,
         );
         Ok(())
@@ -331,6 +351,14 @@ impl Backend {
         if !verified.compatibility.can_launch {
             return Err(ManagerError::Internal(
                 "default client is not compatible with this machine".to_string(),
+            ));
+        }
+        if self
+            .is_client_running(Path::new(&verified.executable_path))
+            .unwrap_or(false)
+        {
+            return Err(ManagerError::Internal(
+                "客户端已在运行中，无需重复启动。".to_string(),
             ));
         }
         let probe = crate::process::launch_prevalidated_with_probe(
@@ -357,50 +385,10 @@ impl Backend {
         self.monitor_client_exit(
             verified.executable_path.clone(),
             Some(client.id.clone()),
+            PlayClientInfo::from_client(&client),
             probe.status == crate::registry::LaunchProbeStatus::Verified,
         );
         Ok(verified)
-    }
-
-    /// 后台等待被启动的客户端退出，并通知 UI 刷新状态。
-    fn monitor_client_exit(
-        &self,
-        executable_path: String,
-        client_installation_id: Option<String>,
-        observed_on_launch: bool,
-    ) {
-        let events = self.events.clone();
-        tokio::spawn(async move {
-            let path = std::path::PathBuf::from(&executable_path);
-            let mut observed = observed_on_launch;
-            if !observed {
-                for _ in 0..MONITOR_STARTUP_MAX_POLLS {
-                    match crate::process::is_client_running(&path) {
-                        Ok(true) => {
-                            observed = true;
-                            break;
-                        }
-                        Ok(false) => {}
-                        Err(_) => return,
-                    }
-                    tokio::time::sleep(Duration::from_millis(MONITOR_STARTUP_POLL_INTERVAL_MS))
-                        .await;
-                }
-            }
-            if !observed {
-                return;
-            }
-            loop {
-                tokio::time::sleep(Duration::from_secs(MONITOR_RUNNING_POLL_INTERVAL_SECS)).await;
-                match crate::process::is_client_running(&path) {
-                    Ok(false) | Err(_) => break,
-                    Ok(true) => {}
-                }
-            }
-            events.emit(AppEvent::ClientExited {
-                client_installation_id,
-            });
-        });
     }
 
     /// 加载并校验自维护 manifest。
@@ -550,6 +538,12 @@ fn merge_existing_client_state(client: &mut ClientInstallation, existing: &Clien
     if existing.manager_owned {
         client.manager_owned = true;
         client.install_source = existing.install_source.clone();
+    }
+    if existing.profile_mode == crate::models::ClientProfileMode::Isolated {
+        client.profile_mode = crate::models::ClientProfileMode::Isolated;
+    }
+    if existing.update_policy == crate::models::ClientUpdatePolicy::Notify {
+        client.update_policy = crate::models::ClientUpdatePolicy::Notify;
     }
     if existing.compatibility.launch_verified {
         client.compatibility.launch_verified = true;

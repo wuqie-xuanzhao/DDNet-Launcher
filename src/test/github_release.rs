@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use super::{
-    build_update_asset, nightly_version_from_published_at, normalize_release_version,
-    parse_expanded_assets_digests, parse_github_sha256_digest, select_release_asset,
-    GitHubReleaseAsset, GitHubReleaseCheck, GitHubReleaseResponse, ReleaseAssetSelection,
-    ReleaseSelection,
+    build_update_asset, github_http_error_message, nightly_version_from_published_at,
+    normalize_release_version, parse_expanded_assets_digests, parse_github_sha256_digest,
+    select_release_asset, GitHubHttpFailure, GitHubReleaseAsset, GitHubReleaseCheck,
+    GitHubReleaseResponse, ReleaseAssetSelection, ReleaseSelection,
 };
 
 #[test]
@@ -220,4 +220,49 @@ fn nightly_version_from_published_at_rejects_non_date_format() {
         nightly_version_from_published_at("2026-13-45T00:00:00Z"),
         "nightly-2026-13-45"
     );
+}
+
+#[test]
+fn github_rate_limit_message_reports_reset_wait() {
+    let failure = GitHubHttpFailure {
+        status: 403,
+        rate_limit_remaining: Some("0"),
+        reset_unix: Some(1_000 + 819),
+        retry_after_secs: None,
+        body: r#"{"message":"API rate limit exceeded"}"#,
+    };
+    let message = github_http_error_message(failure, 1_000);
+    assert!(message.contains("GitHub API 限流（HTTP 403）"));
+    assert!(message.contains("未认证配额"));
+    assert!(message.contains("约 14 分钟后重置"));
+    assert!(message.contains("GITHUB_TOKEN"));
+}
+
+#[test]
+fn github_rate_limit_message_handles_retry_after_without_reset() {
+    let failure = GitHubHttpFailure {
+        status: 429,
+        rate_limit_remaining: None,
+        reset_unix: None,
+        retry_after_secs: Some(61),
+        body: "",
+    };
+    let message = github_http_error_message(failure, 1_000);
+    assert!(message.contains("GitHub API 限流（HTTP 429）"));
+    assert!(message.contains("约 2 分钟后重置"));
+}
+
+#[test]
+fn github_non_rate_limit_error_keeps_status_and_body_summary() {
+    let failure = GitHubHttpFailure {
+        status: 404,
+        rate_limit_remaining: Some("42"),
+        reset_unix: None,
+        retry_after_secs: None,
+        body: "{\"message\":\"Not Found\"}",
+    };
+    let message = github_http_error_message(failure, 1_000);
+    assert!(message.contains("GitHub API 请求失败（HTTP 404）"));
+    assert!(message.contains("Not Found"));
+    assert!(!message.contains("GITHUB_TOKEN"));
 }

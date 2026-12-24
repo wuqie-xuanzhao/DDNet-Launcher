@@ -77,3 +77,19 @@ fn resolve_launch_target_accepts_complete_client_directory() {
     assert_eq!(target.executable_path, executable_path);
     assert_eq!(target.working_dir, install_dir);
 }
+
+#[test]
+fn resolve_launch_target_accepts_teeworlds_directory() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let install_dir = temp_dir.path().join("Teeworlds");
+    fs::create_dir(&install_dir).expect("测试安装目录应创建成功");
+    let executable_path = install_dir.join("teeworlds.exe");
+    fs::write(&executable_path, b"").expect("测试可执行文件应写入成功");
+    fs::write(install_dir.join("storage.cfg"), b"").expect("测试 storage.cfg 应写入成功");
+    fs::create_dir(install_dir.join("data")).expect("测试 data 目录应创建成功");
+
+    let target = super::resolve_launch_target(&executable_path).expect("官方 Teeworlds 应可启动");
+
+    assert_eq!(target.executable_path, executable_path);
+    assert_eq!(target.working_dir, install_dir);
+}

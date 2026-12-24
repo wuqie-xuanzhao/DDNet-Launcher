@@ -12,20 +12,12 @@ mod platform {
     use nsh_platform_windows::windows::{
         core::BOOL,
         Win32::{
-            Foundation::{HWND, LPARAM, RECT},
-            Graphics::{
-                Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO},
-                Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
-            },
+            Foundation::{HWND, LPARAM},
             System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
-            UI::{
-                HiDpi::GetDpiForWindow,
-                WindowsAndMessaging::{
-                    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowPlacement,
-                    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-                    IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_MINIMIZE,
-                    SW_RESTORE, SW_SHOW, WINDOWPLACEMENT,
-                },
+            UI::WindowsAndMessaging::{
+                BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
+                GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+                ShowWindow, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
             },
         },
     };
@@ -164,14 +156,6 @@ mod platform {
         unsafe { !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
     }
 
-    /// 主窗口当前是否处于最小化状态。
-    pub(crate) fn main_window_iconic() -> bool {
-        find_main_window().is_some_and(|hwnd| {
-            // SAFETY: hwnd 为当前进程主窗口；IsIconic 只查询最小化状态。
-            unsafe { IsIconic(hwnd).as_bool() }
-        })
-    }
-
     /// 把主窗口最小化到任务栏（已由界面播放完收起动画后调用）。
     pub(crate) fn minimize_main_window() {
         if let Some(hwnd) = find_main_window() {
@@ -180,84 +164,6 @@ mod platform {
                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
             }
         }
-    }
-
-    /// 计算窗口内容收缩到托盘图标时相对于窗口中心的逻辑位移。
-    pub(crate) fn motion_target_offset() -> Option<(f32, f32)> {
-        let hwnd = find_main_window()?;
-        let mut rect = RECT::default();
-        // SAFETY: rect 是有效的栈上输出；GetWindowRect 只查询窗口矩形。
-        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-            return None;
-        }
-        // 最小化时 GetWindowRect 返回任务栏按钮坐标，恢复动画应使用窗口还原后的正常位置。
-        // SAFETY: hwnd 为有效主窗口；IsIconic 只查询状态。
-        if unsafe { IsIconic(hwnd).as_bool() } {
-            let mut placement = WINDOWPLACEMENT {
-                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: placement 已设置 length；GetWindowPlacement 只写入该结构。
-            if unsafe { GetWindowPlacement(hwnd, &mut placement) }.is_ok() {
-                rect = placement.rcNormalPosition;
-            }
-        }
-        // SAFETY: MonitorFromWindow 只按窗口查询其所在显示器。
-        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            rcMonitor: RECT::default(),
-            rcWork: RECT::default(),
-            dwFlags: 0,
-        };
-        // SAFETY: info 的 cbSize 已初始化；GetMonitorInfoW 只写入该结构。
-        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-            return None;
-        }
-        // SAFETY: GetDpiForWindow 只查询指定窗口的 DPI；失败时按 96 DPI 处理。
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
-        let work = info.rcWork;
-        let bounds = info.rcMonitor;
-        let center_x = (rect.left + rect.right) / 2;
-        let (target_x, target_y) = match crate::ui::tray::tray_icon_point() {
-            Some((x, y))
-                if x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom =>
-            {
-                (x, y)
-            }
-            _ => (
-                work.right - (26.0 * scale) as i32,
-                work.bottom - (8.0 * scale) as i32,
-            ),
-        };
-        let center_y = (rect.top + rect.bottom) / 2;
-        Some((
-            (target_x - center_x) as f32 / scale,
-            (target_y - center_y) as f32 / scale,
-        ))
-    }
-
-    /// 按显示器实际刷新率给出动画帧率，顶满刷新周期运行。
-    pub(crate) fn animation_frame_rate() -> Option<f32> {
-        let mut info = DWM_TIMING_INFO {
-            cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: info 已设置 cbSize；DwmGetCompositionTimingInfo 只写入该结构。
-        if unsafe { DwmGetCompositionTimingInfo(Default::default(), &mut info) }.is_err() {
-            return None;
-        }
-        let numerator = info.rateRefresh.uiNumerator;
-        let denominator = info.rateRefresh.uiDenominator;
-        if numerator == 0 || denominator == 0 {
-            return None;
-        }
-        let refresh = numerator as f32 / denominator as f32;
-        if refresh <= 1.0 {
-            return None;
-        }
-        Some(refresh)
     }
 
     /// 从最小化/托盘恢复并前置主窗口。
@@ -273,6 +179,13 @@ mod platform {
                 let _ = ShowWindow(hwnd, command);
                 force_foreground(hwnd);
             }
+        }
+    }
+
+    /// 将已可见的主窗口强制前置到前台（不改变显示/最小化状态）。
+    pub(crate) fn focus_main_window() {
+        if let Some(hwnd) = find_main_window() {
+            force_foreground(hwnd);
         }
     }
 
@@ -361,6 +274,8 @@ mod platform {
     }
     /// 非 Windows 平台暂无原生窗口恢复入口。
     pub(crate) fn show_main_window() {}
+    /// 非 Windows 平台暂无窗口前置入口。
+    pub(crate) fn focus_main_window() {}
     /// 非 Windows 平台暂无按标题查找窗口入口。
     pub(crate) fn find_window_raw(_title: &str) -> Option<isize> {
         None
@@ -371,40 +286,24 @@ mod platform {
     pub(crate) fn window_hidden_or_iconic() -> bool {
         false
     }
-    /// 非 Windows 平台主窗口不会最小化。
-    pub(crate) fn main_window_iconic() -> bool {
-        false
-    }
     /// 非 Windows 平台暂无窗口最小化入口。
     pub(crate) fn minimize_main_window() {}
-    /// 非 Windows 平台暂无最小化动画目标坐标。
-    pub(crate) fn motion_target_offset() -> Option<(f32, f32)> {
-        None
-    }
-    /// 非 Windows 平台不限制动画帧率。
-    pub(crate) fn animation_frame_rate() -> Option<f32> {
-        None
-    }
 }
 
-/// 窗口级动画的建议帧率。
-pub(crate) use platform::animation_frame_rate;
 /// 把指定本进程窗口置于前台。
 pub(crate) use platform::bring_window_to_front;
 /// 按标题查找当前进程顶层窗口。
 pub(crate) use platform::find_window_raw;
+/// 将已可见主窗口强制前置到前台。
+pub(crate) use platform::focus_main_window;
 /// 隐藏主窗口到系统托盘。
 pub(crate) use platform::hide_main_window;
 /// 列出同名顶层窗口句柄（含 nsh 宿主窗口），供托盘钩子安装。
 pub(crate) use platform::hook_windows_raw;
-/// 主窗口当前是否最小化。
-pub(crate) use platform::main_window_iconic;
 /// 返回主窗口的原始句柄值。
 pub(crate) use platform::main_window_raw;
 /// 把主窗口最小化到任务栏。
 pub(crate) use platform::minimize_main_window;
-/// 计算最小化/恢复动画的目标位移。
-pub(crate) use platform::motion_target_offset;
 /// 从最小化恢复并前置主窗口。
 pub(crate) use platform::show_main_window;
 /// 主窗口当前是否隐藏或最小化。

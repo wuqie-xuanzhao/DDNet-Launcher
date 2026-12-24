@@ -3,13 +3,112 @@ use crate::error::ManagerError;
 use crate::models::{NetworkRouteConfig, UpdateAsset};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const GITHUB_API_BASE: &str = "https://api.github.com/repos";
 
 /// 返回带当前包版本号的 User-Agent 字符串。
 fn user_agent() -> String {
     format!("DDNet-Launcher/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// 构造 GitHub API GET 请求；检测到环境变量 Token 时附带认证以提升配额。
+fn github_api_get(client: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
+    let request = client
+        .get(url)
+        .header("Accept", "application/vnd.github+json");
+    match std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+        Ok(token) if !token.trim().is_empty() => request.bearer_auth(token.trim()),
+        _ => request,
+    }
+}
+
+/// 校验 GitHub API 响应状态；非 2xx 时构造限流或 HTTP 错误提示。
+async fn ensure_github_success(
+    response: reqwest::Response,
+) -> Result<reqwest::Response, ManagerError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    let remaining = header("x-ratelimit-remaining");
+    let reset_unix = header("x-ratelimit-reset").and_then(|value| value.parse::<u64>().ok());
+    let retry_after = header("retry-after").and_then(|value| value.parse::<u64>().ok());
+    let body = response.text().await.unwrap_or_default();
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    Err(ManagerError::ManifestUnreachable(
+        github_http_error_message(
+            GitHubHttpFailure {
+                status: status.as_u16(),
+                rate_limit_remaining: remaining.as_deref(),
+                reset_unix,
+                retry_after_secs: retry_after,
+                body: &body,
+            },
+            now_unix,
+        ),
+    ))
+}
+
+/// GitHub API 非 2xx 响应摘要。
+struct GitHubHttpFailure<'a> {
+    status: u16,
+    rate_limit_remaining: Option<&'a str>,
+    reset_unix: Option<u64>,
+    retry_after_secs: Option<u64>,
+    body: &'a str,
+}
+
+/// 根据 HTTP 状态和 GitHub 响应头生成可读错误文案。
+fn github_http_error_message(failure: GitHubHttpFailure<'_>, now_unix: u64) -> String {
+    let GitHubHttpFailure {
+        status,
+        rate_limit_remaining,
+        reset_unix,
+        retry_after_secs,
+        body,
+    } = failure;
+    let body_lower = body.to_ascii_lowercase();
+    let rate_limited = status == 429
+        || rate_limit_remaining == Some("0")
+        || retry_after_secs.is_some_and(|_| status == 403 || status == 429)
+        || body_lower.contains("rate limit")
+        || body_lower.contains("secondary rate");
+    if rate_limited {
+        let wait_secs = reset_unix
+            .and_then(|reset| reset.checked_sub(now_unix))
+            .or(retry_after_secs);
+        let wait_hint = match wait_secs {
+            Some(secs) if secs > 0 => format!("，约 {} 分钟后重置", secs.div_ceil(60)),
+            _ => String::new(),
+        };
+        let quota = if rate_limit_remaining == Some("0") {
+            "未认证配额（每小时 60 次）已用尽"
+        } else {
+            "请求频率受限"
+        };
+        return format!(
+            "GitHub API 限流（HTTP {status}）：{quota}{wait_hint}。可稍后重试，或设置环境变量 GITHUB_TOKEN 提高配额。"
+        );
+    }
+    let summary = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let suffix = if summary.is_empty() {
+        String::new()
+    } else {
+        let short: String = summary.chars().take(120).collect();
+        format!("：{short}")
+    };
+    format!("GitHub API 请求失败（HTTP {status}）{suffix}")
 }
 
 /// 表示 GitHub API 返回的 Release 数据结构。
@@ -88,18 +187,54 @@ pub async fn fetch_latest_github_release(
         true,
     )?;
 
-    let response = client
-        .get(&url)
+    let response = github_api_get(&client, &url)
         .send()
         .await
-        .and_then(|response| response.error_for_status())
         .map_err(|error| {
             ManagerError::ManifestUnreachable(format!("failed to fetch GitHub release: {error}"))
-        })?
+        })?;
+    let response = ensure_github_success(response).await?;
+    let response = response
         .json::<GitHubReleaseResponse>()
         .await
         .map_err(|error| {
             ManagerError::Internal(format!("failed to parse GitHub release: {error}"))
+        })?;
+
+    Ok(response)
+}
+
+/// 从 GitHub 分页接口拉取 release 列表（含历史版本与 prerelease）。
+///
+/// 单次请求最多 100 条，足以覆盖官方 Teeworlds 的发布历史；未认证请求受限流约束，
+/// 调用方应缓存结果，避免每次打开版本列表都重新请求。
+pub async fn fetch_github_releases(
+    owner: &str,
+    repo: &str,
+    route: Option<&NetworkRouteConfig>,
+) -> Result<Vec<GitHubReleaseResponse>, ManagerError> {
+    let url = format!("{GITHUB_API_BASE}/{owner}/{repo}/releases?per_page=100");
+    let client = crate::network_route::build_routed_client(
+        route,
+        Some(Duration::from_secs(15)),
+        Some(&user_agent()),
+        true,
+    )?;
+
+    let response = github_api_get(&client, &url)
+        .send()
+        .await
+        .map_err(|error| {
+            ManagerError::ManifestUnreachable(format!(
+                "failed to fetch GitHub release list: {error}"
+            ))
+        })?;
+    let response = ensure_github_success(response).await?;
+    let response = response
+        .json::<Vec<GitHubReleaseResponse>>()
+        .await
+        .map_err(|error| {
+            ManagerError::Internal(format!("failed to parse GitHub release list: {error}"))
         })?;
 
     Ok(response)
@@ -123,16 +258,16 @@ pub async fn fetch_github_release_by_tag(
         true,
     )?;
 
-    let response = client
-        .get(&url)
+    let response = github_api_get(&client, &url)
         .send()
         .await
-        .and_then(|response| response.error_for_status())
         .map_err(|error| {
             ManagerError::ManifestUnreachable(format!(
                 "failed to fetch GitHub release by tag: {error}"
             ))
-        })?
+        })?;
+    let response = ensure_github_success(response).await?;
+    let response = response
         .json::<GitHubReleaseResponse>()
         .await
         .map_err(|error| {
@@ -379,14 +514,11 @@ async fn fetch_expanded_assets_digests(
         true,
     )?;
 
-    let html = client
-        .get(&url)
-        .send()
-        .await
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| {
-            ManagerError::ManifestUnreachable(format!("failed to fetch expanded-assets: {error}"))
-        })?
+    let html = client.get(&url).send().await.map_err(|error| {
+        ManagerError::ManifestUnreachable(format!("failed to fetch expanded-assets: {error}"))
+    })?;
+    let html = ensure_github_success(html)
+        .await?
         .text()
         .await
         .map_err(|error| {
