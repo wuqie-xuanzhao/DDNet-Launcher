@@ -440,23 +440,40 @@ impl Backend {
     }
 
     /// 检查客户端更新。
+    ///
+    /// 官方 DDNet / Teeworlds 在未显式启用高级 manifest 时走官方版本索引，
+    /// 其余客户端继续走 catalog / manifest 更新源。
     pub async fn check_client_update(
         &self,
         request: CheckClientUpdateRequest,
     ) -> Result<ClientUpdateCheck, ManagerError> {
+        let installations = self.registry.list_client_installations()?;
+        let selected = request
+            .client_installation_id
+            .as_deref()
+            .and_then(|id| installations.iter().find(|client| client.id == id))
+            .or_else(|| {
+                installations.iter().find(|client| {
+                    crate::client_catalog::normalize_client_id(&client.client_id)
+                        == crate::client_catalog::normalize_client_id(&request.client_id)
+                        && client.is_default
+                })
+            });
+        let current_version = selected.and_then(|client| client.version.clone());
+        if !request.use_manifest_source
+            && crate::official_releases::supports_official_version_history(&request.client_id)
+        {
+            let releases = self.list_official_releases(&request.client_id).await?;
+            return Ok(versions::official_update_check(
+                &request.client_id,
+                &request.channel,
+                current_version.as_deref(),
+                &releases,
+            ));
+        }
         if download::request_requires_manifest_url(&request) {
             download::required_manifest_url(request.manifest_url.as_deref())?;
         }
-        let current_version = self
-            .registry
-            .list_client_installations()?
-            .into_iter()
-            .find(|client| {
-                crate::client_catalog::normalize_client_id(&client.client_id)
-                    == crate::client_catalog::normalize_client_id(&request.client_id)
-                    && client.is_default
-            })
-            .and_then(|client| client.version);
         crate::update_source::check_client_update(&request, current_version, Some(&self.cache_dir))
             .await
     }

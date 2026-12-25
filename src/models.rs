@@ -445,6 +445,9 @@ impl ClientUpdateCheck {
 pub struct CheckClientUpdateRequest {
     /// 客户端类型标识。
     pub client_id: String,
+    /// 选中的客户端安装记录 ID；为空时回退到同客户端类型的默认实例。
+    #[serde(default)]
+    pub client_installation_id: Option<String>,
     /// 发布渠道标识。
     pub channel: String,
     /// 项目自维护 manifest 地址；为空时后端会拒绝请求。

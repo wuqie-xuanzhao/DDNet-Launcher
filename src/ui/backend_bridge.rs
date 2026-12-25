@@ -128,6 +128,8 @@ pub(crate) enum BackendRequest {
         client_id: String,
         /// 目标版本号。
         version: String,
+        /// 安装完成后是否切换为默认实例（更新当前默认实例时使用）。
+        activate: bool,
     },
     /// 检查启动器自身更新。
     CheckAppUpdate,
@@ -743,14 +745,25 @@ fn dispatch(
                 );
             });
         }
-        BackendRequest::InstallOfficialRelease { client_id, version } => {
+        BackendRequest::InstallOfficialRelease {
+            client_id,
+            version,
+            activate,
+        } => {
             let backend = backend.clone();
             let out = out.clone();
             runtime.spawn(async move {
-                let result = backend
-                    .install_official_release(&client_id, &version)
-                    .await
-                    .map_err(|error| error_text(&error));
+                let result = async {
+                    let installed = backend
+                        .install_official_release(&client_id, &version)
+                        .await?;
+                    if activate && !installed.is_default {
+                        backend.set_default_client(&installed.id)?;
+                    }
+                    Ok(installed)
+                }
+                .await
+                .map_err(|error: crate::error::ManagerError| error_text(&error));
                 let installed = result.is_ok();
                 send(
                     &out,

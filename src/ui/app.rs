@@ -293,6 +293,7 @@ fn maybe_auto_check_update(ctx: &UiCtx) {
         request_id,
         request: CheckClientUpdateRequest {
             client_id: client.client_id.clone(),
+            client_installation_id: Some(client.id.clone()),
             channel: "stable".to_string(),
             manifest_url: if launcher.manifest_url.trim().is_empty() {
                 None

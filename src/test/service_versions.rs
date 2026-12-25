@@ -1,8 +1,9 @@
 use super::{
-    filter_releases_for_platform, read_release_cache, release_cache_is_fresh, release_cache_path,
-    resolve_asset_sha256, validate_version_component, write_release_cache, OfficialReleaseCache,
-    RELEASE_CACHE_TTL_SECS,
+    filter_releases_for_platform, official_update_check, read_release_cache,
+    release_cache_is_fresh, release_cache_path, resolve_asset_sha256, validate_version_component,
+    write_release_cache, OfficialReleaseCache, RELEASE_CACHE_TTL_SECS,
 };
+use crate::models::{UpdateAction, UpdateCheckReason, UpdateSourceKind};
 use crate::official_releases::{current_platform_id, OfficialRelease, OfficialReleaseAsset};
 use crate::service::Backend;
 use std::time::{SystemTime, UNIX_EPOCH};

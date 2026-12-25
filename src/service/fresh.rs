@@ -4,7 +4,7 @@ use super::events::{AppEvent, EventBus, OfficialInstallProgress, PrepareProgress
 use super::Backend;
 use crate::download::verify::VerifyProgressSink;
 use crate::error::ManagerError;
-use crate::models::ClientInstallation;
+use crate::models::{ClientInstallation, InstallHistoryRecord, InstallHistoryStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -535,7 +535,48 @@ async fn finalize_package(
         }
         return Err(error);
     }
+    if let Ok(client) = &registered {
+        if matches!(context.progress_mode, InstallProgressMode::Official { .. }) {
+            if let Err(error) = record_official_install_history(context.backend, package, client) {
+                eprintln!("failed to record official install history: {error}");
+            }
+        }
+    }
     registered
+}
+
+/// 记录一次官方历史版本安装，供更新页的安装历史展示与版本回切使用。
+fn record_official_install_history(
+    backend: &Backend,
+    package: &InstallPackage,
+    client: &ClientInstallation,
+) -> Result<(), ManagerError> {
+    let now = time::OffsetDateTime::now_utc();
+    let completed_at = now
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok();
+    backend
+        .registry
+        .record_install_history(&InstallHistoryRecord {
+            id: format!(
+                "official-{}-{}-{}",
+                package.client_id,
+                package.version,
+                now.unix_timestamp_nanos()
+            ),
+            job_id: format!("official-{}", client.id),
+            client_installation_id: client.id.clone(),
+            client_id: package.client_id.clone(),
+            version: package.version.clone(),
+            asset_url: package.asset_url.clone(),
+            package_kind: crate::download::package_kind_for_asset_url(&package.asset_url)
+                .as_str()
+                .to_string(),
+            status: InstallHistoryStatus::Completed,
+            rollback_path: None,
+            error: None,
+            completed_at,
+        })
 }
 
 /// 校验安装结果并写入注册表；新下载客户端强制带上版本与来源标记。

@@ -30,6 +30,7 @@ fn current_platform_uses_runtime_constants_without_empty_result() {
 async fn check_client_update_returns_client_not_in_catalog_for_unknown_client() {
     let request = CheckClientUpdateRequest {
         client_id: "unknown-client".to_string(),
+        client_installation_id: None,
         channel: "stable".to_string(),
         manifest_url: None,
         platform: Some("windows-x86_64".to_string()),

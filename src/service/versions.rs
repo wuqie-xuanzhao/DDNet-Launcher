@@ -3,7 +3,10 @@
 use super::fresh::{install_resolved_package, InstallPackage, InstallProgressMode};
 use super::Backend;
 use crate::error::ManagerError;
-use crate::models::{ClientHealth, ClientInstallation};
+use crate::models::{
+    ClientHealth, ClientInstallation, ClientUpdateCheck, UpdateAction, UpdateAsset,
+    UpdateCheckReason, UpdateSourceKind,
+};
 use crate::official_releases::{
     current_platform_id, fetch_official_asset_size, fetch_official_releases, select_release_asset,
     supports_official_version_history, OfficialRelease, OfficialReleaseAsset,
@@ -166,6 +169,125 @@ impl Backend {
                     && client.health == ClientHealth::Ok
             }))
     }
+}
+
+/// 从官方版本索引构造更新检查结果。
+///
+/// 稳定渠道优先选择非预发布版本；夜间渠道优先选择预发布版本，没有时回退到最新一条。
+/// 当前版本缺失时按需要更新处理，与通用更新检查语义一致。
+pub(super) fn official_update_check(
+    client_id: &str,
+    channel: &str,
+    current_version: Option<&str>,
+    releases: &[OfficialRelease],
+) -> ClientUpdateCheck {
+    let normalized = crate::client_catalog::normalize_client_id(client_id);
+    let source_kind = if normalized == crate::official_releases::DDNET_CLIENT_ID {
+        UpdateSourceKind::DdnetOfficial
+    } else {
+        UpdateSourceKind::GithubRelease
+    };
+    let selected = select_official_update_release(releases, channel);
+    let Some(release) = selected else {
+        return ClientUpdateCheck {
+            client_id: normalized.to_string(),
+            channel: channel.to_string(),
+            current_version: current_version.map(str::to_string),
+            latest_version: String::new(),
+            asset: UpdateAsset {
+                platform: current_platform_id().to_string(),
+                asset_url: String::new(),
+                sha256: String::new(),
+                size: 0,
+            },
+            needs_update: false,
+            source_kind,
+            action: UpdateAction::None,
+            action_url: None,
+            message: Some("官方版本索引中没有可用版本。".to_string()),
+            reason: UpdateCheckReason::NoReleaseForChannel,
+        };
+    };
+    let Some(asset) = release
+        .assets
+        .iter()
+        .find(|asset| asset.platform == current_platform_id())
+        .or_else(|| release.assets.first())
+    else {
+        return ClientUpdateCheck {
+            client_id: normalized.to_string(),
+            channel: channel.to_string(),
+            current_version: current_version.map(str::to_string),
+            latest_version: release.version.clone(),
+            asset: UpdateAsset {
+                platform: current_platform_id().to_string(),
+                asset_url: String::new(),
+                sha256: String::new(),
+                size: 0,
+            },
+            needs_update: false,
+            source_kind,
+            action: UpdateAction::None,
+            action_url: None,
+            message: Some("该官方版本没有当前平台可用的安装包。".to_string()),
+            reason: UpdateCheckReason::NoAssetForPlatform,
+        };
+    };
+    let needs_update = crate::version::is_update_needed(current_version, &release.version);
+    ClientUpdateCheck {
+        client_id: normalized.to_string(),
+        channel: channel.to_string(),
+        current_version: current_version.map(str::to_string),
+        latest_version: release.version.clone(),
+        asset: UpdateAsset {
+            platform: asset.platform.clone(),
+            asset_url: asset.asset_url.clone(),
+            sha256: asset.sha256.clone().unwrap_or_default(),
+            size: asset.size.unwrap_or(0),
+        },
+        needs_update,
+        source_kind,
+        action: if needs_update {
+            UpdateAction::Download
+        } else {
+            UpdateAction::None
+        },
+        action_url: None,
+        message: Some("来自官方版本索引。".to_string()),
+        reason: UpdateCheckReason::None,
+    }
+}
+
+/// 按渠道选出最新官方版本，不依赖上游返回顺序。
+fn select_official_update_release<'a>(
+    releases: &'a [OfficialRelease],
+    channel: &str,
+) -> Option<&'a OfficialRelease> {
+    let prefer_prerelease = channel == "nightly";
+    let mut preferred = releases
+        .iter()
+        .filter(|release| release.prerelease == prefer_prerelease);
+    let mut best = preferred.next();
+    for release in preferred {
+        if best.is_none_or(|current| {
+            crate::version::is_update_needed(Some(&current.version), &release.version)
+        }) {
+            best = Some(release);
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    let mut fallback = releases.iter();
+    let mut best = fallback.next();
+    for release in fallback {
+        if best.is_none_or(|current| {
+            crate::version::is_update_needed(Some(&current.version), &release.version)
+        }) {
+            best = Some(release);
+        }
+    }
+    best
 }
 
 /// 生成指定官方客户端的版本索引缓存路径。

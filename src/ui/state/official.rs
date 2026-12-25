@@ -162,6 +162,19 @@ impl UiCtx {
 
     /// 安装指定官方历史版本到受管实例目录。
     pub fn install_official_release(&self, version: &str) {
+        self.install_official_release_with_activation(version, false);
+    }
+
+    /// 安装官方更新；若当前选中实例是默认实例，则安装后切换为默认。
+    pub fn install_official_release_as_update(&self, version: &str) {
+        let activate = self
+            .selected_updates_client()
+            .is_some_and(|client| client.is_default);
+        self.install_official_release_with_activation(version, activate);
+    }
+
+    /// 安装指定官方版本，并可选在完成后切换为默认实例。
+    pub fn install_official_release_with_activation(&self, version: &str, activate: bool) {
         if self.official_loading.get_untracked().is_some() {
             self.notify(ToastTone::Info, "正在获取版本列表，请稍候。".to_string());
             return;
@@ -188,6 +201,10 @@ impl UiCtx {
         self.official_progress.set(None);
         self.official_installing
             .set(Some((client_id.clone(), version.clone())));
-        self.request(BackendRequest::InstallOfficialRelease { client_id, version });
+        self.request(BackendRequest::InstallOfficialRelease {
+            client_id,
+            version,
+            activate,
+        });
     }
 }

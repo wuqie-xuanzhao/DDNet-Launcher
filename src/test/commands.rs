@@ -197,6 +197,7 @@ fn local_smoke_result_temp_path_stays_next_to_result_file() {
 fn manifest_url_is_optional_for_catalog_update_sources() {
     let request = CheckClientUpdateRequest {
         client_id: "qmclient".to_string(),
+        client_installation_id: None,
         channel: "stable".to_string(),
         manifest_url: None,
         platform: Some("windows-x86_64".to_string()),
@@ -211,6 +212,7 @@ fn manifest_url_is_optional_for_catalog_update_sources() {
 fn manifest_url_is_required_for_advanced_manifest_source() {
     let request = CheckClientUpdateRequest {
         client_id: "qmclient".to_string(),
+        client_installation_id: None,
         channel: "stable".to_string(),
         manifest_url: None,
         platform: Some("windows-x86_64".to_string()),

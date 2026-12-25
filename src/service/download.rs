@@ -219,6 +219,7 @@ impl Backend {
             })?;
         let update_request = CheckClientUpdateRequest {
             client_id: client.client_id.clone(),
+            client_installation_id: Some(client.id.clone()),
             channel: request.channel,
             manifest_url: request.manifest_url,
             platform: request.platform,

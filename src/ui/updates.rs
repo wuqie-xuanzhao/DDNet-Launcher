@@ -35,7 +35,7 @@ pub(super) fn updates_content(ctx: &UiCtx) -> View {
         .child(update_check_panel(ctx, selected))
         .child(official::official_versions_panel(ctx, selected))
         .child(download_panel(ctx, &snapshot, selected_id))
-        .child(history_panel(ctx, &snapshot, selected_id))
+        .child(history_panel(ctx, &snapshot, selected))
 }
 
 fn update_check_panel(ctx: &UiCtx, selected: Option<&ClientInstallation>) -> View {
@@ -214,6 +214,7 @@ fn start_client_update_check(ctx: &UiCtx, client: &ClientInstallation, channel: 
         request_id,
         request: CheckClientUpdateRequest {
             client_id: client.client_id.clone(),
+            client_installation_id: Some(client.id.clone()),
             channel: channel.to_string(),
             manifest_url: if launcher.manifest_url.trim().is_empty() {
                 None
@@ -258,7 +259,11 @@ fn update_result_view(
                     .items_center()
                     .gap_2()
                     .child(t_section(format!("最新版本 {latest_text}")))
-                    .child(badge(source_label(check.source_kind), TEXT_SOFT, PANEL_ALT))
+                    .child(badge(
+                        source_label(check.source_kind.clone()),
+                        TEXT_SOFT,
+                        PANEL_ALT,
+                    ))
                     .child(badge_view)
                     .into_element(),
             );
@@ -286,21 +291,29 @@ fn update_result_view(
                     buttons.push(if ctx.download_starting.get() {
                         btn_secondary_disabled(text("正在准备下载…")).into_element()
                     } else {
-                        btn_primary(text("下载更新"), move || {
-                            start_download_request(&ctx_download, &client_id, &channel);
-                        })
-                        .into_element()
-                    });
-                    content.push(
-                        t_dim(
-                            format!(
-                                "资产大小 {} · 下载完成后会校验 sha256，通过后再允许安装。",
-                                format_bytes(check.asset.size)
-                            ),
-                            11.0,
-                        )
-                        .into_element(),
                     );
+                        let ctx_download = ctx.clone();
+                        let client_id = client.id.clone();
+                        let channel = check.channel.clone();
+                        buttons.push(if ctx.download_starting.get() {
+                            btn_secondary_disabled(text("正在准备下载…")).into_element()
+                        } else {
+                            btn_primary(text("下载更新"), move || {
+                                start_download_request(&ctx_download, &client_id, &channel);
+                            })
+                            .into_element()
+                        });
+                        content.push(
+                            t_dim(
+                                format!(
+                                    "资产大小 {} · 下载完成后会校验 sha256，通过后再允许安装。",
+                                    format_bytes(check.asset.size)
+                                ),
+                                11.0,
+                            )
+                            .into_element(),
+                        );
+                    }
                 }
                 UpdateAction::OpenUrl => {
                     if let Some(url) = check.action_url.clone() {
@@ -762,13 +775,24 @@ fn recovery_row(ctx: &UiCtx, recovery: &DownloadJobRecovery) -> View {
     )
 }
 
-fn history_panel(ctx: &UiCtx, snapshot: &AppSnapshot, client_id: Option<&str>) -> View {
+fn history_panel(
+    ctx: &UiCtx,
+    snapshot: &AppSnapshot,
+    selected: Option<&ClientInstallation>,
+) -> View {
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(t_section("安装历史").into_element());
     let records: Vec<&InstallHistoryRecord> = snapshot
         .history
         .iter()
-        .filter(|record| client_id.is_some_and(|id| record.client_installation_id == id))
+        .filter(|record| match selected {
+            Some(client) if official_family => {
+                crate::client_catalog::normalize_client_id(&record.client_id)
+                    == crate::client_catalog::normalize_client_id(&client.client_id)
+            }
+            Some(client) => record.client_installation_id == client.id,
+            None => false,
+        })
         .take(8)
         .collect();
     if records.is_empty() {
@@ -793,17 +817,28 @@ fn history_panel(ctx: &UiCtx, snapshot: &AppSnapshot, client_id: Option<&str>) -
 
 fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
     let ctx_rollback = ctx.clone();
+    let ctx_switch = ctx.clone();
+    let snapshot = ctx.snapshot.get_untracked();
+    let target_client = snapshot
+        .clients
+        .iter()
+        .find(|client| client.id == record.client_installation_id)
+        .cloned();
     let can_rollback = record.status == InstallHistoryStatus::Completed
-        && ctx
-            .snapshot
-            .get_untracked()
-            .clients
-            .iter()
-            .any(|client| client.id == record.client_installation_id)
+        && target_client.is_some()
         && record
             .rollback_path
             .as_deref()
             .is_some_and(|path| std::path::Path::new(path).exists());
+    let switch_target = target_client
+        .as_ref()
+        .filter(|client| {
+            record.status == InstallHistoryStatus::Completed
+                && !client.is_default
+                && client.health == crate::models::ClientHealth::Ok
+                && client.compatibility.can_launch
+        })
+        .map(|client| client.id.clone());
     panel()
         .w_full()
         .bg(TINT_07)
@@ -845,6 +880,13 @@ fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
                             let target = record.clone();
                             btn_quiet(text("回滚"), move || {
                                 ctx_rollback.confirm_rollback.set(Some(target.clone()));
+                            })
+                            .into_element()
+                        } else if let Some(target_id) = switch_target {
+                            btn_quiet(text("切回此版本"), move || {
+                                ctx_switch.request(BackendRequest::SetDefaultClient {
+                                    id: target_id.clone(),
+                                });
                             })
                             .into_element()
                         } else {
