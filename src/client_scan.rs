@@ -77,7 +77,6 @@ pub fn validate_client_dir(path: &Path) -> Result<ClientInstallation, ManagerErr
         manager_owned: false,
         profile_mode: ClientProfileMode::Shared,
         update_policy: ClientUpdatePolicy::External,
-        config_profile_id: None,
         compatibility: detect_client_compatibility(&executable_path),
         upstream_url: identity.upstream_url,
         pe_company_name: pe_info.as_ref().and_then(|v| v.company_name.clone()),

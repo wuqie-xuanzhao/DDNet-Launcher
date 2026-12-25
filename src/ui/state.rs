@@ -313,6 +313,8 @@ pub(crate) struct UiCtx {
     pub instance_picker_query: Signal<String>,
     /// 待移除的客户端。
     pub confirm_remove: Signal<Option<ClientInstallation>>,
+    /// 启动前选择配置方案的客户端实例。
+    pub launch_profile_target: Signal<Option<ClientInstallation>>,
     /// 待回滚的安装历史。
     pub confirm_rollback: Signal<Option<InstallHistoryRecord>>,
     /// 添加客户端弹窗路径输入。
@@ -432,6 +434,7 @@ impl UiCtx {
             show_instance_picker: signal(false),
             instance_picker_query: signal(String::new()),
             confirm_remove: signal(None),
+            launch_profile_target: signal(None),
             confirm_rollback: signal(None),
             add_dialog_path: signal(String::new()),
             add_dialog_name: signal(String::new()),

@@ -301,9 +301,6 @@ fn merge_scan_hit(
     if existing.update_policy == crate::models::ClientUpdatePolicy::Notify {
         to_upsert.update_policy = crate::models::ClientUpdatePolicy::Notify;
     }
-    if existing.config_profile_id.is_some() {
-        to_upsert.config_profile_id = existing.config_profile_id.clone();
-    }
     if existing.compatibility.launch_verified {
         to_upsert.compatibility.launch_verified = true;
         to_upsert.compatibility.last_launch_result =

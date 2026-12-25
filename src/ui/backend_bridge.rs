@@ -248,11 +248,11 @@ pub(crate) enum BackendRequest {
         /// 备份 ID。
         backup_id: String,
     },
-    /// 为版本实例绑定或解除默认配置账号。
-    SetClientConfigProfile {
-        /// 安装记录 ID。
-        installation_id: String,
-        /// 绑定的配置方案 ID；`None` 表示沿用当前活动账号。
+    /// 启动客户端前临时选择配置方案；不持久绑定到实例。
+    LaunchClientWithProfile {
+        /// 可执行文件路径。
+        path: String,
+        /// 启动前应用的配置方案 ID；`None` 表示沿用当前活动配置。
         profile_id: Option<String>,
     },
     /// 检查 Steam 目录第三方覆盖状态。
@@ -672,6 +672,22 @@ fn dispatch(
                     .to_string();
                 let result = backend
                     .launch_client(&path)
+                    .map(|()| display_name)
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::LaunchFinished { result });
+            });
+        }
+        BackendRequest::LaunchClientWithProfile { path, profile_id } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let display_name = Path::new(&path)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("DDNet")
+                    .to_string();
+                let result = backend
+                    .launch_client_with_profile(&path, profile_id.as_deref())
                     .map(|()| display_name)
                     .map_err(|error| error_text(&error));
                 send(&out, BackendEvent::LaunchFinished { result });

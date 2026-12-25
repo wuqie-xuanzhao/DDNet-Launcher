@@ -120,7 +120,7 @@ pub(super) fn dispatch_profile_request(
             runtime.spawn_blocking(move || {
                 let result = backend
                     .delete_config_profile(&profile_id)
-                    .map(|()| "已删除配置方案，并自动解除受管实例的默认配置绑定。".to_string())
+                    .map(|()| "已删除配置方案。".to_string())
                     .map_err(|error| error_text(&error));
                 send_profile_operation(&backend, &out, result);
             });
@@ -160,27 +160,6 @@ pub(super) fn dispatch_profile_request(
                 let result = backend
                     .restore_config_backup(&client_id, &backup_id)
                     .map(|()| "已恢复配置备份，并自动备份恢复前配置。".to_string())
-                    .map_err(|error| error_text(&error));
-                send_profile_operation(&backend, &out, result);
-            });
-            None
-        }
-        BackendRequest::SetClientConfigProfile {
-            installation_id,
-            profile_id,
-        } => {
-            let backend = backend.clone();
-            let out = out.clone();
-            runtime.spawn_blocking(move || {
-                let result = backend
-                    .set_client_config_profile(&installation_id, profile_id.as_deref())
-                    .map(|client| {
-                        if client.config_profile_id.is_some() {
-                            format!("已为 {} 绑定默认账号。", client.display_name)
-                        } else {
-                            format!("{} 已改为沿用当前账号。", client.display_name)
-                        }
-                    })
                     .map_err(|error| error_text(&error));
                 send_profile_operation(&backend, &out, result);
             });

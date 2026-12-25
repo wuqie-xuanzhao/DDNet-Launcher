@@ -312,8 +312,17 @@ impl Backend {
         crate::process::is_client_running(path)
     }
 
-    /// 启动指定客户端并在后台监控退出。
+    /// 使用当前活动共享配置启动指定客户端，并在后台监控退出。
     pub fn launch_client(&self, path: &str) -> Result<(), ManagerError> {
+        self.launch_client_with_profile(path, None)
+    }
+
+    /// 启动指定客户端；`profile_id` 非空时仅本次启动前切换到该配置方案。
+    pub fn launch_client_with_profile(
+        &self,
+        path: &str,
+        profile_id: Option<&str>,
+    ) -> Result<(), ManagerError> {
         self.ensure_storage_idle()?;
         if self.is_client_running(Path::new(path)).unwrap_or(false) {
             return Err(ManagerError::Internal(
@@ -329,9 +338,7 @@ impl Backend {
                     .into_iter()
                     .find(|client| client.executable_path.eq_ignore_ascii_case(path))
             });
-        if let Some(client) = matched_client.as_ref() {
-            self.prepare_config_profile_for_launch(Some(client))?;
-        }
+        self.prepare_config_profile_for_launch(matched_client.as_ref(), profile_id)?;
         if let Some(install_dir) = Path::new(path).parent() {
             self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())?;
         }
@@ -388,7 +395,6 @@ impl Backend {
         if let Some(install_dir) = Path::new(&verified.executable_path).parent() {
             self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())?;
         }
-        self.prepare_config_profile_for_launch(Some(&client))?;
         let probe = crate::process::launch_prevalidated_with_probe(
             &verified.executable_path,
             Duration::from_secs(LAUNCH_PROBE_TIMEOUT_SECS),
@@ -572,9 +578,6 @@ fn merge_existing_client_state(client: &mut ClientInstallation, existing: &Clien
     }
     if existing.update_policy == crate::models::ClientUpdatePolicy::Notify {
         client.update_policy = crate::models::ClientUpdatePolicy::Notify;
-    }
-    if existing.config_profile_id.is_some() {
-        client.config_profile_id = existing.config_profile_id.clone();
     }
     if existing.compatibility.launch_verified {
         client.compatibility.launch_verified = true;

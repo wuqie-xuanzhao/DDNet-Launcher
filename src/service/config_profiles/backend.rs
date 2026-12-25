@@ -99,37 +99,11 @@ impl Backend {
         self.config_profile_store()?.apply(profile_id)
     }
 
-    /// 删除非活动配置方案，并自动解除版本实例的默认配置绑定。
+    /// 删除非活动配置方案。
+    ///
+    /// 配置方案与版本实例解耦：实例不持有配置引用，删除只处理方案文件与活动状态。
     pub fn delete_config_profile(&self, profile_id: &str) -> Result<(), ManagerError> {
-        let store = self.config_profile_store()?;
-        let profile = store
-            .list_profiles()?
-            .into_iter()
-            .find(|profile| profile.id == profile_id)
-            .ok_or_else(|| ManagerError::NotFound(format!("配置方案不存在：{profile_id}")))?;
-        if profile.is_active {
-            return Err(ManagerError::Internal(
-                "当前生效的配置方案不能删除，请先切换到其它方案。".to_string(),
-            ));
-        }
-        let bound: Vec<ClientInstallation> = self
-            .registry
-            .list_client_installations()?
-            .into_iter()
-            .filter(|client| client.config_profile_id.as_deref() == Some(profile_id))
-            .collect();
-        for mut client in bound.clone() {
-            client.config_profile_id = None;
-            self.registry.upsert_client_installation(&client)?;
-        }
-        if let Err(error) = store.delete(profile_id) {
-            // 删除文件失败时恢复原绑定，避免留下不一致状态。
-            for client in bound {
-                let _ = self.registry.upsert_client_installation(&client);
-            }
-            return Err(error);
-        }
-        Ok(())
+        self.config_profile_store()?.delete(profile_id)
     }
 
     /// 列出指定客户端最近的自动配置备份。
@@ -175,61 +149,40 @@ impl Backend {
             .restore_backup(client_id, backup_id)
     }
 
-    /// 为版本实例绑定默认配置账号；`None` 表示沿用当前活动账号。
-    pub fn set_client_config_profile(
-        &self,
-        installation_id: &str,
-        profile_id: Option<&str>,
-    ) -> Result<ClientInstallation, ManagerError> {
-        let mut client = self
-            .registry
-            .client_installation_by_id(installation_id)?
-            .ok_or_else(|| {
-                ManagerError::NotFound(format!("client installation not found: {installation_id}"))
-            })?;
-        if let Some(profile_id) = profile_id {
-            let family = profile_family_for_client(&client.client_id);
-            let profile = self
-                .config_profile_store()?
-                .list_profiles()?
-                .into_iter()
-                .find(|profile| profile.id == profile_id)
-                .ok_or_else(|| ManagerError::NotFound(format!("配置账号不存在：{profile_id}")))?;
-            if profile.client_id != family {
-                return Err(ManagerError::Internal(
-                    "配置账号类型与客户端实例不匹配。".to_string(),
-                ));
-            }
-        }
-        client.config_profile_id = profile_id.map(str::to_string);
-        self.registry.upsert_client_installation(&client)?;
-        Ok(client)
-    }
-
-    /// 启动实例前应用其绑定的默认配置账号。
+    /// 启动前按调用方显式选择的配置方案切换；未选择时沿用当前活动配置。
     pub(crate) fn prepare_config_profile_for_launch(
         &self,
         installation: Option<&ClientInstallation>,
+        profile_id: Option<&str>,
     ) -> Result<(), ManagerError> {
-        let Some(profile_id) = installation.and_then(|client| client.config_profile_id.clone())
-        else {
+        let Some(profile_id) = profile_id else {
             return Ok(());
+        };
+        let Some(installation) = installation else {
+            return Err(ManagerError::Internal(
+                "无法识别待启动的客户端实例，不能应用所选配置方案。".to_string(),
+            ));
         };
         let store = self.config_profile_store()?;
         let profile = store
             .list_profiles()?
             .into_iter()
             .find(|profile| profile.id == profile_id)
-            .ok_or_else(|| ManagerError::NotFound(format!("绑定的配置账号不存在：{profile_id}")))?;
+            .ok_or_else(|| ManagerError::NotFound(format!("配置方案不存在：{profile_id}")))?;
+        if profile_family_for_client(&installation.client_id) != profile.client_id {
+            return Err(ManagerError::Internal(
+                "配置方案与客户端类型不匹配，拒绝应用。".to_string(),
+            ));
+        }
         if profile.is_active {
             return Ok(());
         }
         if self.client_running_for(&profile.client_id)? {
             return Err(ManagerError::Internal(
-                "同客户端已有实例正在运行，不能切换共享配置账号。".to_string(),
+                "同客户端已有实例正在运行，不能切换共享配置方案。".to_string(),
             ));
         }
-        store.apply(&profile_id)?;
+        store.apply(profile_id)?;
         Ok(())
     }
 

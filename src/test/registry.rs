@@ -32,7 +32,6 @@ fn test_client(id: &str, is_default: bool) -> ClientInstallation {
         manager_owned: false,
         profile_mode: crate::models::ClientProfileMode::Shared,
         update_policy: crate::models::ClientUpdatePolicy::External,
-        config_profile_id: None,
         compatibility: ClientCompatibility {
             can_launch: true,
             ..ClientCompatibility::default()

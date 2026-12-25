@@ -114,6 +114,15 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
             })
             .into_element()];
         }
+        if let Some(client) = ctx.launch_profile_target.get() {
+            let ctx_backdrop = ctx.clone();
+            return vec![
+                modal_backdrop(&ctx, launch_profile_dialog(&ctx, &client), move || {
+                    ctx_backdrop.launch_profile_target.set(None);
+                })
+                .into_element(),
+            ];
+        }
         if let Some(client) = ctx.confirm_remove.get() {
             // 危险确认弹窗不响应遮罩点击，避免误触关闭。
             return vec![modal_backdrop(&ctx, remove_dialog(&ctx, &client), || {}).into_element()];
@@ -516,6 +525,115 @@ fn rename_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> Vie
                     ctx_save.save_rename_dialog();
                 })),
         )
+}
+
+fn launch_profile_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> View {
+    let path = client.executable_path.clone();
+    let family = if crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds" {
+        "teeworlds"
+    } else {
+        "ddnet"
+    };
+    let snapshot = ctx.snapshot.get();
+    let profiles: Vec<_> = snapshot
+        .config_profiles
+        .iter()
+        .filter(|profile| profile.client_id == family)
+        .collect();
+    let ctx_cancel = ctx.clone();
+    let ctx_current = ctx.clone();
+    let current_path = path.clone();
+    let mut profile_buttons = view().flex().flex_col().gap_2().w_full();
+    for profile in profiles {
+        let profile_id = profile.id.clone();
+        let label = if profile.is_active {
+            format!("用「{}」启动（当前生效）", profile.display_name)
+        } else {
+            format!("用「{}」启动", profile.display_name)
+        };
+        let detail = profile
+            .identity_summary
+            .clone()
+            .unwrap_or_else(|| "未识别玩家 ID".to_string());
+        let ctx_action = ctx.clone();
+        let action_path = path.clone();
+        profile_buttons = profile_buttons.child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .w_full()
+                .child(t_dim(detail, 11.0))
+                .child(btn_secondary(text(label), move || {
+                    ctx_action.launch_profile_target.set(None);
+                    request_launch(&ctx_action, &action_path, Some(profile_id.clone()));
+                })),
+        );
+    }
+    dialog_panel(520.0)
+        .child(dialog_header("选择启动配置"))
+        .child(t_title("本次启动使用哪个配置？", 21.0))
+        .child(t_body(
+            format!(
+                "{}（{}）。仅对本次启动生效，不会把配置绑定到版本实例。",
+                client.display_name, client.executable_path
+            ),
+            13.0,
+        ))
+        .child(notice_box(
+            "配置方案是共享的全局档案；同一客户端家族已有实例运行时不能切换配置。".to_string(),
+            ACCENT,
+            ACCENT_TINT,
+            ACCENT_LINE,
+        ))
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .w_full()
+                .child(t_body("沿用当前活动配置启动", 12.5))
+                .child(btn_primary(text("启动"), move || {
+                    ctx_current.launch_profile_target.set(None);
+                    request_launch(&ctx_current, &current_path, None);
+                })),
+        )
+        .child(profile_buttons)
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(10.0))
+                .w_full()
+                .child(btn_secondary(text("取消"), move || {
+                    ctx_cancel.launch_profile_target.set(None)
+                })),
+        )
+}
+
+fn request_launch(ctx: &UiCtx, path: &str, profile_id: Option<String>) {
+    if ctx.launching.get_untracked() {
+        return;
+    }
+    ctx.launching.set(true);
+    let request = match profile_id {
+        Some(profile_id) => BackendRequest::LaunchClientWithProfile {
+            path: path.to_string(),
+            profile_id: Some(profile_id),
+        },
+        None => BackendRequest::LaunchClient {
+            path: path.to_string(),
+        },
+    };
+    if !ctx.request(request) {
+        ctx.launching.set(false);
+    }
 }
 
 fn remove_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> View {

@@ -199,9 +199,6 @@ pub struct ClientInstallation {
     /// 该版本实例的更新策略。
     #[serde(default)]
     pub update_policy: ClientUpdatePolicy,
-    /// 绑定的默认配置账号 ID；为空时沿用当前活动账号。
-    #[serde(default)]
-    pub config_profile_id: Option<String>,
     /// 当前机器对该客户端的启动兼容性诊断。
     #[serde(default)]
     pub compatibility: ClientCompatibility,

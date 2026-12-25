@@ -217,7 +217,6 @@ fn client_card(ctx: &UiCtx, client: &ClientInstallation) -> View {
         })
         .child(client_main_row(ctx, client, healthy))
         .child(client_detail_box(client, healthy))
-        .child(client_account_binding(ctx, client))
         .child(if is_steam {
             steam_override_panel(ctx, client)
         } else {
@@ -335,12 +334,25 @@ fn client_summary(client: &ClientInstallation) -> View {
 fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> View {
     let ctx_default = ctx.clone();
     let ctx_launch = ctx.clone();
+    let ctx_pick_profile = ctx.clone();
     let ctx_remove = ctx.clone();
     let ctx_rename = ctx.clone();
     let client_id = client.id.clone();
     let executable = client.executable_path.clone();
     let can_launch = healthy && client.compatibility.can_launch;
     let launching = ctx.launching.get();
+    let family = if crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds" {
+        "teeworlds"
+    } else {
+        "ddnet"
+    };
+    let has_profiles = ctx
+        .snapshot
+        .get()
+        .config_profiles
+        .iter()
+        .any(|profile| profile.client_id == family);
+    let profile_target = client.clone();
     view()
         .flex()
         .flex_row()
@@ -363,6 +375,16 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
                 }
             })
             .into_element()
+        })
+        .child(if can_launch && has_profiles && !launching {
+            btn_quiet(text("选择配置启动…"), move || {
+                ctx_pick_profile
+                    .launch_profile_target
+                    .set(Some(profile_target.clone()));
+            })
+            .into_element()
+        } else {
+            view().into_element()
         })
         .child(if !client.is_default {
             if can_launch {
@@ -460,93 +482,6 @@ fn source_label(source: &ClientInstallSource) -> &'static str {
         ClientInstallSource::Manual => "手动添加",
         ClientInstallSource::Manager => "启动器安装",
     }
-}
-
-fn client_account_binding(ctx: &UiCtx, client: &ClientInstallation) -> View {
-    let snapshot = ctx.snapshot.get();
-    let family = if crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds" {
-        "teeworlds"
-    } else {
-        "ddnet"
-    };
-    let profiles: Vec<_> = snapshot
-        .config_profiles
-        .iter()
-        .filter(|profile| profile.client_id == family)
-        .collect();
-    let bound_id = client.config_profile_id.as_deref();
-    if profiles.is_empty() && bound_id.is_none() {
-        return view();
-    }
-    let bound_name = match bound_id {
-        None => "沿用当前配置".to_string(),
-        Some(id) => profiles
-            .iter()
-            .find(|profile| profile.id == id)
-            .map(|profile| profile.display_name.clone())
-            .unwrap_or_else(|| "绑定已失效（请重新选择或沿用当前）".to_string()),
-    };
-    let ctx_current = ctx.clone();
-    let installation_current = client.id.clone();
-    let mut buttons = view().flex().flex_row().items_center().flex_wrap().gap_2();
-    buttons = buttons.child(if bound_id.is_none() {
-        btn_primary(text("沿用当前"), move || {
-            ctx_current.request(BackendRequest::SetClientConfigProfile {
-                installation_id: installation_current.clone(),
-                profile_id: None,
-            });
-        })
-        .into_element()
-    } else {
-        btn_quiet(text("沿用当前"), move || {
-            ctx_current.request(BackendRequest::SetClientConfigProfile {
-                installation_id: installation_current.clone(),
-                profile_id: None,
-            });
-        })
-        .into_element()
-    });
-    for profile in profiles {
-        let ctx_profile = ctx.clone();
-        let installation_id = client.id.clone();
-        let profile_id = profile.id.clone();
-        let selected = bound_id == Some(profile.id.as_str());
-        let label = profile.display_name.clone();
-        let action = move || {
-            ctx_profile.request(BackendRequest::SetClientConfigProfile {
-                installation_id: installation_id.clone(),
-                profile_id: Some(profile_id.clone()),
-            });
-        };
-        buttons = buttons.child(if selected {
-            btn_primary(text(label), action).into_element()
-        } else {
-            btn_quiet(text(label), action).into_element()
-        });
-    }
-    view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_3()
-        .w_full()
-        .p(px(12.0))
-        .rounded_xl()
-        .bg(TINT_06)
-        .child(
-            view()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .min_w(px(0.0))
-                .child(t_body(format!("默认配置：{bound_name}"), 12.0).text_color(TEXT))
-                .child(t_dim(
-                    "启动该实例前自动切换到绑定配置；未绑定时沿用当前生效配置。",
-                    10.5,
-                )),
-        )
-        .child(buttons)
 }
 
 fn steam_override_panel(ctx: &UiCtx, client: &ClientInstallation) -> View {
