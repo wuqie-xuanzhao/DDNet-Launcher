@@ -18,8 +18,10 @@ const fn adaptive_opaque(light: u32, dark: u32) -> AdaptiveColor {
     }
 }
 
-/// 更深一层的背景（输入框、进度槽、分段轨道）。
+/// 更深一层的背景（进度槽、分段轨道）。
 pub(crate) const BG_DEEP: AdaptiveColor = adaptive_opaque(0xeef0f3, 0x15171b);
+/// 输入框与搜索框背景：半透明叠层，避免深色主题下出现纯黑块。
+pub(crate) const INPUT_BG: AdaptiveColor = adaptive(0xeef0f3a6, 0x3a3f48a6);
 /// 面板表面基色（实际不透明度由外观设置动态合成）。
 pub(crate) const SURFACE_BASE: AdaptiveColor = adaptive_opaque(0xf5f6f8, 0x2a2d34);
 /// 完全透明色（用于与面板背景融为一体的未选中项）。

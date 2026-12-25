@@ -262,7 +262,6 @@ fn settings_nav(ctx: &UiCtx) -> View {
                     ctx_search.settings_search.set(value);
                 },
             )
-            .bg(PANEL_ALT)
             .border_color(BORDER),
         )
         .child(
