@@ -1,6 +1,7 @@
 # Build output
 /target/
 /.nsh/
+/dist/
 
 # Local scratch space
 /tmp/
