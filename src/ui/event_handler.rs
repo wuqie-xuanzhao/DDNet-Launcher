@@ -233,7 +233,11 @@ impl UiCtx {
                             self.hide_to_tray_with_animation();
                         }
                     }
-                    Err(error) => self.notify(ToastTone::Error, format!("启动失败：{error}")),
+                    Err(error) => {
+                        self.notify(ToastTone::Error, format!("启动失败：{error}"));
+                        // 启动前可能已切换共享配置方案；失败后刷新快照保持活动状态一致。
+                        self.refresh();
+                    }
                 }
             }
             BackendEvent::SteamOverrideUpdated {
@@ -463,7 +467,7 @@ impl UiCtx {
                 self.refresh();
                 let settings = self.snapshot.get_untracked().settings;
                 if settings.exit_game_show_launcher {
-                    super::window_ops::show_main_window();
+                    self.restore_window();
                 }
                 let name = client_installation_id
                     .as_deref()

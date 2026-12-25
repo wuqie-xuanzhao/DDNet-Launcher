@@ -577,7 +577,7 @@ fn launch_profile_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation
         .child(t_title("本次启动使用哪个配置？", 21.0))
         .child(t_body(
             format!(
-                "{}（{}）。仅对本次启动生效，不会把配置绑定到版本实例。",
+                "{}（{}）。启动前会切换共享配置到所选方案，不会把配置绑定到版本实例。",
                 client.display_name, client.executable_path
             ),
             13.0,
@@ -602,7 +602,13 @@ fn launch_profile_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation
                     request_launch(&ctx_current, &current_path, None);
                 })),
         )
-        .child(profile_buttons)
+        .child(
+            scroll()
+                .scrollbar(false)
+                .max_h(px(360.0))
+                .w_full()
+                .child(profile_buttons),
+        )
         .child(
             view()
                 .flex()
