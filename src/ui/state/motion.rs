@@ -69,7 +69,17 @@ impl UiCtx {
                 return;
             };
             let last_minimized = previous_minimized.replace(Some(state.minimized));
-            if !state.visible || state.minimized {
+            let backgrounded = !state.visible || state.minimized;
+            if ctx.window_shown_once.with(|flag| *flag)
+                && ctx.background_lightweight.get_untracked() != backgrounded
+            {
+                ctx.background_lightweight.set(backgrounded);
+                if !backgrounded {
+                    // 回到前台后补一次快照，补上后台期间跳过的时钟与游玩时长刷新。
+                    ctx.refresh();
+                }
+            }
+            if backgrounded {
                 return;
             }
             let first = ctx.window_shown_once.with(|flag| {
