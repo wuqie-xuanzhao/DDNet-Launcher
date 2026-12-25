@@ -354,6 +354,19 @@ fn empty_clients(ctx: &UiCtx) -> View {
 fn client_card(ctx: &UiCtx, client: &ClientInstallation) -> View {
     let healthy = client.health == ClientHealth::Ok;
     let is_steam = matches!(client.install_source, ClientInstallSource::Steam);
+    let steam_state = ctx
+        .steam_overrides
+        .get()
+        .into_iter()
+        .find(|(install_dir, _)| install_dir.eq_ignore_ascii_case(&client.install_dir))
+        .map(|(_, inspection)| inspection.state);
+    let third_party = is_steam_third_party(client);
+    let show_notice = is_steam
+        && match steam_state {
+            None => third_party,
+            Some(SteamOverrideState::Overridden) => true,
+            Some(SteamOverrideState::Official | SteamOverrideState::Invalidated) => false,
+        };
     panel()
         .w_full()
         .p(px(18.0))
@@ -370,8 +383,11 @@ fn client_card(ctx: &UiCtx, client: &ClientInstallation) -> View {
         } else {
             view()
         })
-        .child(if is_steam && is_steam_third_party(client) {
-            steam_third_party_notice(client)
+        .child(if show_notice {
+            steam_third_party_notice(
+                client,
+                matches!(steam_state, Some(SteamOverrideState::Overridden)),
+            )
         } else {
             view()
         })
@@ -382,7 +398,15 @@ fn is_steam_third_party(client: &ClientInstallation) -> bool {
     crate::client_catalog::normalize_client_id(&client.client_id) != "ddnet"
 }
 
-fn steam_third_party_notice(client: &ClientInstallation) -> View {
+fn steam_third_party_notice(client: &ClientInstallation, override_active: bool) -> View {
+    let title = if override_active {
+        "Steam 目录当前被第三方客户端覆盖，Steam 更新/验证可能覆盖这些文件。".to_string()
+    } else {
+        format!(
+            "Steam 更新/验证可能覆盖该第三方客户端文件（{}）。",
+            client.display_name
+        )
+    };
     view()
         .w_full()
         .p(px(12.0))
@@ -391,18 +415,9 @@ fn steam_third_party_notice(client: &ClientInstallation) -> View {
         .border(px(BORDER_WIDTH))
         .border_color(YELLOW_LINE)
         .gap_1()
-        .child(
-            t_body(
-                format!(
-                    "Steam 更新/验证可能覆盖该第三方客户端文件（{}）。",
-                    client.display_name
-                ),
-                12.0,
-            )
-            .text_color(YELLOW),
-        )
+        .child(t_body(title, 12.0).text_color(YELLOW))
         .child(t_dim(
-            "当前来源仍标记为 Steam；启动器不会静默触发 Steam 更新。需要替换时请使用上方「覆盖为 Qm/Tater…」并保留官方备份。",
+            "当前来源仍标记为 Steam；启动器不会静默触发 Steam 更新。需要替换时请先点击「检查 Steam 覆盖」，覆盖前会备份当前目录内容。",
             11.0,
         ))
 }
