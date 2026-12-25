@@ -370,6 +370,41 @@ fn client_card(ctx: &UiCtx, client: &ClientInstallation) -> View {
         } else {
             view()
         })
+        .child(if is_steam && is_steam_third_party(client) {
+            steam_third_party_notice(client)
+        } else {
+            view()
+        })
+}
+
+/// Steam 目录被替换为第三方客户端时给出覆盖风险提示。
+fn is_steam_third_party(client: &ClientInstallation) -> bool {
+    crate::client_catalog::normalize_client_id(&client.client_id) != "ddnet"
+}
+
+fn steam_third_party_notice(client: &ClientInstallation) -> View {
+    view()
+        .w_full()
+        .p(px(12.0))
+        .rounded_xl()
+        .bg(YELLOW_TINT)
+        .border(px(BORDER_WIDTH))
+        .border_color(YELLOW_LINE)
+        .gap_1()
+        .child(
+            t_body(
+                format!(
+                    "Steam 更新/验证可能覆盖该第三方客户端文件（{}）。",
+                    client.display_name
+                ),
+                12.0,
+            )
+            .text_color(YELLOW),
+        )
+        .child(t_dim(
+            "当前来源仍标记为 Steam；启动器不会静默触发 Steam 更新。需要替换时请使用上方「覆盖为 Qm/Tater…」并保留官方备份。",
+            11.0,
+        ))
 }
 
 fn client_main_row(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> View {
