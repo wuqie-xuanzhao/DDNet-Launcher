@@ -117,8 +117,9 @@ DDNet-Launcher/
 
 ### nsh 界面约束
 
+- 开发或修改 nsh 界面前必须使用全局技能 `nsh` 与 `nsh-design-guides`（位于 `~/.agents/skills/`，不维护项目内副本），并按其中的设计指南、编码指南与完成检查执行。
 - 主窗口在 `AppRoot` 中以 `window()` 元素声明，使用 `WindowFrameStyle::None`、`TitleBarStyle::Hidden`、`TitleBarControls::App` 和自定义标题栏。
-- 标题栏拖拽：根节点 `window_drag(false)`，仅左侧菜单栏（外层容器 `window_drag(true)`）与右侧面板顶部 28pt 热区（`titlebar::panel_drag_region`）允许拖动，交互控件显式 `window_drag(false)`；右上角控制胶囊为浅深色切换、最小化、关闭，不提供最大化；缩放热区使用 `window_resize(ResizeEdge::...)`；窗口控制悬浮在内容面板右上角，页面顶部留白 `PAGE_TOP_PADDING = 48pt` 用于避开胶囊，防止与保存/取消等操作按钮重叠。
+- 标题栏拖拽：根节点 `window_drag(false)`，仅左侧菜单栏（外层容器 `window_drag(true)`）与右侧面板顶部 28pt 热区（`titlebar::panel_drag_region`）允许拖动；语义控件（`nsh_base` 的 Button / Switch / Input）使用自身交互语义，拖拽区域内自定义点击区域必须显式 `window_drag(false)`；右上角控制胶囊为浅深色切换、最小化、关闭，不提供最大化；缩放热区使用 `window_resize(ResizeEdge::...)`；窗口控制悬浮在内容面板右上角，页面顶部留白 `PAGE_TOP_PADDING = 48pt` 用于避开胶囊，防止与保存/取消等操作按钮重叠。
 - 托盘与后台：nsh 托盘仅提供原生菜单，无自定义样式能力；因此右键菜单通过子类化主窗口过程截获 `WM_NSH_TRAY` 的上下文消息，用 nsh `WindowKind::Popup` 自绘紧凑圆角菜单（需 `nsh.json` 的 `capabilities.windows`）；「最小化到托盘」隐藏主窗口（`SW_HIDE`）只留托盘图标，主窗口句柄需缓存，避免误选 nsh 隐形宿主窗口。
 - 主题色、边框、字体、通用控件与动效常量集中在 `src/ui/theme.rs`，页面不要散落魔法色值；标准边框 `BORDER_WIDTH = 1.5pt`，开关 `TOGGLE_BORDER_WIDTH = 2pt`；图标统一使用 `src/ui/icons.rs` 的圆角粗线 SVG（24 视口、约 2.2 描边、圆头圆角），不要回退到字体符号。
 - 界面风格：暗黑工作台（参考 PCL-Living-Fork）；透明窗口不铺整窗外层底色，左右两块独立圆角 `SURFACE_BASE #2a2d34` 面板（系统 host backdrop 模糊 + 三种背景模式与各自不透明度）悬浮在桌面之上，卡片 `#32363e`、次级层 `#3a3f48`，强调色统一为近白 `#e9e9ec`（主按钮、选中项、开关、进度与状态强调），仅成功/警告/错误保留绿黄红语义色；字体族优先 Bahnschrift / Segoe UI / Cascadia Mono。
@@ -180,7 +181,7 @@ make check-lint
 桌面 UI 没有浏览器预览；验证方式为实际运行应用：
 
 - 通过 `make run` 或后台启动 `target\debug\ddnet-launcher.exe`，确认无控制台窗口弹出。
-- 新增交互控件必须复用 `theme.rs` 组件（已统一 `window_drag(false)`），弹窗保存/危险操作需等待后端结果或禁止遮罩误关闭。
+- 新增交互控件必须复用 `theme.rs` 语义组件（基于 `nsh_base` 的 Button / Switch / Input，具备键盘激活、可见焦点环与可访问名称），弹窗保存/危险操作需等待后端结果或禁止遮罩误关闭。
 - 使用窗口句柄/截图或人工交互检查实际界面；涉及高 DPI 时注意系统缩放（应用按逻辑点布局）。
 - 原生系统对话框、托盘或 Shell 等交互需实际点开并截图/目视确认外观、DPI、中文标签，以及取消/确认后主窗口仍正常存活。
 - 验证后如需保留应用给用户查看，可后台常驻启动；不要无故关闭用户正在查看的窗口。

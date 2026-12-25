@@ -23,6 +23,15 @@ fn flavor_phrase_prefers_holiday_over_time_band() {
 }
 
 #[test]
+fn holiday_table_maps_names_and_phrases() {
+    assert_eq!(holiday_name(1, 1), Some("元旦"));
+    assert_eq!(holiday_name(12, 25), Some("圣诞节"));
+    assert_eq!(holiday_name(3, 10), None);
+    assert_eq!(flavor_phrase(10, 1, 3), "国庆节快乐，去跑张图吧。");
+    assert_eq!(flavor_phrase(2, 14, 3), "今天是情人节，去跑张图吧。");
+}
+
+#[test]
 fn flavor_phrase_follows_time_of_day() {
     assert!(flavor_phrase(3, 10, 8).contains("清晨"));
     assert!(flavor_phrase(3, 10, 15).contains("午后"));

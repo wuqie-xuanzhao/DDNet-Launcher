@@ -209,7 +209,7 @@ pub(crate) fn draft_toggle_row(
     view().w_full().child(dynamic(move || -> Vec<AnyElement> {
         let checked = getter(&ctx_toggle.settings_draft.get());
         let ctx_click = ctx_toggle.clone();
-        let control = toggle_switch(checked, move || {
+        let control = toggle_switch(checked, label, move || {
             let next = !getter(&ctx_click.settings_draft.get_untracked());
             update_draft(&ctx_click, |draft| setter(draft, next));
         });

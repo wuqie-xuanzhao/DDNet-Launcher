@@ -5,10 +5,11 @@ use super::playtime::format_duration_long;
 use crate::models::playtime::{ActivePlaySession, PlaytimeHistory};
 use crate::models::{ClientHealth, ClientInstallation};
 use crate::ui::backend_bridge::{AppSnapshot, BackendRequest};
-use crate::ui::client_icon::client_icon;
+use crate::ui::client_presentation::{client_display_title, client_icon};
 use crate::ui::icons::{icon, Icon};
 use crate::ui::state::{LocateTab, Page, UiCtx, UiPhase};
 use crate::ui::theme::*;
+use nsh_base::button;
 use nsh_core::prelude::*;
 use time::{Date, OffsetDateTime};
 
@@ -99,7 +100,7 @@ fn default_hero(
                         .min_w(px(0.0))
                         .child(status_line(status_label, status_color))
                         .child(
-                            t_title(client_title(client), 23.0)
+                            t_title(client_display_title(client), 22.0)
                                 .number_of_lines(1u32)
                                 .truncate(),
                         )
@@ -165,18 +166,6 @@ fn client_play_info(
         "还没有游玩记录，启动一次试试。".to_string()
     };
     PlayInfo { meta, journey }
-}
-
-fn client_title(client: &ClientInstallation) -> String {
-    match client
-        .version
-        .as_deref()
-        .map(str::trim)
-        .filter(|version| !version.is_empty() && *version != client.display_name)
-    {
-        Some(version) => format!("{} {version}", client.display_name),
-        None => client.display_name.clone(),
-    }
 }
 
 fn hero_avatar() -> View {
@@ -260,7 +249,7 @@ fn bottom_actions(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) ->
         .child(instance_switch_button(ctx, launch.launching))
 }
 
-fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> View {
+fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> ButtonElement {
     let healthy = client.health == ClientHealth::Ok;
     let can_launch = client.compatibility.can_launch;
     let enabled = !launch.launching && !launch.running && healthy && can_launch;
@@ -276,7 +265,10 @@ fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> 
         "开始游戏"
     };
     let icon_color = if enabled { INK } else { MUTED };
-    let button = view()
+    let ctx_launch = ctx.clone();
+    button()
+        .disabled(!enabled)
+        .accessibility_label(label)
         .flex()
         .flex_row()
         .items_center()
@@ -288,9 +280,6 @@ fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> 
         .px(px(18.0))
         .rounded_full()
         .bg(if enabled { ACCENT } else { ACCENT_TINT })
-        .role(AccessibilityRole::Button)
-        .label(label)
-        .window_drag(false)
         .child(icon(Icon::Play, 16.0, icon_color))
         .child(
             text(label)
@@ -298,12 +287,7 @@ fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> 
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(13.5))
                 .text_color(if enabled { INK } else { MUTED }),
-        );
-    if !enabled {
-        return button.disabled(true);
-    }
-    let ctx_launch = ctx.clone();
-    button
+        )
         .on_press(move || {
             if ctx_launch.launching.get_untracked() {
                 return;
@@ -313,19 +297,21 @@ fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> 
         })
         .hover(|s| s.bg(ACCENT_HOVER))
         .active(|s| s.bg(ACCENT_HOVER).scale(0.985))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
 }
 
-fn instance_switch_button(ctx: &UiCtx, launching: bool) -> View {
+fn instance_switch_button(ctx: &UiCtx, launching: bool) -> ButtonElement {
     let enabled = !launching;
-    let tooltip = if launching {
-        "正在启动，暂时无法切换实例。".to_string()
-    } else {
-        "切换实例".to_string()
-    };
-    let button = view()
+    let button = button()
+        .disabled(!enabled)
+        .accessibility_label("切换实例")
         .flex()
         .flex_row()
         .items_center()
@@ -338,9 +324,6 @@ fn instance_switch_button(ctx: &UiCtx, launching: bool) -> View {
         .bg(if enabled { PANEL_ALT } else { TINT_0A })
         .border(px(BORDER_WIDTH))
         .border_color(if enabled { BORDER_STRONG } else { BORDER })
-        .role(AccessibilityRole::Button)
-        .label("切换实例")
-        .window_drag(false)
         .opacity(if enabled { 1.0 } else { 0.45 })
         .child(icon(Icon::Swap, 17.0, if enabled { TEXT } else { MUTED }))
         .child(
@@ -349,36 +332,23 @@ fn instance_switch_button(ctx: &UiCtx, launching: bool) -> View {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_size(px(12.5))
                 .text_color(if enabled { TEXT } else { MUTED }),
-        )
-        .tooltip(tooltip_box(tooltip));
-    if !enabled {
-        return button.disabled(true);
+        );
+    if launching {
+        return button.tooltip(tooltip_box("正在启动，暂时无法切换实例。"));
     }
     let ctx_switch = ctx.clone();
     button
         .on_press(move || ctx_switch.open_instance_picker())
         .hover(|s| s.bg(PANEL_HOVER))
         .active(|s| s.scale(0.95))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
-}
-
-fn tooltip_box(label: String) -> AnyElement {
-    view()
-        .px(px(9.0))
-        .py(px(5.0))
-        .rounded_lg()
-        .bg(POPUP)
-        .border(px(BORDER_WIDTH))
-        .border_color(BORDER_STRONG)
-        .child(
-            text(label)
-                .font_family(FONT_BODY)
-                .text_size(px(11.5))
-                .text_color(TEXT),
-        )
-        .into_element()
 }
 
 fn empty_actions(ctx: &UiCtx, client_count: usize) -> View {

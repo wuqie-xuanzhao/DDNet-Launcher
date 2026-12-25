@@ -71,7 +71,7 @@
 
 ## 5. 组件与交互规则
 
-- 所有交互控件必须复用 `theme.rs` 的 `btn_*`、`segmented_control`、`toggle_switch`、`text_input`、`text_area`，这些组件已统一 `window_drag(false)`；自定义点击区域也必须显式设置。
+- 所有交互控件必须复用 `theme.rs` 的语义控件（`btn_*`、`segmented_control`、`toggle_switch`、`text_input`、`text_area`，基于 `nsh_base` 的 Button / Switch / Input），具备键盘激活、可见焦点环与可访问名称；容器拖拽区域内的自定义点击区域必须显式设置 `window_drag(false)`。
 - 按钮四态：默认、悬停、按压、禁用/加载。加载/禁用使用 `btn_primary_disabled` / `btn_secondary_disabled`，禁止渲染空回调的可点击按钮。
 - 弹窗：
   - 提交型弹窗（添加客户端、Locate 保存）等待后端结果后再关闭/推进，期间显示保存中并禁止重复提交。

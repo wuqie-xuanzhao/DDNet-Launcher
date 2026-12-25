@@ -3,26 +3,17 @@
 use super::dialog_panel;
 use crate::models::{ClientHealth, ClientInstallation};
 use crate::ui::backend_bridge::BackendRequest;
-use crate::ui::client_icon::client_icon;
+use crate::ui::client_presentation::{client_display_title, client_icon};
 use crate::ui::icons::{icon, Icon};
 use crate::ui::state::UiCtx;
 use crate::ui::theme::*;
-use nsh_core::keymap::When;
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 /// 选择主页实例弹窗。
 pub(super) fn instance_picker_dialog(ctx: &UiCtx) -> View {
     let ctx_close = ctx.clone();
-    let ctx_escape = ctx.clone();
     let ctx_list = ctx.clone();
-    on_key_with(
-        "escape",
-        KeyOptions {
-            when: When::Always,
-            ..Default::default()
-        },
-        move |_| ctx_escape.close_instance_picker(),
-    );
     dialog_panel(560.0)
         .p(px(24.0))
         .gap(px(14.0))
@@ -33,9 +24,11 @@ pub(super) fn instance_picker_dialog(ctx: &UiCtx) -> View {
                 .items_center()
                 .justify_between()
                 .w_full()
-                .child(t_title("选择主页实例", 24.0))
+                .child(t_title("选择主页实例", 22.0))
                 .child(
-                    view()
+                    button()
+                        .accessibility_label("关闭")
+                        .on_press(move || ctx_close.close_instance_picker())
                         .flex()
                         .items_center()
                         .justify_center()
@@ -44,12 +37,13 @@ pub(super) fn instance_picker_dialog(ctx: &UiCtx) -> View {
                         .bg(TINT_06)
                         .border(px(BORDER_WIDTH))
                         .border_color(BORDER)
-                        .role(AccessibilityRole::Button)
-                        .label("关闭")
-                        .window_drag(false)
-                        .on_press(move || ctx_close.close_instance_picker())
                         .hover(|s| s.bg(PANEL_HOVER).border_color(BORDER_STRONG))
                         .active(|s| s.scale(0.94))
+                        .focus_visible(|s| {
+                            s.outline(px(FOCUS_RING_WIDTH))
+                                .outline_color(ACCENT)
+                                .outline_offset(px(2.0))
+                        })
                         .transition()
                         .duration(MOTION_FAST)
                         .ease_out()
@@ -61,6 +55,7 @@ pub(super) fn instance_picker_dialog(ctx: &UiCtx) -> View {
         .child(
             scroll()
                 .scrollbar(false)
+                .role(AccessibilityRole::List)
                 .max_h(px(360.0))
                 .w_full()
                 .child(dynamic(move || -> Vec<AnyElement> {
@@ -178,13 +173,23 @@ fn instance_indicator(is_current: bool) -> AnyElement {
     }
 }
 
-fn instance_row(ctx: &UiCtx, client: &ClientInstallation) -> View {
+fn instance_row(ctx: &UiCtx, client: &ClientInstallation) -> AnyElement {
     let healthy = client.health == ClientHealth::Ok;
     let selectable = healthy && client.compatibility.can_launch;
     let is_current = client.is_default;
-    let title = instance_title(client);
+    let title = client_display_title(client);
     let subtitle = instance_subtitle(client, healthy, selectable, is_current);
-    let row = view()
+    let enabled = is_current || selectable;
+    let label = if is_current {
+        format!("关闭选择器，当前主页实例 {title}")
+    } else if selectable {
+        format!("设为主页实例：{title}")
+    } else {
+        format!("{title} 暂不可设为默认实例")
+    };
+    let row = button()
+        .accessibility_label(label)
+        .disabled(!enabled)
         .flex()
         .flex_row()
         .items_center()
@@ -195,8 +200,7 @@ fn instance_row(ctx: &UiCtx, client: &ClientInstallation) -> View {
         .bg(if is_current { ACCENT_TINT } else { TINT_06 })
         .border(px(BORDER_WIDTH))
         .border_color(if is_current { ACCENT_LINE } else { BORDER })
-        .opacity(if selectable || is_current { 1.0 } else { 0.55 })
-        .window_drag(false)
+        .opacity(if enabled { 1.0 } else { 0.55 })
         .child(client_icon(34.0))
         .child(
             view()
@@ -215,45 +219,31 @@ fn instance_row(ctx: &UiCtx, client: &ClientInstallation) -> View {
         .child(instance_indicator(is_current));
     if is_current {
         let ctx_close = ctx.clone();
-        row.role(AccessibilityRole::Button)
-            .label(format!("关闭选择器，当前主页实例 {title}"))
-            .on_press(move || ctx_close.close_instance_picker())
+        row.on_press(move || ctx_close.close_instance_picker())
             .hover(|s| s.bg(PANEL_HOVER))
             .active(|s| s.scale(0.995))
-            .transition()
-            .duration(MOTION_FAST)
-            .ease_out()
     } else if selectable {
         let ctx_select = ctx.clone();
         let client_id = client.id.clone();
-        row.role(AccessibilityRole::Button)
-            .label(format!("设为主页实例：{title}"))
-            .on_press(move || {
-                ctx_select.close_instance_picker();
-                ctx_select.request(BackendRequest::SetDefaultClient {
-                    id: client_id.clone(),
-                });
-            })
-            .hover(|s| s.bg(PANEL_HOVER).border_color(BORDER_STRONG))
-            .active(|s| s.scale(0.995))
-            .transition()
-            .duration(MOTION_FAST)
-            .ease_out()
+        row.on_press(move || {
+            ctx_select.close_instance_picker();
+            ctx_select.request(BackendRequest::SetDefaultClient {
+                id: client_id.clone(),
+            });
+        })
+        .hover(|s| s.bg(PANEL_HOVER).border_color(BORDER_STRONG))
+        .active(|s| s.scale(0.995))
     } else {
-        row.role(AccessibilityRole::Button)
-            .label(format!("{title} 暂不可设为默认实例"))
-            .disabled(true)
+        row
     }
+    .focus_visible(|s| {
+        s.outline(px(FOCUS_RING_WIDTH))
+            .outline_color(ACCENT)
+            .outline_offset(px(2.0))
+    })
+    .transition()
+    .duration(MOTION_FAST)
+    .ease_out()
+    .into_element()
 }
 
-fn instance_title(client: &ClientInstallation) -> String {
-    match client
-        .version
-        .as_deref()
-        .map(str::trim)
-        .filter(|version| !version.is_empty() && *version != client.display_name)
-    {
-        Some(version) => format!("{} {version}", client.display_name),
-        None => client.display_name.clone(),
-    }
-}

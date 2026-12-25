@@ -4,6 +4,7 @@ use super::icons::{icon, Icon};
 use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
 use super::state::UiCtx;
 use super::theme::*;
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 /// 顶部可交互区域高度。
@@ -66,36 +67,31 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
                 .window_drag(false)
                 .child(theme_toggle_button(ctx))
                 .child(
-                    view()
+                    button()
+                        .accessibility_label("最小化")
+                        .on_press(move || {
+                            ctx_min.minimize_with_animation();
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
                         .w(px(TITLE_CONTROL_WIDTH))
                         .h(px(TITLE_CONTROL_HEIGHT))
                         .rounded_xl()
-                        .role(AccessibilityRole::Button)
-                        .label("最小化")
-                        .window_drag(false)
-                        .on_press(move || {
-                            ctx_min.minimize_with_animation();
-                        })
                         .hover(|s| s.bg(TINT_12))
+                        .focus_visible(|s| {
+                            s.outline(px(FOCUS_RING_WIDTH))
+                                .outline_color(ACCENT)
+                                .outline_offset(px(2.0))
+                        })
                         .transition_colors()
                         .duration(MOTION_FAST)
                         .ease_out()
                         .child(icon(Icon::Minimize, TITLE_CONTROL_ICON, TEXT_SOFT)),
                 )
                 .child(
-                    view()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(TITLE_CONTROL_WIDTH))
-                        .h(px(TITLE_CONTROL_HEIGHT))
-                        .rounded_xl()
-                        .role(AccessibilityRole::Button)
-                        .label("关闭窗口")
-                        .window_drag(false)
+                    button()
+                        .accessibility_label("关闭窗口")
                         .on_press(move || {
                             if ctx_fatal.phase.get_untracked() == super::state::UiPhase::Fatal {
                                 ctx_fatal.quit_with_animation();
@@ -103,7 +99,18 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
                                 ctx_close.request_close();
                             }
                         })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(TITLE_CONTROL_WIDTH))
+                        .h(px(TITLE_CONTROL_HEIGHT))
+                        .rounded_xl()
                         .hover(|s| s.bg(RED_TINT))
+                        .focus_visible(|s| {
+                            s.outline(px(FOCUS_RING_WIDTH))
+                                .outline_color(ACCENT)
+                                .outline_offset(px(2.0))
+                        })
                         .transition_colors()
                         .duration(MOTION_FAST)
                         .ease_out()
@@ -113,19 +120,11 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
 }
 
 /// 浅色/深色模式切换按钮：深色时显示太阳，浅色时显示月亮。
-fn theme_toggle_button(ctx: &UiCtx) -> View {
+fn theme_toggle_button(ctx: &UiCtx) -> ButtonElement {
     let ctx_toggle = ctx.clone();
     let ctx_icon = ctx.clone();
-    view()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(TITLE_CONTROL_WIDTH))
-        .h(px(TITLE_CONTROL_HEIGHT))
-        .rounded_xl()
-        .role(AccessibilityRole::Button)
-        .label("切换浅色/深色模式")
-        .window_drag(false)
+    button()
+        .accessibility_label("切换浅色/深色模式")
         .on_press(move || {
             let next = !ctx_toggle.launcher.get_untracked().light_mode;
             set_color_scheme(if next {
@@ -135,7 +134,18 @@ fn theme_toggle_button(ctx: &UiCtx) -> View {
             });
             ctx_toggle.update_launcher(|state| state.light_mode = next);
         })
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(TITLE_CONTROL_WIDTH))
+        .h(px(TITLE_CONTROL_HEIGHT))
+        .rounded_xl()
         .hover(|s| s.bg(TINT_12))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .transition_colors()
         .duration(MOTION_FAST)
         .ease_out()

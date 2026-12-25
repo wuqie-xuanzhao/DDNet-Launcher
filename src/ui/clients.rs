@@ -1,7 +1,7 @@
 //! 客户端管理页面。
 
 use super::backend_bridge::BackendRequest;
-use super::client_icon::client_icon;
+use super::client_presentation::client_icon;
 use super::icons::{icon, Icon};
 use super::shell::PAGE_TOP_PADDING;
 use super::state::{UiCtx, UiPhase};
@@ -11,6 +11,7 @@ use crate::models::{
     SteamOverrideInspection, SteamOverrideState,
 };
 use crate::service::events::ScanPhase;
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 /// 客户端管理页面。
@@ -203,7 +204,7 @@ fn group_clients(
     groups
 }
 
-fn clients_group_header(ctx: &UiCtx, group: &ClientsGroup, collapsed: bool) -> View {
+fn clients_group_header(ctx: &UiCtx, group: &ClientsGroup, collapsed: bool) -> ButtonElement {
     let ctx_toggle = ctx.clone();
     let group_id = group.client_id.clone();
     let default_badge = group
@@ -211,7 +212,18 @@ fn clients_group_header(ctx: &UiCtx, group: &ClientsGroup, collapsed: bool) -> V
         .iter()
         .find(|client| client.is_default)
         .and_then(|client| client.version.clone());
-    view()
+    button()
+        .expanded(Some(!collapsed))
+        .accessibility_label(format!("切换 {} 实例分组", group.display_name))
+        .on_press(move || {
+            let mut collapsed_groups = ctx_toggle.clients_collapsed_groups.get_untracked();
+            if let Some(index) = collapsed_groups.iter().position(|id| id == &group_id) {
+                collapsed_groups.remove(index);
+            } else {
+                collapsed_groups.push(group_id.clone());
+            }
+            ctx_toggle.clients_collapsed_groups.set(collapsed_groups);
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -224,17 +236,10 @@ fn clients_group_header(ctx: &UiCtx, group: &ClientsGroup, collapsed: bool) -> V
         .bg(TINT_06)
         .border(px(BORDER_WIDTH))
         .border_color(BORDER)
-        .role(AccessibilityRole::Button)
-        .label(format!("切换 {} 实例分组", group.display_name))
-        .window_drag(false)
-        .on_press(move || {
-            let mut collapsed_groups = ctx_toggle.clients_collapsed_groups.get_untracked();
-            if let Some(index) = collapsed_groups.iter().position(|id| id == &group_id) {
-                collapsed_groups.remove(index);
-            } else {
-                collapsed_groups.push(group_id.clone());
-            }
-            ctx_toggle.clients_collapsed_groups.set(collapsed_groups);
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
         })
         .child(
             view()
@@ -750,7 +755,7 @@ fn steam_override_panel(ctx: &UiCtx, client: &ClientInstallation) -> View {
     }
 }
 
-fn panel_alt_row(title: &str, message: &str, action: View) -> View {
+fn panel_alt_row(title: &str, message: &str, action: impl IntoElement) -> View {
     view()
         .flex()
         .flex_row()
@@ -776,7 +781,7 @@ fn steam_override_checked_row(
     ctx: &UiCtx,
     client: &ClientInstallation,
     inspection: SteamOverrideInspection,
-    inspect_button: View,
+    inspect_button: ButtonElement,
 ) -> View {
     let install_ctx = ctx.clone();
     let pick_install_dir = client.install_dir.clone();

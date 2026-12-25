@@ -198,22 +198,9 @@ fn trend_pill(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg),
     )
-    .tooltip(
-        view()
-            .px(px(9.0))
-            .py(px(5.0))
-            .rounded_lg()
-            .bg(POPUP)
-            .border(px(BORDER_WIDTH))
-            .border_color(BORDER_STRONG)
-            .child(
-                text(tooltip)
-                    .font_family(FONT_BODY)
-                    .text_size(px(11.5))
-                    .text_color(TEXT),
-            )
-            .into_element(),
-    )
+    .role(AccessibilityRole::Status)
+    .label(tooltip.clone())
+    .tooltip(tooltip_box(tooltip))
 }
 
 pub(super) fn heat_level(seconds: u64) -> usize {
@@ -294,18 +281,6 @@ pub(super) fn client_label(client: &PlaytimeClientTotal) -> String {
 
 pub(super) fn date_label(date: Date) -> String {
     format!("{}月{}日", u8::from(date.month()), date.day())
-}
-
-pub(super) fn weekday_cn(weekday: Weekday) -> &'static str {
-    match weekday {
-        Weekday::Monday => "星期一",
-        Weekday::Tuesday => "星期二",
-        Weekday::Wednesday => "星期三",
-        Weekday::Thursday => "星期四",
-        Weekday::Friday => "星期五",
-        Weekday::Saturday => "星期六",
-        Weekday::Sunday => "星期日",
-    }
 }
 
 pub(super) fn weekday_short(weekday: Weekday) -> &'static str {

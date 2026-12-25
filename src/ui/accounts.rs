@@ -5,6 +5,7 @@ use super::shell::PAGE_TOP_PADDING;
 use super::state::{ToastTone, UiCtx};
 use super::theme::*;
 use crate::models::{ConfigBackupEntry, ConfigProfile};
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 /// 账号页左侧客户端列宽。
@@ -214,7 +215,20 @@ fn client_column(
         let id = client.id.to_string();
         let active = client.id == selected_client;
         rows.push(
-            view()
+            button()
+                .selected(active)
+                .accessibility_label(format!("选择 {} 配置", client.title))
+                .on_press(move || {
+                    target.config_profile_client.set(id.clone());
+                    target.config_profile_selected.set(None);
+                    target.config_profile_rename.set(String::new());
+                    target.config_profile_rename_for.set(None);
+                })
+                .focus_visible(|s| {
+                    s.outline(px(FOCUS_RING_WIDTH))
+                        .outline_color(ACCENT)
+                        .outline_offset(px(2.0))
+                })
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -224,14 +238,6 @@ fn client_column(
                 .bg(if active { ACCENT } else { TINT_06 })
                 .border(px(BORDER_WIDTH))
                 .border_color(if active { ACCENT } else { BORDER })
-                .role(AccessibilityRole::Button)
-                .label(format!("选择 {} 配置", client.title))
-                .on_press(move || {
-                    target.config_profile_client.set(id.clone());
-                    target.config_profile_selected.set(None);
-                    target.config_profile_rename.set(String::new());
-                    target.config_profile_rename_for.set(None);
-                })
                 .child(
                     view()
                         .flex()
@@ -426,7 +432,7 @@ fn account_rows(ctx: &UiCtx, profiles: &[ConfigProfile], selected: Option<&Confi
         .children(rows)
 }
 
-fn profile_card(ctx: &UiCtx, profile: &ConfigProfile, selected: bool) -> View {
+fn profile_card(ctx: &UiCtx, profile: &ConfigProfile, selected: bool) -> ButtonElement {
     let target = ctx.clone();
     let id = profile.id.clone();
     let rename_id = profile.id.clone();
@@ -436,7 +442,21 @@ fn profile_card(ctx: &UiCtx, profile: &ConfigProfile, selected: bool) -> View {
         .clone()
         .map(|identity| format!("玩家 ID：{identity}"))
         .unwrap_or_else(|| "未识别玩家 ID".to_string());
-    view()
+    button()
+        .selected(selected)
+        .accessibility_label(format!("选择配置 {}", profile.display_name))
+        .on_press(move || {
+            target.config_profile_selected.set(Some(id.clone()));
+            target.config_profile_rename.set(rename_name.clone());
+            target
+                .config_profile_rename_for
+                .set(Some(rename_id.clone()));
+        })
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -448,15 +468,6 @@ fn profile_card(ctx: &UiCtx, profile: &ConfigProfile, selected: bool) -> View {
         .bg(if selected { ACCENT_TINT } else { TINT_06 })
         .border(px(BORDER_WIDTH))
         .border_color(if selected { ACCENT_LINE } else { BORDER })
-        .role(AccessibilityRole::Button)
-        .label(format!("选择配置 {}", profile.display_name))
-        .on_press(move || {
-            target.config_profile_selected.set(Some(id.clone()));
-            target.config_profile_rename.set(rename_name.clone());
-            target
-                .config_profile_rename_for
-                .set(Some(rename_id.clone()));
-        })
         .child(
             view()
                 .flex()

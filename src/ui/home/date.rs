@@ -28,39 +28,90 @@ pub(super) fn date_heading(date: Date) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holiday {
+    NewYear,
+    Valentines,
+    WomensDay,
+    AprilFools,
+    LaborDay,
+    YouthDay,
+    ChildrensDay,
+    PartyDay,
+    ArmyDay,
+    TeachersDay,
+    NationalDay,
+    Halloween,
+    ChristmasEve,
+    Christmas,
+    NewYearsEve,
+}
+
+impl Holiday {
+    fn from_date(month: u8, day: u8) -> Option<Self> {
+        Some(match (month, day) {
+            (1, 1) => Self::NewYear,
+            (2, 14) => Self::Valentines,
+            (3, 8) => Self::WomensDay,
+            (4, 1) => Self::AprilFools,
+            (5, 1) => Self::LaborDay,
+            (5, 4) => Self::YouthDay,
+            (6, 1) => Self::ChildrensDay,
+            (7, 1) => Self::PartyDay,
+            (8, 1) => Self::ArmyDay,
+            (9, 10) => Self::TeachersDay,
+            (10, 1) => Self::NationalDay,
+            (10, 31) => Self::Halloween,
+            (12, 24) => Self::ChristmasEve,
+            (12, 25) => Self::Christmas,
+            (12, 31) => Self::NewYearsEve,
+            _ => return None,
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::NewYear => "元旦",
+            Self::Valentines => "情人节",
+            Self::WomensDay => "妇女节",
+            Self::AprilFools => "愚人节",
+            Self::LaborDay => "劳动节",
+            Self::YouthDay => "青年节",
+            Self::ChildrensDay => "儿童节",
+            Self::PartyDay => "建党节",
+            Self::ArmyDay => "建军节",
+            Self::TeachersDay => "教师节",
+            Self::NationalDay => "国庆节",
+            Self::Halloween => "万圣夜",
+            Self::ChristmasEve => "平安夜",
+            Self::Christmas => "圣诞节",
+            Self::NewYearsEve => "跨年夜",
+        }
+    }
+
+    fn phrase(self) -> String {
+        match self {
+            Self::Christmas => "圣诞快乐，钩钩命中。".to_string(),
+            Self::ChristmasEve => "平安夜，愿每一钩都准。".to_string(),
+            Self::NewYear => "新年快乐，愿钩钩命中。".to_string(),
+            Self::NewYearsEve => "跨年夜，跑完最后一张图。".to_string(),
+            Self::NationalDay | Self::LaborDay | Self::ChildrensDay => {
+                format!("{}快乐，去跑张图吧。", self.name())
+            }
+            _ => format!("今天是{}，去跑张图吧。", self.name()),
+        }
+    }
+}
+
 /// 当天对应的公历节日。
 pub(super) fn holiday_name(month: u8, day: u8) -> Option<&'static str> {
-    match (month, day) {
-        (1, 1) => Some("元旦"),
-        (2, 14) => Some("情人节"),
-        (3, 8) => Some("妇女节"),
-        (4, 1) => Some("愚人节"),
-        (5, 1) => Some("劳动节"),
-        (5, 4) => Some("青年节"),
-        (6, 1) => Some("儿童节"),
-        (7, 1) => Some("建党节"),
-        (8, 1) => Some("建军节"),
-        (9, 10) => Some("教师节"),
-        (10, 1) => Some("国庆节"),
-        (10, 31) => Some("万圣夜"),
-        (12, 24) => Some("平安夜"),
-        (12, 25) => Some("圣诞节"),
-        (12, 31) => Some("跨年夜"),
-        _ => None,
-    }
+    Holiday::from_date(month, day).map(Holiday::name)
 }
 
 /// 跟随节日或时段的 DDNet 短句。
 pub(super) fn flavor_phrase(month: u8, day: u8, hour: u8) -> String {
-    if let Some(holiday) = holiday_name(month, day) {
-        return match holiday {
-            "圣诞节" => "圣诞快乐，钩钩命中。".to_string(),
-            "平安夜" => "平安夜，愿每一钩都准。".to_string(),
-            "元旦" => "新年快乐，愿钩钩命中。".to_string(),
-            "跨年夜" => "跨年夜，跑完最后一张图。".to_string(),
-            "国庆节" | "劳动节" | "儿童节" => format!("{holiday}快乐，去跑张图吧。"),
-            _ => format!("今天是{holiday}，去跑张图吧。"),
-        };
+    if let Some(holiday) = Holiday::from_date(month, day) {
+        return holiday.phrase();
     }
     match hour {
         0..=4 => "夜深了，矿洞还很安静。".to_string(),
@@ -140,7 +191,8 @@ fn timestamp_label_with_offset(
     format!("{prefix} {:02}:{:02}", datetime.hour(), datetime.minute())
 }
 
-fn weekday_cn(weekday: Weekday) -> &'static str {
+/// 星期中文全称。
+pub(crate) fn weekday_cn(weekday: Weekday) -> &'static str {
     match weekday {
         Weekday::Monday => "星期一",
         Weekday::Tuesday => "星期二",

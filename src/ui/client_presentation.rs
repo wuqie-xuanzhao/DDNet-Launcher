@@ -1,5 +1,6 @@
-//! 客户端实际图标资源：启动台与客户端管理页共用。
+//! 客户端公共展示：实际图标资源与展示标题。
 
+use crate::models::ClientInstallation;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
@@ -20,4 +21,17 @@ pub(crate) fn client_icon(size: f32) -> View {
         .h(px(size))
         .object_fit(ResizeMode::Contain),
     )
+}
+
+/// 客户端展示标题：存在有效且不同于显示名称的版本号时追加版本。
+pub(crate) fn client_display_title(client: &ClientInstallation) -> String {
+    match client
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|version| !version.is_empty() && *version != client.display_name)
+    {
+        Some(version) => format!("{} {version}", client.display_name),
+        None => client.display_name.clone(),
+    }
 }

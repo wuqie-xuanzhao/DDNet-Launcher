@@ -16,6 +16,7 @@ use super::shell::PAGE_TOP_PADDING;
 use super::state::{ToastTone, UiCtx};
 use super::theme::*;
 use helpers::saved_draft;
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 pub(super) use helpers::{
@@ -318,9 +319,17 @@ fn settings_nav_group(title: &'static str) -> View {
 }
 
 /// 单个设置分类导航项。
-fn settings_nav_item(ctx: &UiCtx, section: SettingsSection, selected: bool) -> View {
+fn settings_nav_item(ctx: &UiCtx, section: SettingsSection, selected: bool) -> ButtonElement {
     let ctx_click = ctx.clone();
-    view()
+    button()
+        .selected(selected)
+        .accessibility_label(format!("设置分类：{}", section.title()))
+        .on_press(move || {
+            ctx_click.settings_section.set(section);
+            if section == SettingsSection::Storage {
+                ctx_click.load_storage();
+            }
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -331,21 +340,17 @@ fn settings_nav_item(ctx: &UiCtx, section: SettingsSection, selected: bool) -> V
         .flex_shrink_0()
         .rounded_xl()
         .bg(if selected { ACCENT } else { TRANSPARENT })
-        .role(AccessibilityRole::Button)
-        .label(format!("设置分类：{}", section.title()))
-        .window_drag(false)
-        .on_press(move || {
-            ctx_click.settings_section.set(section);
-            if section == SettingsSection::Storage {
-                ctx_click.load_storage();
-            }
-        })
         .hover(|style| {
             if selected {
                 style.bg(ACCENT_HOVER)
             } else {
                 style.bg(PANEL_ALT)
             }
+        })
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
         })
         .transition_colors()
         .duration(MOTION_FAST)

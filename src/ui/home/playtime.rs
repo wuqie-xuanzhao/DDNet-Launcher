@@ -4,10 +4,12 @@ mod detail;
 mod helpers;
 
 use crate::models::playtime::{PlaytimeDay, PlaytimeHistory};
+use crate::ui::home::weekday_cn;
 use crate::ui::icons::{icon, Icon};
 use crate::ui::state::UiCtx;
 use crate::ui::theme::*;
 use helpers::*;
+use nsh_base::button;
 use nsh_core::prelude::*;
 use std::collections::HashMap;
 use time::Date;
@@ -19,7 +21,7 @@ const CALENDAR_WIDTH_RATIO: f32 = 0.47;
 const INSIGHTS_WIDTH_RATIO: f32 = 0.53;
 /// 最小窗口下仍能容纳 7 列日期格的最小日历宽度。
 const CALENDAR_MIN_WIDTH: f32 = 230.0;
-const CELL_HEIGHT: f32 = 28.0;
+const CELL_HEIGHT: f32 = 36.0;
 pub(super) const CELL_GAP: f32 = 4.0;
 const BAR_AREA_HEIGHT: f32 = 126.0;
 
@@ -170,7 +172,7 @@ impl PlaytimeView<'_> {
         let days = days_in_month(year, month) as usize;
         let total_cells = (leading + days).div_ceil(7) * 7;
         let mut rows: Vec<View> = Vec::new();
-        let mut cells: Vec<View> = Vec::new();
+        let mut cells: Vec<AnyElement> = Vec::new();
         for index in 0..total_cells {
             if index >= leading && index < leading + days {
                 let day = (index - leading + 1) as u8;
@@ -180,7 +182,13 @@ impl PlaytimeView<'_> {
                 let record = self.day_map.get(key.as_str()).copied();
                 cells.push(self.day_cell(date, &key, record));
             } else {
-                cells.push(view().flex_1().min_w(px(0.0)).h(px(CELL_HEIGHT)));
+                cells.push(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .h(px(CELL_HEIGHT))
+                        .into_element(),
+                );
             }
             if cells.len() == 7 {
                 rows.push(
@@ -228,7 +236,7 @@ impl PlaytimeView<'_> {
             )
     }
 
-    fn nav_button(&self, cursor: (i32, u8), delta: i32, kind: Icon) -> View {
+    fn nav_button(&self, cursor: (i32, u8), delta: i32, kind: Icon) -> AnyElement {
         let (year, month) = cursor;
         let ctx = self.ctx.clone();
         let label = if delta < 0 {
@@ -236,7 +244,9 @@ impl PlaytimeView<'_> {
         } else {
             "下一个月"
         };
-        view()
+        button()
+            .accessibility_label(label)
+            .on_press(move || shift_month(&ctx, year, month, delta))
             .flex()
             .items_center()
             .justify_center()
@@ -245,19 +255,21 @@ impl PlaytimeView<'_> {
             .bg(TINT_06)
             .border(px(BORDER_WIDTH))
             .border_color(BORDER)
-            .role(AccessibilityRole::Button)
-            .label(label)
-            .window_drag(false)
-            .on_press(move || shift_month(&ctx, year, month, delta))
             .hover(|s| s.bg(PANEL_HOVER).border_color(BORDER_STRONG))
             .active(|s| s.scale(0.94))
+            .focus_visible(|s| {
+                s.outline(px(FOCUS_RING_WIDTH))
+                    .outline_color(ACCENT)
+                    .outline_offset(px(2.0))
+            })
             .transition()
             .duration(MOTION_FAST)
             .ease_out()
             .child(icon(kind, 14.0, TEXT_SOFT))
+            .into_element()
     }
 
-    fn day_cell(&self, date: Date, key: &str, record: Option<&PlaytimeDay>) -> View {
+    fn day_cell(&self, date: Date, key: &str, record: Option<&PlaytimeDay>) -> AnyElement {
         let seconds = record.map(|day| day.total_seconds).unwrap_or(0);
         let level = heat_level(seconds);
         let selected = key == self.selected_key;
@@ -286,7 +298,10 @@ impl PlaytimeView<'_> {
         let key_click = key.to_string();
         let label = format!("{}，{}", date_label(date), duration_phrase(seconds));
         let bright_hover = (selected && level > 0) || level >= 4;
-        view()
+        button()
+            .selected(selected)
+            .accessibility_label(label)
+            .on_press(move || ctx.playtime_selected_day.set(key_click.clone()))
             .flex()
             .items_center()
             .justify_center()
@@ -298,10 +313,6 @@ impl PlaytimeView<'_> {
             .border(px(2.0))
             .border_color(border_color)
             .opacity(if future && seconds == 0 { 0.55 } else { 1.0 })
-            .role(AccessibilityRole::Button)
-            .label(label)
-            .window_drag(false)
-            .on_press(move || ctx.playtime_selected_day.set(key_click.clone()))
             .hover(move |s| {
                 s.bg(if bright_hover {
                     ACCENT_HOVER
@@ -310,6 +321,11 @@ impl PlaytimeView<'_> {
                 })
             })
             .active(|s| s.scale(0.94))
+            .focus_visible(|s| {
+                s.outline(px(FOCUS_RING_WIDTH))
+                    .outline_color(ACCENT)
+                    .outline_offset(px(2.0))
+            })
             .transition()
             .duration(MOTION_FAST)
             .ease_out()
@@ -324,6 +340,7 @@ impl PlaytimeView<'_> {
                     })
                     .text_color(text_color),
             )
+            .into_element()
     }
 
     fn insights_column(&self) -> View {
@@ -438,7 +455,7 @@ impl PlaytimeView<'_> {
     }
 
     fn insights_chart(&self, week: &[(Date, u64)], max_seconds: u64) -> View {
-        let bars: Vec<View> = week
+        let bars: Vec<AnyElement> = week
             .iter()
             .map(|(date, seconds)| self.week_bar(*date, *seconds, max_seconds))
             .collect();
@@ -451,7 +468,7 @@ impl PlaytimeView<'_> {
             .children(bars)
     }
 
-    fn week_bar(&self, date: Date, seconds: u64, max_seconds: u64) -> View {
+    fn week_bar(&self, date: Date, seconds: u64, max_seconds: u64) -> AnyElement {
         let selected = date == self.selected_date;
         let height = if seconds == 0 || max_seconds == 0 {
             4.0
@@ -467,23 +484,27 @@ impl PlaytimeView<'_> {
         };
         let label_color = if selected { ACCENT } else { MUTED };
         let ctx = self.ctx.clone();
-        view()
+        button()
+            .selected(selected)
+            .accessibility_label(format!(
+                "选择 {}，{}",
+                date_label(date),
+                duration_phrase(seconds)
+            ))
+            .on_press(move || select_day(&ctx, date))
             .flex()
             .flex_col()
             .items_center()
             .gap(px(6.0))
             .flex_1()
             .min_w(px(0.0))
-            .role(AccessibilityRole::Button)
-            .label(format!(
-                "选择 {}，{}",
-                date_label(date),
-                duration_phrase(seconds)
-            ))
-            .window_drag(false)
-            .on_press(move || select_day(&ctx, date))
             .hover(|s| s.opacity(0.82))
             .active(|s| s.scale(0.96))
+            .focus_visible(|s| {
+                s.outline(px(FOCUS_RING_WIDTH))
+                    .outline_color(ACCENT)
+                    .outline_offset(px(2.0))
+            })
             .transition()
             .duration(MOTION_FAST)
             .ease_out()
@@ -514,6 +535,7 @@ impl PlaytimeView<'_> {
                     .text_size(px(10.5))
                     .text_color(label_color),
             )
+            .into_element()
     }
 
     fn seconds_on(&self, date: Date) -> u64 {

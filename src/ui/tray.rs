@@ -65,6 +65,7 @@ mod platform {
 
     use crate::ui::icons::{icon, Icon};
     use crate::ui::theme::*;
+    use nsh_base::button;
 
     /// nsh 托盘回调消息（nsh-platform-windows 内部 `WM_APP + 6`）。
     const TRAY_MESSAGE: u32 = 0x8006;
@@ -431,8 +432,11 @@ mod platform {
     }
 
     /// 单行菜单项：左侧线条图标 + 紧凑文字 + 悬停高亮。
-    fn menu_row(kind: Icon, label: &'static str, on_press: impl Fn() + 'static) -> View {
-        view()
+    fn menu_row(kind: Icon, label: &'static str, on_press: impl Fn() + 'static) -> ButtonElement {
+        button()
+            .role(Some(AccessibilityRole::Menuitem))
+            .accessibility_label(label)
+            .on_press(on_press)
             .flex()
             .flex_row()
             .items_center()
@@ -441,10 +445,13 @@ mod platform {
             .w_full()
             .px(px(12.0))
             .rounded(px(12.0))
-            .window_drag(false)
-            .on_press(on_press)
             .hover(|s| s.bg(TINT_16))
             .active(|s| s.bg(TINT_24).scale(0.99))
+            .focus_visible(|s| {
+                s.outline(px(FOCUS_RING_WIDTH))
+                    .outline_color(ACCENT)
+                    .outline_offset(px(2.0))
+            })
             .transition()
             .duration(MOTION_FAST)
             .ease_out()

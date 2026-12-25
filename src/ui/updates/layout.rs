@@ -5,6 +5,7 @@ use crate::ui::icons::{icon, Icon};
 use crate::ui::shell::PAGE_TOP_PADDING;
 use crate::ui::state::{ToastTone, UiCtx};
 use crate::ui::theme::*;
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 /// 更新与下载页面。
@@ -136,7 +137,7 @@ fn group_header(
     group: &UpdatesClientGroup,
     expanded: bool,
     selected_in_group: bool,
-) -> View {
+) -> ButtonElement {
     let ctx_click = ctx.clone();
     let toggle_id = group.client_id.clone();
     let representative_id = group
@@ -145,7 +146,24 @@ fn group_header(
         .find(|client| client.is_default)
         .or_else(|| group.clients.first())
         .map(|client| client.id.clone());
-    view()
+    button()
+        .expanded(Some(expanded))
+        .selected(selected_in_group)
+        .accessibility_label(format!("更新页面选择客户端分组 {}", group.display_name))
+        .on_press(move || {
+            if ctx_click.official_installing.get_untracked().is_some() {
+                ctx_click.notify(
+                    ToastTone::Info,
+                    "官方版本下载或安装进行中，请等待当前任务完成。".to_string(),
+                );
+                return;
+            }
+            if selected_in_group {
+                ctx_click.toggle_updates_group(&toggle_id);
+            } else if let Some(id) = representative_id.as_deref() {
+                ctx_click.select_updates_client(id);
+            }
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -166,22 +184,10 @@ fn group_header(
         } else {
             BORDER
         })
-        .role(AccessibilityRole::Button)
-        .label(format!("更新页面选择客户端分组 {}", group.display_name))
-        .window_drag(false)
-        .on_press(move || {
-            if ctx_click.official_installing.get_untracked().is_some() {
-                ctx_click.notify(
-                    ToastTone::Info,
-                    "官方版本下载或安装进行中，请等待当前任务完成。".to_string(),
-                );
-                return;
-            }
-            if selected_in_group {
-                ctx_click.toggle_updates_group(&toggle_id);
-            } else if let Some(id) = representative_id.as_deref() {
-                ctx_click.select_updates_client(id);
-            }
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
         })
         .child(group_header_content(group, expanded))
         .child(badge(group.clients.len().to_string(), TEXT_SOFT, TINT_12))
@@ -213,11 +219,20 @@ fn group_header_content(group: &UpdatesClientGroup, expanded: bool) -> View {
         )
 }
 
-fn instance_item(ctx: &UiCtx, client: &ClientInstallation, selected: bool) -> View {
+fn instance_item(ctx: &UiCtx, client: &ClientInstallation, selected: bool) -> ButtonElement {
     let ctx_click = ctx.clone();
     let id = client.id.clone();
     let healthy = client.health == ClientHealth::Ok;
-    view()
+    button()
+        .selected(selected)
+        .accessibility_label(format!(
+            "更新页面选择 {} {}",
+            client.display_name,
+            client.version.as_deref().unwrap_or("未知版本")
+        ))
+        .on_press(move || {
+            ctx_click.select_updates_client(&id);
+        })
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -229,15 +244,10 @@ fn instance_item(ctx: &UiCtx, client: &ClientInstallation, selected: bool) -> Vi
         .bg(if selected { TINT_12 } else { TRANSPARENT })
         .border(px(BORDER_WIDTH))
         .border_color(if selected { ACCENT_LINE } else { TRANSPARENT })
-        .role(AccessibilityRole::Button)
-        .label(format!(
-            "更新页面选择 {} {}",
-            client.display_name,
-            client.version.as_deref().unwrap_or("未知版本")
-        ))
-        .window_drag(false)
-        .on_press(move || {
-            ctx_click.select_updates_client(&id);
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
         })
         .child(
             view()

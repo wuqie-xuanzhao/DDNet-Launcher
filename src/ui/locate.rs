@@ -444,7 +444,7 @@ fn later_tab() -> View {
 }
 
 /// 底部主操作按钮。
-fn primary_action(ctx: &UiCtx) -> View {
+fn primary_action(ctx: &UiCtx) -> ButtonElement {
     let tab = ctx.locate_tab.get();
     match tab {
         LocateTab::Later => advance_button(ctx, "下一步"),
@@ -495,7 +495,7 @@ fn primary_action(ctx: &UiCtx) -> View {
 }
 
 /// 前进到导览页。
-fn advance_button(ctx: &UiCtx, label: &'static str) -> View {
+fn advance_button(ctx: &UiCtx, label: &'static str) -> ButtonElement {
     let ctx_next = ctx.clone();
     btn_primary(text(label), move || {
         ctx_next.update_launcher(|state| state.advance());

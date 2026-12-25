@@ -3,6 +3,7 @@
 use super::helpers::*;
 use super::PlaytimeView;
 use crate::models::playtime::{ActivePlaySession, PlaytimeDay};
+use crate::ui::home::weekday_cn;
 use crate::ui::theme::*;
 use nsh_core::prelude::*;
 

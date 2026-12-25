@@ -127,7 +127,7 @@ fn data_dir_row(overview: &StorageOverview) -> View {
             .gap_2()
             .w_full()
             .child(path_box(path))
-            .child(row_footer(mode, vec![open])),
+            .child(row_footer(mode, vec![open.into_element()])),
     )
 }
 
@@ -182,7 +182,7 @@ fn cache_dir_row(ctx: &UiCtx, overview: &StorageOverview, busy: Option<StorageBu
                     TEXT_SOFT,
                     PANEL_ALT,
                 ),
-                vec![clear, open],
+                vec![clear.into_element(), open.into_element()],
             )),
     )
 }
@@ -231,17 +231,18 @@ fn backup_location_row(ctx: &UiCtx, overview: &StorageOverview, busy: Option<Sto
             ctx_change.pick_backup_directory();
         }),
     };
-    let mut buttons = vec![change];
+    let mut buttons: Vec<AnyElement> = vec![change.into_element()];
     if custom {
         let ctx_reset = ctx.clone();
         buttons.push(match busy {
-            Some(_) => btn_quiet_disabled(text("恢复默认位置")),
+            Some(_) => btn_quiet_disabled(text("恢复默认位置")).into_element(),
             None => btn_quiet(text("恢复默认位置"), move || {
                 ctx_reset.reset_backup_directory();
-            }),
+            })
+            .into_element(),
         });
     }
-    buttons.push(open);
+    buttons.push(open.into_element());
     let location_badge = if custom {
         badge("自定义位置", ACCENT, ACCENT_TINT)
     } else {
@@ -432,7 +433,7 @@ fn path_box(path: String) -> View {
 }
 
 /// 路径框下方的一行：左侧状态徽章，右侧操作按钮。
-fn row_footer(left: impl IntoElement, buttons: Vec<View>) -> View {
+fn row_footer(left: impl IntoElement, buttons: Vec<AnyElement>) -> View {
     view()
         .flex()
         .flex_row()
@@ -452,7 +453,7 @@ fn row_footer(left: impl IntoElement, buttons: Vec<View>) -> View {
 }
 
 /// 使用系统默认方式打开文件夹的按钮。
-fn open_dir_button(label: &'static str, path: String) -> View {
+fn open_dir_button(label: &'static str, path: String) -> ButtonElement {
     btn_secondary(text(label), move || {
         drop(open_path(path.clone()));
     })

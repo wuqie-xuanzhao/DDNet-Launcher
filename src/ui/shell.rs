@@ -5,6 +5,7 @@ use super::panel_surface::with_panel_surface;
 use super::state::{Page, UiCtx};
 use super::theme::*;
 use super::{accounts, clients, home, settings, updates};
+use nsh_base::button;
 use nsh_core::prelude::*;
 
 /// 外壳四周留白。
@@ -136,60 +137,54 @@ fn nav_item(
 ) -> View {
     let (kind, label) = meta;
     view()
-        .flex()
-        .items_center()
-        .justify_center()
         .size(px(48.0))
         .flex_shrink_0()
-        .rounded_2xl()
-        .bg(if active {
-            ACCENT
-        } else if tour_mode {
-            PANEL_ALT
-        } else {
-            TRANSPARENT
-        })
-        .border(px(BORDER_WIDTH))
-        .border_color(if tour_mode && active {
-            ACCENT
-        } else {
-            TRANSPARENT
-        })
-        .role(AccessibilityRole::Button)
-        .label(label)
         .window_drag(false)
-        .on_press(move || {
-            if !tour_mode {
-                on_press();
-            }
-        })
-        .hover(|s| {
-            if active {
-                s.bg(ACCENT_HOVER)
-            } else {
-                s.bg(PANEL_ALT)
-            }
-        })
-        .active(|s| s.scale(0.96))
-        .transition()
-        .duration(MOTION_FAST)
-        .ease_out()
-        .child(icon(kind, 20.0, if active { INK } else { TEXT_SOFT }))
-        .tooltip(
-            view()
-                .px(px(9.0))
-                .py(px(5.0))
-                .rounded_lg()
-                .bg(POPUP)
+        .child(
+            button()
+                .selected(active)
+                .accessibility_label(label)
+                .on_press(move || {
+                    if !tour_mode {
+                        on_press();
+                    }
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .rounded_2xl()
+                .bg(if active {
+                    ACCENT
+                } else if tour_mode {
+                    PANEL_ALT
+                } else {
+                    TRANSPARENT
+                })
                 .border(px(BORDER_WIDTH))
-                .border_color(BORDER_STRONG)
-                .child(
-                    text(label)
-                        .font_family(FONT_BODY)
-                        .text_size(px(11.5))
-                        .text_color(TEXT),
-                )
-                .into_element(),
+                .border_color(if tour_mode && active {
+                    ACCENT
+                } else {
+                    TRANSPARENT
+                })
+                .hover(|s| {
+                    if active {
+                        s.bg(ACCENT_HOVER)
+                    } else {
+                        s.bg(PANEL_ALT)
+                    }
+                })
+                .active(|s| s.scale(0.96))
+                .focus_visible(|s| {
+                    s.outline(px(FOCUS_RING_WIDTH))
+                        .outline_color(ACCENT)
+                        .outline_offset(px(2.0))
+                })
+                .transition()
+                .duration(MOTION_FAST)
+                .ease_out()
+                .child(icon(kind, 20.0, if active { INK } else { TEXT_SOFT }))
+                .tooltip(tooltip_box(label)),
         )
 }
 

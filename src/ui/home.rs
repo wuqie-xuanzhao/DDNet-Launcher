@@ -9,6 +9,8 @@ mod date;
 mod hero;
 mod playtime;
 
+pub(crate) use date::weekday_cn;
+
 /// 左侧主卡片占内容区宽度的固定比例，窗口缩放时保持比例。
 const HERO_WIDTH_RATIO: f32 = 0.36;
 

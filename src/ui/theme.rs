@@ -1,6 +1,8 @@
 //! 浅深色工作台主题：中性表面、高对比主强调色与自适应边框。
 
 use super::icons::{icon, Icon};
+use nsh_base::button;
+pub(crate) use nsh_base::ButtonElement;
 use nsh_core::element::input;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
@@ -28,6 +30,8 @@ pub(crate) fn motion_enabled() -> bool {
 pub(crate) const BORDER_WIDTH: f32 = 1.5;
 /// 开关边框粗细（逻辑点），比普通描边更醒目。
 pub(crate) const TOGGLE_BORDER_WIDTH: f32 = 2.0;
+/// 键盘焦点环宽度（逻辑点）。
+pub(crate) const FOCUS_RING_WIDTH: f32 = 2.0;
 
 /// 标题字体。
 pub(crate) const FONT_DISPLAY: &str = "MiSans";
@@ -104,9 +108,13 @@ pub(crate) fn panel() -> View {
         .border_color(BORDER)
         .rounded_2xl()
 }
-/// 实心胶囊主按钮。
-pub(crate) fn btn_primary<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> View {
-    view()
+/// 实心胶囊主按钮（语义 Button，带键盘激活与焦点环）。
+pub(crate) fn btn_primary<L: IntoElement>(
+    label: L,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .on_press(on_press)
         .flex()
         .flex_row()
         .items_center()
@@ -119,10 +127,13 @@ pub(crate) fn btn_primary<L: IntoElement>(label: L, on_press: impl Fn() + 'stati
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::SEMIBOLD)
-        .window_drag(false)
-        .on_press(on_press)
         .hover(|s| s.bg(ACCENT_HOVER))
         .active(|s| s.bg(ACCENT_HOVER).scale(0.98))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
@@ -130,8 +141,9 @@ pub(crate) fn btn_primary<L: IntoElement>(label: L, on_press: impl Fn() + 'stati
 }
 
 /// 主按钮禁用/加载态。
-pub(crate) fn btn_primary_disabled<L: IntoElement>(label: L) -> View {
-    view()
+pub(crate) fn btn_primary_disabled<L: IntoElement>(label: L) -> ButtonElement {
+    button()
+        .disabled(true)
         .flex()
         .flex_row()
         .items_center()
@@ -144,13 +156,16 @@ pub(crate) fn btn_primary_disabled<L: IntoElement>(label: L) -> View {
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::SEMIBOLD)
-        .window_drag(false)
         .child(label)
 }
 
 /// 深色描边胶囊次按钮。
-pub(crate) fn btn_secondary<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> View {
-    view()
+pub(crate) fn btn_secondary<L: IntoElement>(
+    label: L,
+    on_press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .on_press(on_press)
         .flex()
         .flex_row()
         .items_center()
@@ -165,10 +180,13 @@ pub(crate) fn btn_secondary<L: IntoElement>(label: L, on_press: impl Fn() + 'sta
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::MEDIUM)
-        .window_drag(false)
-        .on_press(on_press)
         .hover(|s| s.bg(PANEL_HOVER))
         .active(|s| s.bg(PANEL_HOVER).scale(0.98))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
@@ -176,8 +194,9 @@ pub(crate) fn btn_secondary<L: IntoElement>(label: L, on_press: impl Fn() + 'sta
 }
 
 /// 次按钮禁用/加载态。
-pub(crate) fn btn_secondary_disabled<L: IntoElement>(label: L) -> View {
-    view()
+pub(crate) fn btn_secondary_disabled<L: IntoElement>(label: L) -> ButtonElement {
+    button()
+        .disabled(true)
         .flex()
         .flex_row()
         .items_center()
@@ -192,13 +211,13 @@ pub(crate) fn btn_secondary_disabled<L: IntoElement>(label: L) -> View {
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::MEDIUM)
-        .window_drag(false)
         .child(label)
 }
 
 /// 危险操作按钮（红色描边）。
-pub(crate) fn btn_danger<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> View {
-    view()
+pub(crate) fn btn_danger<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> ButtonElement {
+    button()
+        .on_press(on_press)
         .flex()
         .flex_row()
         .items_center()
@@ -213,10 +232,13 @@ pub(crate) fn btn_danger<L: IntoElement>(label: L, on_press: impl Fn() + 'static
         .text_size(px(13.5))
         .font_family(FONT_BODY)
         .font_weight(FontWeight::SEMIBOLD)
-        .window_drag(false)
-        .on_press(on_press)
         .hover(|s| s.bg(RED_HOVER))
         .active(|s| s.scale(0.98))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
@@ -224,8 +246,9 @@ pub(crate) fn btn_danger<L: IntoElement>(label: L, on_press: impl Fn() + 'static
 }
 
 /// 弱化文字按钮。
-pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> View {
-    view()
+pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static) -> ButtonElement {
+    button()
+        .on_press(on_press)
         .flex()
         .flex_row()
         .items_center()
@@ -236,9 +259,12 @@ pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static)
         .text_color(MUTED)
         .text_size(px(12.5))
         .font_family(FONT_BODY)
-        .window_drag(false)
-        .on_press(on_press)
         .hover(|s| s.bg(TINT_0A).text_color(TEXT))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
         .transition()
         .duration(MOTION_FAST)
         .ease_out()
@@ -246,8 +272,9 @@ pub(crate) fn btn_quiet<L: IntoElement>(label: L, on_press: impl Fn() + 'static)
 }
 
 /// 弱化文字按钮禁用/加载态。
-pub(crate) fn btn_quiet_disabled<L: IntoElement>(label: L) -> View {
-    view()
+pub(crate) fn btn_quiet_disabled<L: IntoElement>(label: L) -> ButtonElement {
+    button()
+        .disabled(true)
         .flex()
         .flex_row()
         .items_center()
@@ -258,7 +285,6 @@ pub(crate) fn btn_quiet_disabled<L: IntoElement>(label: L) -> View {
         .text_color(MUTED)
         .text_size(px(12.5))
         .font_family(FONT_BODY)
-        .window_drag(false)
         .child(label)
 }
 
@@ -294,10 +320,13 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
     let active_index = items.iter().position(|item| item.1).unwrap_or(0);
     let inner_width = (width - 8.0).max(1.0);
     let item_width = inner_width / count as f32;
-    let mut buttons: Vec<View> = Vec::new();
+    let mut buttons: Vec<ButtonElement> = Vec::new();
     for (label, active, on_press) in items {
         buttons.push(
-            view()
+            button()
+                .selected(active)
+                .accessibility_label(label)
+                .on_press(on_press)
                 .flex()
                 .flex_1()
                 .items_center()
@@ -312,9 +341,12 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
                 } else {
                     FontWeight::MEDIUM
                 })
-                .window_drag(false)
-                .on_press(on_press)
                 .hover(|s| if active { s } else { s.bg(TINT_0A) })
+                .focus_visible(|s| {
+                    s.outline(px(FOCUS_RING_WIDTH))
+                        .outline_color(ACCENT)
+                        .outline_offset(px(2.0))
+                })
                 .transition_colors()
                 .duration(MOTION_BASE)
                 .ease_out()
@@ -330,7 +362,6 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
         .bg(BG_DEEP)
         .border(px(BORDER_WIDTH))
         .border_color(BORDER)
-        .window_drag(false)
         .child(
             view()
                 .absolute()
@@ -373,34 +404,47 @@ pub(crate) fn icon_tile(kind: Icon, size: f32) -> View {
         .child(icon(kind, size * 0.5, TEXT))
 }
 
-/// 开关控件。
-pub(crate) fn toggle_switch(checked: bool, on_toggle: impl Fn() + 'static) -> View {
-    view()
-        .flex()
-        .items_center()
-        .w(px(40.0))
-        .h(px(23.0))
+/// 开关控件；使用语义 Switch 并暴露可访问名称。
+pub(crate) fn toggle_switch(
+    checked: bool,
+    accessibility_label: &'static str,
+    on_toggle: impl Fn() + 'static,
+) -> AnyElement {
+    nsh_base::switch()
+        .checked(checked)
+        .accessibility_label(accessibility_label)
+        .on_change(move |_next: &bool| on_toggle())
         .flex_shrink_0()
         .rounded_full()
-        .border(px(TOGGLE_BORDER_WIDTH))
-        .border_color(if checked { ACCENT_LINE } else { BORDER_STRONG })
-        .bg(if checked { ACCENT_TINT } else { BG_DEEP })
-        .window_drag(false)
-        .on_press(on_toggle)
-        .transition_colors()
-        .duration(MOTION_BASE)
-        .ease_out()
-        .child(
-            view()
-                .size(px(15.0))
+        .focus_visible(|s| {
+            s.outline(px(FOCUS_RING_WIDTH))
+                .outline_color(ACCENT)
+                .outline_offset(px(2.0))
+        })
+        .track_style(move |s| {
+            s.flex()
+                .items_center()
+                .w(px(40.0))
+                .h(px(23.0))
+                .rounded_full()
+                .border(px(TOGGLE_BORDER_WIDTH))
+                .border_color(if checked { ACCENT_LINE } else { BORDER_STRONG })
+                .bg(if checked { ACCENT_TINT } else { BG_DEEP })
+                .transition_colors()
+                .duration(MOTION_BASE)
+                .ease_out()
+        })
+        .thumb_style(move |s| {
+            s.size(px(15.0))
                 .rounded_full()
                 .ml(px(3.0))
                 .bg(if checked { ACCENT } else { MUTED })
                 .translate_x(px(if checked { 18.0 } else { 0.0 }))
                 .transition_transform()
                 .duration(MOTION_BASE)
-                .ease_out(),
-        )
+                .ease_out()
+        })
+        .into_element()
 }
 
 /// 带标题与说明的开关行。
@@ -427,7 +471,7 @@ pub(crate) fn toggle_row(
                 .child(t_body(title, 13.0).text_color(TEXT))
                 .child(t_dim(description, 11.5)),
         )
-        .child(toggle_switch(checked, on_toggle))
+        .child(toggle_switch(checked, title, on_toggle))
 }
 
 /// 细进度条。
@@ -471,7 +515,6 @@ pub(crate) fn text_input(
         .text_color(TEXT)
         .text_size(px(13.0))
         .font_family(FONT_BODY)
-        .window_drag(false)
         .on_change(move |text: &str| on_change(text.to_string()))
 }
 
@@ -495,7 +538,6 @@ pub(crate) fn text_area(
         .text_color(TEXT)
         .text_size(px(12.0))
         .font_family(FONT_MONO)
-        .window_drag(false)
         .on_change(move |text: &str| on_change(text.to_string()))
 }
 
@@ -539,4 +581,24 @@ pub(crate) fn history_status_badge(status: &crate::models::InstallHistoryStatus)
         InstallHistoryStatus::Failed => badge("失败", RED, RED_TINT),
         InstallHistoryStatus::RolledBack => badge("已回滚", YELLOW, YELLOW_TINT),
     }
+}
+
+/// 通用悬浮提示气泡；使用语义 Tooltip，支持键盘焦点与 Esc 收起。
+pub(crate) fn tooltip_box(label: impl IntoReactive<SharedString>) -> nsh_base::TooltipElement {
+    nsh_base::tooltip().delay(450.0).child(
+        view()
+            .px(px(9.0))
+            .py(px(5.0))
+            .rounded_lg()
+            .bg(POPUP)
+            .border(px(BORDER_WIDTH))
+            .border_color(BORDER_STRONG)
+            .pointer_events(PointerEvents::None)
+            .child(
+                text(label)
+                    .font_family(FONT_BODY)
+                    .text_size(px(11.5))
+                    .text_color(TEXT),
+            ),
+    )
 }

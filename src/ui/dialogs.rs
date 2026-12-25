@@ -8,6 +8,7 @@ use super::icons::{icon, Icon};
 use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
 use super::state::{Toast, UiCtx, UiPhase};
 use super::theme::*;
+use nsh_base::{button, dialog};
 use nsh_core::prelude::*;
 use std::rc::Rc;
 
@@ -63,18 +64,21 @@ fn toast_box(toast: Toast, on_close: impl Fn() + 'static) -> View {
         .shadow_lg()
         .child(t_body(toast.message, 12.5).text_color(TEXT).flex_1())
         .child(
-            view()
+            button()
+                .accessibility_label("关闭提示")
+                .on_press(on_close)
                 .flex()
                 .items_center()
                 .justify_center()
                 .w(px(28.0))
                 .h(px(28.0))
                 .rounded_lg()
-                .role(AccessibilityRole::Button)
-                .label("关闭提示")
-                .window_drag(false)
-                .on_press(on_close)
                 .hover(|s| s.bg(TINT_12))
+                .focus_visible(|s| {
+                    s.outline(px(FOCUS_RING_WIDTH))
+                        .outline_color(ACCENT)
+                        .outline_offset(px(2.0))
+                })
                 .transition_colors()
                 .duration(MOTION_FAST)
                 .ease_out()
@@ -89,6 +93,7 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
             let ctx_backdrop = ctx.clone();
             return vec![modal_backdrop(
                 &ctx,
+                "选择主页实例",
                 instance_picker::instance_picker_dialog(&ctx),
                 move || ctx_backdrop.close_instance_picker(),
             )
@@ -96,64 +101,96 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
         }
         if ctx.show_add_dialog.get() {
             let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(&ctx, add_dialog(&ctx), move || {
-                if ctx_backdrop.validating.get_untracked()
-                    || ctx_backdrop.picking_directory.get_untracked()
-                    || ctx_backdrop.upsert_pending.get_untracked().is_some()
-                {
-                    return;
-                }
-                ctx_backdrop.show_add_dialog.set(false);
-            })
-            .into_element()];
-        }
-        if let Some(client) = ctx.rename_target.get() {
-            let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(&ctx, rename_dialog(&ctx, &client), move || {
-                ctx_backdrop.rename_target.set(None);
-            })
-            .into_element()];
-        }
-        if let Some(client) = ctx.launch_profile_target.get() {
-            let ctx_backdrop = ctx.clone();
             return vec![
-                modal_backdrop(&ctx, launch_profile_dialog(&ctx, &client), move || {
-                    ctx_backdrop.launch_profile_target.set(None);
+                modal_backdrop(&ctx, "添加客户端", add_dialog(&ctx), move || {
+                    if ctx_backdrop.validating.get_untracked()
+                        || ctx_backdrop.picking_directory.get_untracked()
+                        || ctx_backdrop.upsert_pending.get_untracked().is_some()
+                    {
+                        return;
+                    }
+                    ctx_backdrop.show_add_dialog.set(false);
                 })
                 .into_element(),
             ];
         }
+        if let Some(client) = ctx.rename_target.get() {
+            let ctx_backdrop = ctx.clone();
+            return vec![modal_backdrop(
+                &ctx,
+                "重命名客户端",
+                rename_dialog(&ctx, &client),
+                move || {
+                    ctx_backdrop.rename_target.set(None);
+                },
+            )
+            .into_element()];
+        }
+        if let Some(client) = ctx.launch_profile_target.get() {
+            let ctx_backdrop = ctx.clone();
+            return vec![modal_backdrop(
+                &ctx,
+                "选择启动配置",
+                launch_profile_dialog(&ctx, &client),
+                move || {
+                    ctx_backdrop.launch_profile_target.set(None);
+                },
+            )
+            .into_element()];
+        }
         if let Some(client) = ctx.confirm_remove.get() {
             // 危险确认弹窗不响应遮罩点击，避免误触关闭。
-            return vec![modal_backdrop(&ctx, remove_dialog(&ctx, &client), || {}).into_element()];
+            return vec![
+                modal_backdrop(&ctx, "移除客户端", remove_dialog(&ctx, &client), || {})
+                    .into_element(),
+            ];
         }
         if let Some(record) = ctx.confirm_rollback.get() {
-            return vec![modal_backdrop(&ctx, rollback_dialog(&ctx, &record), || {}).into_element()];
+            return vec![
+                modal_backdrop(&ctx, "回滚安装", rollback_dialog(&ctx, &record), || {})
+                    .into_element(),
+            ];
         }
         if let Some(entry) = ctx.confirm_restore_backup.get() {
-            return vec![
-                modal_backdrop(&ctx, storage::restore_backup_dialog(&ctx, &entry), || {})
-                    .into_element(),
-            ];
+            return vec![modal_backdrop(
+                &ctx,
+                "恢复备份",
+                storage::restore_backup_dialog(&ctx, &entry),
+                || {},
+            )
+            .into_element()];
         }
         if let Some(entry) = ctx.confirm_delete_backup.get() {
-            return vec![
-                modal_backdrop(&ctx, storage::delete_backup_dialog(&ctx, &entry), || {})
-                    .into_element(),
-            ];
+            return vec![modal_backdrop(
+                &ctx,
+                "删除备份",
+                storage::delete_backup_dialog(&ctx, &entry),
+                || {},
+            )
+            .into_element()];
         }
         if ctx.close_confirm.get() {
             let ctx_backdrop = ctx.clone();
-            return vec![modal_backdrop(&ctx, close_dialog(&ctx), move || {
-                ctx_backdrop.close_confirm.set(false);
-            })
+            return vec![modal_backdrop(
+                &ctx,
+                "退出 DDNet Launcher",
+                close_dialog(&ctx),
+                move || {
+                    ctx_backdrop.close_confirm.set(false);
+                },
+            )
             .into_element()];
         }
         vec![]
     })
 }
 
-fn modal_backdrop(ctx: &UiCtx, content: View, on_backdrop: impl Fn() + 'static) -> View {
+fn modal_backdrop(
+    ctx: &UiCtx,
+    label: &'static str,
+    content: View,
+    on_backdrop: impl Fn() + 'static,
+) -> impl IntoElement {
     let callback: Rc<dyn Fn()> = Rc::new(on_backdrop);
     // 遮罩按实际渲染的独立面板形状裁剪：左导航与右内容各自圆角，不覆盖透明外边距与圆角外区域。
     let backdrop = if ctx.phase.get() == UiPhase::Main {
@@ -197,7 +234,11 @@ fn modal_backdrop(ctx: &UiCtx, content: View, on_backdrop: impl Fn() + 'static) 
             .bg(OVERLAY)
             .on_press(move || cb())
     };
-    view()
+    let cancel_cb = callback.clone();
+    dialog()
+        .label(label)
+        .close_on_escape(false)
+        .on_cancel(move || cancel_cb())
         .absolute()
         .top(px(0.0))
         .left(px(0.0))
