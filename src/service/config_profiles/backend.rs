@@ -139,24 +139,8 @@ impl Backend {
         archive_path: &str,
         display_name: Option<&str>,
     ) -> Result<ConfigProfile, ManagerError> {
-        let store = self.config_profile_store()?;
-        let profile = store.import_profile(archive_path, display_name)?;
-        if profile.client_id == "teeworlds" {
-            let has_teeworlds = self
-                .registry
-                .list_client_installations()?
-                .iter()
-                .any(|client| {
-                    crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds"
-                });
-            if !has_teeworlds {
-                let _ = store.delete(&profile.id);
-                return Err(ManagerError::Internal(
-                    "本机尚未安装 Teeworlds，不能导入 Teeworlds 配置方案。".to_string(),
-                ));
-            }
-        }
-        Ok(profile)
+        self.config_profile_store()?
+            .import_profile(archive_path, display_name)
     }
 
     /// 恢复一份自动配置备份到共享配置目录；客户端运行时拒绝恢复。
