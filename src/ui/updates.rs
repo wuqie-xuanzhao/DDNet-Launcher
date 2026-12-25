@@ -285,13 +285,39 @@ fn update_result_view(
             let mut buttons: Vec<AnyElement> = Vec::new();
             match check.action {
                 UpdateAction::Download if check.needs_update => {
-                    let ctx_download = ctx.clone();
-                    let client_id = client.id.clone();
-                    let channel = check.channel.clone();
-                    buttons.push(if ctx.download_starting.get() {
-                        btn_secondary_disabled(text("正在准备下载…")).into_element()
+                    let official_source =
+                        crate::official_releases::supports_official_version_history(
+                            &client.client_id,
+                        ) && matches!(
+                            check.source_kind,
+                            UpdateSourceKind::DdnetOfficial | UpdateSourceKind::GithubRelease
+                        );
+                    if official_source {
+                        let ctx_install = ctx.clone();
+                        let version = check.latest_version.clone();
+                        buttons.push(if ctx.official_installing.get().is_some() {
+                            btn_secondary_disabled(text("正在安装…")).into_element()
+                        } else {
+                            btn_primary(text("安装最新版本"), move || {
+                                ctx_install.install_official_release_as_update(&version);
+                            })
+                            .into_element()
+                        });
+                        let size_text = if check.asset.size > 0 {
+                            format!("安装包大小 {}", format_bytes(check.asset.size))
+                        } else {
+                            "安装包大小未知".to_string()
+                        };
+                        content.push(
+                            t_dim(
+                                format!(
+                                    "{size_text} · 将安装到受管版本实例目录；若当前实例为默认实例，校验完成后自动切换为默认版本。"
+                                ),
+                                11.0,
+                            )
+                            .into_element(),
+                        );
                     } else {
-                    );
                         let ctx_download = ctx.clone();
                         let client_id = client.id.clone();
                         let channel = check.channel.clone();
@@ -782,6 +808,9 @@ fn history_panel(
 ) -> View {
     let mut children: Vec<AnyElement> = Vec::new();
     children.push(t_section("安装历史").into_element());
+    let official_family = selected.is_some_and(|client| {
+        crate::official_releases::supports_official_version_history(&client.client_id)
+    });
     let records: Vec<&InstallHistoryRecord> = snapshot
         .history
         .iter()

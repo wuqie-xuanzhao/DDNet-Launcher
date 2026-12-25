@@ -68,6 +68,55 @@ fn resolve_asset_sha256_prefers_upstream_digest() {
     );
 }
 
+#[test]
+fn official_update_check_selects_stable_release_and_tracks_version() {
+    let mut old = teeworlds_release("0.7.4");
+    old.assets
+        .push(teeworlds_win64_asset("0.7.4", Some(10), None));
+    let mut new = teeworlds_release("0.7.5");
+    new.assets
+        .push(teeworlds_win64_asset("0.7.5", Some(20), Some("abcd")));
+    let releases = vec![old, new];
+
+    let check = official_update_check("teeworlds", "stable", Some("0.7.4"), &releases);
+    assert_eq!(check.latest_version, "0.7.5");
+    assert!(check.needs_update);
+    assert_eq!(check.action, UpdateAction::Download);
+    assert_eq!(check.source_kind, UpdateSourceKind::GithubRelease);
+    assert_eq!(check.asset.size, 20);
+    assert_eq!(check.asset.sha256, "abcd");
+
+    let up_to_date = official_update_check("teeworlds", "stable", Some("0.7.5"), &releases);
+    assert!(!up_to_date.needs_update);
+    assert_eq!(up_to_date.action, UpdateAction::None);
+    assert!(up_to_date.is_up_to_date());
+}
+
+#[test]
+fn official_update_check_honors_channel_and_missing_releases() {
+    let mut stable = teeworlds_release("0.7.5");
+    stable
+        .assets
+        .push(teeworlds_win64_asset("0.7.5", Some(20), None));
+    let mut pre = teeworlds_release("0.7.6-rc1");
+    pre.prerelease = true;
+    pre.assets
+        .push(teeworlds_win64_asset("0.7.6-rc1", Some(21), None));
+    let releases = vec![pre.clone(), stable.clone()];
+
+    let stable_check = official_update_check("teeworlds", "stable", Some("0.7.4"), &releases);
+    assert_eq!(stable_check.latest_version, "0.7.5");
+    let nightly_check = official_update_check("teeworlds", "nightly", Some("0.7.5"), &releases);
+    assert_eq!(nightly_check.latest_version, "0.7.6-rc1");
+    assert!(nightly_check.needs_update);
+
+    let empty = official_update_check("ddnet", "stable", Some("20.3"), &[]);
+    assert_eq!(empty.reason, UpdateCheckReason::NoReleaseForChannel);
+    assert_eq!(empty.action, UpdateAction::None);
+    assert!(!empty.needs_update);
+    assert_eq!(empty.source_kind, UpdateSourceKind::DdnetOfficial);
+}
+
 fn teeworlds_release(version: &str) -> OfficialRelease {
     OfficialRelease {
         client_id: "teeworlds".to_string(),
