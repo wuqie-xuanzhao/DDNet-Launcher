@@ -32,11 +32,10 @@ impl UiCtx {
                 format!("一次最多导入 {MAX_DROPPED_PATHS} 个项目，已忽略其余。"),
             );
         }
-        for path in paths {
-            let path = path.to_string_lossy().to_string();
-            if !self.request(BackendRequest::ImportDroppedClient { path }) {
-                break;
-            }
-        }
+        let paths = paths
+            .into_iter()
+            .map(|path| path.to_string_lossy().to_string())
+            .collect();
+        self.request(BackendRequest::ImportDroppedClient { paths });
     }
 }

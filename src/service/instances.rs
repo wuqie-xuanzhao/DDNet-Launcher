@@ -87,6 +87,7 @@ impl Backend {
         &self,
         install_dir: &str,
     ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
         let mut client = self.validate_client_dir(Path::new(install_dir))?;
         if client.health != ClientHealth::Ok {
             return Err(ManagerError::Internal(format!(
@@ -129,7 +130,19 @@ impl Backend {
                 .map(str::to_ascii_lowercase);
             if matches!(
                 extension.as_deref(),
-                Some("zip" | "7z" | "rar" | "tar" | "gz" | "xz")
+                Some(
+                    "zip"
+                        | "7z"
+                        | "rar"
+                        | "tar"
+                        | "gz"
+                        | "xz"
+                        | "tgz"
+                        | "tbz2"
+                        | "bz2"
+                        | "zst"
+                        | "cab"
+                )
             ) {
                 return Err(ManagerError::Internal(
                     "暂不支持直接导入压缩包，请先解压后再拖入客户端目录。".to_string(),

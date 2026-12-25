@@ -90,8 +90,8 @@ pub(crate) enum BackendRequest {
     },
     /// 导入拖入的客户端目录或已识别的客户端可执行文件。
     ImportDroppedClient {
-        /// 拖入的本地路径。
-        path: String,
+        /// 拖入的本地路径列表（一次请求串行处理，避免并发快照乱序）。
+        paths: Vec<String>,
     },
     /// 删除受管版本实例：移除记录并删除受管程序目录，保留配置与备份。
     DeleteManagedInstance {
@@ -569,33 +569,58 @@ fn dispatch(
                 }
             });
         }
-        BackendRequest::ImportDroppedClient { path } => {
+        BackendRequest::ImportDroppedClient { paths } => {
             let backend = backend.clone();
             let out = out.clone();
-            runtime.spawn_blocking(move || match backend.import_dropped_client_path(&path) {
-                Ok(client) => {
+            runtime.spawn_blocking(move || {
+                let mut imported = Vec::new();
+                let mut errors = Vec::new();
+                for path in paths {
+                    match backend.import_dropped_client_path(&path) {
+                        Ok(client) => imported.push(client),
+                        Err(error) => errors.push(format!(
+                            "{}：{}",
+                            std::path::Path::new(&path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(path.as_str()),
+                            error_text(&error)
+                        )),
+                    }
+                }
+                if !imported.is_empty() {
+                    let summary = imported
+                        .iter()
+                        .map(|client| {
+                            format!(
+                                "{} v{}",
+                                client.display_name,
+                                client.version.as_deref().unwrap_or("未知")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("、");
                     send(
                         &out,
                         BackendEvent::OperationSucceeded {
-                            message: format!(
-                                "已导入 {} v{}：{}",
-                                client.display_name,
-                                client.version.as_deref().unwrap_or("未知"),
-                                client.install_dir
-                            ),
+                            message: format!("已导入 {summary}。"),
                         },
                     );
+                }
+                if !errors.is_empty() {
+                    send(
+                        &out,
+                        BackendEvent::OperationFailed {
+                            message: format!("部分拖入项目未导入：{}", errors.join("；")),
+                        },
+                    );
+                }
+                if !imported.is_empty() {
                     send(
                         &out,
                         BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
                     );
                 }
-                Err(error) => send(
-                    &out,
-                    BackendEvent::OperationFailed {
-                        message: format!("导入拖入的客户端失败：{}", error_text(&error)),
-                    },
-                ),
             });
         }
         BackendRequest::RenameClient { id, name } => {

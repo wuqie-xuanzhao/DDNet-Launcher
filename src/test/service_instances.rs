@@ -57,6 +57,13 @@ fn import_dropped_client_rejects_archive_and_unknown_files() {
         .import_dropped_client_path(&archive.to_string_lossy())
         .expect_err("压缩包不应自动导入");
     assert!(archive_error.to_string().contains("压缩包"));
+    let tgz = dir.path().join("client.tgz");
+    std::fs::write(&tgz, b"gz").expect("tgz 应写入成功");
+    assert!(backend
+        .import_dropped_client_path(&tgz.to_string_lossy())
+        .expect_err("tgz 压缩包不应自动导入")
+        .to_string()
+        .contains("压缩包"));
 
     let unknown = dir.path().join("notes.txt");
     std::fs::write(&unknown, b"hello").expect("文本文件应写入成功");
