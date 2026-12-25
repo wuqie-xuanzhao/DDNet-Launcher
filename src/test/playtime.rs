@@ -38,6 +38,8 @@ fn aggregate_splits_session_across_local_midnight() {
     assert_eq!(history.days[1].date, "2026-12-24");
     assert_eq!(history.days[1].total_seconds, 1800);
     assert_eq!(history.days[1].session_count, 1);
+    assert_eq!(history.days[0].clients[0].last_played_at, Some(end));
+    assert_eq!(history.days[1].clients[0].last_played_at, Some(end));
     assert!(history.active.is_none());
 }
 
@@ -71,8 +73,14 @@ fn aggregate_includes_running_session_until_now() {
     assert_eq!(history.days.len(), 1);
     assert_eq!(history.days[0].date, "2026-12-24");
     assert_eq!(history.days[0].total_seconds, 7200);
+    assert_eq!(history.days[0].clients[0].last_played_at, Some(now));
     let active = history.active.expect("进行中会话应被标记为 active");
     assert_eq!(active.client_name, "QmClient");
+    assert_eq!(active.client_id, "qmclient");
+    assert_eq!(
+        active.client_installation_id.as_deref(),
+        Some("client-main")
+    );
     assert_eq!(active.started_at, start);
     assert_eq!(active.elapsed_seconds, 7200);
 }
@@ -97,8 +105,10 @@ fn aggregate_merges_clients_and_sorts_by_duration() {
     assert_eq!(day.clients.len(), 2);
     assert_eq!(day.clients[0].client_name, "QmClient");
     assert_eq!(day.clients[0].total_seconds, 3600);
+    assert_eq!(day.clients[0].last_played_at, Some(start + 4600));
     assert_eq!(day.clients[1].client_name, "DDNet");
     assert_eq!(day.clients[1].total_seconds, 900);
+    assert_eq!(day.clients[1].last_played_at, Some(start + 900));
 }
 
 #[test]

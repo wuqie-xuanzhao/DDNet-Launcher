@@ -1,8 +1,9 @@
 //! 启动台游玩历史：月历热力图、选中日详情与周洞察。
 
+mod detail;
 mod helpers;
 
-use crate::models::playtime::{ActivePlaySession, PlaytimeDay, PlaytimeHistory};
+use crate::models::playtime::{PlaytimeDay, PlaytimeHistory};
 use crate::ui::icons::{icon, Icon};
 use crate::ui::state::UiCtx;
 use crate::ui::theme::*;
@@ -11,10 +12,16 @@ use nsh_core::prelude::*;
 use std::collections::HashMap;
 use time::Date;
 
-const CALENDAR_WIDTH: f32 = 300.0;
+pub(super) use helpers::format_duration_long;
+
+/// 日历列与洞察列的宽度比例；窗口缩放时保持固定比例。
+const CALENDAR_WIDTH_RATIO: f32 = 0.47;
+const INSIGHTS_WIDTH_RATIO: f32 = 0.53;
+/// 最小窗口下仍能容纳 7 列日期格的最小日历宽度。
+const CALENDAR_MIN_WIDTH: f32 = 230.0;
 const CELL_HEIGHT: f32 = 28.0;
 pub(super) const CELL_GAP: f32 = 4.0;
-const BAR_AREA_HEIGHT: f32 = 78.0;
+const BAR_AREA_HEIGHT: f32 = 126.0;
 
 struct PlaytimeView<'a> {
     ctx: &'a UiCtx,
@@ -40,6 +47,8 @@ pub(super) fn playtime_panel(ctx: &UiCtx, history: &PlaytimeHistory) -> View {
             .flex_col()
             .gap(px(6.0))
             .w_full()
+            .h_full()
+            .min_h(px(0.0))
             .p(px(16.0))
             .rounded_2xl()
             .bg(PANEL)
@@ -89,9 +98,11 @@ impl PlaytimeView<'_> {
         view()
             .flex()
             .flex_row()
-            .items_start()
+            .items_stretch()
             .gap(px(14.0))
             .w_full()
+            .h_full()
+            .min_h(px(0.0))
             .p(px(16.0))
             .rounded_2xl()
             .bg(PANEL)
@@ -102,7 +113,41 @@ impl PlaytimeView<'_> {
     }
 
     fn calendar_column(&self, year: i32, month: u8, display_key: &str) -> View {
-        let month_total: u64 = self
+        let (month_total, played_days) = self.month_totals(display_key);
+        view()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .h_full()
+            .min_h(px(0.0))
+            .basis(px(0.0))
+            .flex_grow(CALENDAR_WIDTH_RATIO)
+            .min_w(px(CALENDAR_MIN_WIDTH))
+            .gap(px(10.0))
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .w_full()
+                    .child(self.month_header(year, month))
+                    .child(month_summary(month_total, played_days))
+                    .child(weekday_header())
+                    .child(self.calendar_grid(year, month)),
+            )
+            .child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .w_full()
+                    .child(heat_legend())
+                    .child(self.selected_detail()),
+            )
+    }
+
+    fn month_totals(&self, display_key: &str) -> (u64, usize) {
+        let month_total = self
             .history
             .days
             .iter()
@@ -115,6 +160,10 @@ impl PlaytimeView<'_> {
             .iter()
             .filter(|day| day.date.get(0..7) == Some(display_key) && day.total_seconds > 0)
             .count();
+        (month_total, played_days)
+    }
+
+    fn calendar_grid(&self, year: i32, month: u8) -> View {
         let first_day =
             Date::from_calendar_date(year, month_enum(month), 1).unwrap_or(self.today_date);
         let leading = first_day.weekday().number_days_from_monday() as usize;
@@ -147,22 +196,9 @@ impl PlaytimeView<'_> {
         view()
             .flex()
             .flex_col()
-            .flex_shrink_0()
-            .w(px(CALENDAR_WIDTH))
-            .gap(px(10.0))
-            .child(self.month_header(year, month))
-            .child(month_summary(month_total, played_days))
-            .child(weekday_header())
-            .child(
-                view()
-                    .flex()
-                    .flex_col()
-                    .gap(px(CELL_GAP))
-                    .w_full()
-                    .children(rows),
-            )
-            .child(heat_legend())
-            .child(self.selected_detail())
+            .gap(px(CELL_GAP))
+            .w_full()
+            .children(rows)
     }
 
     fn month_header(&self, year: i32, month: u8) -> View {
@@ -290,77 +326,6 @@ impl PlaytimeView<'_> {
             )
     }
 
-    fn selected_detail(&self) -> View {
-        let record = self.day_map.get(self.selected_key.as_str()).copied();
-        let seconds = record.map(|day| day.total_seconds).unwrap_or(0);
-        let active = self
-            .history
-            .active
-            .as_ref()
-            .filter(|_| self.selected_key == self.today_key);
-        let title = format!(
-            "{} {}",
-            date_label(self.selected_date),
-            weekday_cn(self.selected_date.weekday())
-        );
-        let mut card = view()
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(px(3.0))
-            .p(px(10.0))
-            .rounded_xl()
-            .bg(TINT_06)
-            .border(px(BORDER_WIDTH))
-            .border_color(BORDER)
-            .child(
-                t_body(title, 12.5)
-                    .text_color(TEXT)
-                    .font_weight(FontWeight::SEMIBOLD),
-            );
-        let summary = if let Some(active) = active {
-            format!(
-                "正在游玩 {} · 今日累计 {}",
-                active.client_name,
-                format_duration_long(seconds)
-            )
-        } else if seconds == 0 {
-            "这一天没有游玩记录。".to_string()
-        } else {
-            format!(
-                "{} · {} 次启动",
-                format_duration_long(seconds),
-                record.map(|day| day.session_count).unwrap_or(0)
-            )
-        };
-        card = card.child(t_dim(summary, 11.0).number_of_lines(1u32).truncate());
-        if let Some(detail) = self.selected_detail_hint(record, active) {
-            card = card.child(t_dim(detail, 10.5).number_of_lines(1u32).truncate());
-        }
-        card
-    }
-
-    fn selected_detail_hint(
-        &self,
-        record: Option<&PlaytimeDay>,
-        active: Option<&ActivePlaySession>,
-    ) -> Option<String> {
-        if active.is_some() {
-            return None;
-        }
-        if let Some(day) = record {
-            if let Some(client) = day.clients.first() {
-                if active.is_none() {
-                    return Some(format!("主要：{}", client_label(client)));
-                }
-            }
-        }
-        if record.is_none() && self.history.days.is_empty() {
-            return Some("通过启动台启动客户端后会自动计时。".to_string());
-        }
-        None
-    }
-
     fn insights_column(&self) -> View {
         let week_begin = week_start(self.selected_date);
         let week: Vec<(Date, u64)> = (0..7)
@@ -385,42 +350,49 @@ impl PlaytimeView<'_> {
         let top_text = top_client
             .map(|client| format!("{week_label}常玩：{client}"))
             .unwrap_or_else(|| format!("{week_label}还没有游玩记录"));
-        view()
+        let top = view()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_w(px(0.0))
             .gap(px(8.0))
-            .child(self.insights_header(week_total, prev_total, is_current_week))
+            .w_full()
+            .child(t_section("游玩洞察"))
             .child(
                 view()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
+                    .w_full()
                     .child(t_title(amount, 32.0))
-                    .child(t_dim(unit, 12.0)),
+                    .child(t_dim(unit, 12.0))
+                    .child(view().flex_1())
+                    .child(trend_badge(week_total, prev_total, is_current_week)),
             )
             .child(t_dim(
                 format!("{week_label} · 当前连续游玩 {streak} 天"),
                 11.5,
             ))
             .child(self.insights_top_client(top_text))
-            .child(self.insights_selected_pill(selected_seconds))
+            .child(self.insights_selected_pill(selected_seconds));
+        let bottom = view()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w_full()
             .child(self.insights_chart(&week, max_seconds))
-            .child(t_dim("通过启动台启动客户端后自动计时。", 10.0))
-    }
-
-    fn insights_header(&self, week_total: u64, prev_total: u64, current: bool) -> View {
+            .child(t_dim("通过启动台启动客户端后自动计时。", 10.0));
         view()
             .flex()
-            .flex_row()
-            .items_center()
+            .flex_col()
             .justify_between()
-            .w_full()
-            .gap_2()
-            .child(t_section("游玩洞察"))
-            .child(delta_badge(week_total, prev_total, current))
+            .h_full()
+            .min_h(px(0.0))
+            .min_w(px(0.0))
+            .basis(px(0.0))
+            .flex_grow(INSIGHTS_WIDTH_RATIO)
+            .gap(px(8.0))
+            .child(top)
+            .child(bottom)
     }
 
     fn insights_top_client(&self, top_text: String) -> View {

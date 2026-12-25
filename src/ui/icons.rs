@@ -8,6 +8,10 @@ use nsh_core::prelude::*;
 pub(crate) enum Icon {
     /// 启动台（播放）。
     Play,
+    /// 切换（默认客户端）。
+    Swap,
+    /// 游戏手柄（上次游玩信息）。
+    Gamepad,
     /// 游玩日历。
     Calendar,
     /// 客户端管理（网格）。
@@ -16,10 +20,16 @@ pub(crate) enum Icon {
     Refresh,
     /// 设置（滑杆）。
     Settings,
-    /// 扫描（放大镜）。
+    /// 搜索（放大镜）。
     Search,
-    /// 添加目录（文件夹加号）。
-    FolderPlus,
+    /// 选中（对勾）。
+    Check,
+    /// 游玩时长趋势上升。
+    TrendUp,
+    /// 游玩时长趋势下降。
+    TrendDown,
+    /// 游玩时长趋势持平。
+    TrendFlat,
     /// 快捷方式（显示器）。
     Monitor,
     /// 文件夹（数据目录、备份位置）。
@@ -62,6 +72,12 @@ impl Icon {
             Icon::Play => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.2v13.6a1.2 1.2 0 0 0 1.84 1.02l10.2-6.8a1.2 1.2 0 0 0 0-2.04L9.84 4.18A1.2 1.2 0 0 0 8 5.2z"/></svg>"##
             }
+            Icon::Swap => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h13"/><path d="m14 5 3 3-3 3"/><path d="M20 16H7"/><path d="m10 13-3 3 3 3"/></svg>"##
+            }
+            Icon::Gamepad => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 8.5h9a5.5 5.5 0 0 1 5.3 7l-.6 2.3a2.3 2.3 0 0 1-4.0 1L15.8 17H8.2l-1.4 1.6a2.3 2.3 0 0 1-4-1l-.6-2.3a5.5 5.5 0 0 1 5.3-7z"/><path d="M8 11.5v3M6.5 13h3"/><circle cx="16" cy="12" r="0.9" fill="currentColor" stroke="none"/><circle cx="18.2" cy="14" r="0.9" fill="currentColor" stroke="none"/></svg>"##
+            }
             Icon::Calendar => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.8"/><path d="M8 3.2V6.5M16 3.2V6.5M3.5 10h17"/></svg>"##
             }
@@ -77,8 +93,17 @@ impl Icon {
             Icon::Search => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.3-4.3"/></svg>"##
             }
-            Icon::FolderPlus => {
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg>"##
+            Icon::Check => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>"##
+            }
+            Icon::TrendUp => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 16 6-6 4 4 6-7"/><path d="M15 7h5v5"/></svg>"##
+            }
+            Icon::TrendDown => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 8 6 6 4-4 6 7"/><path d="M15 17h5v-5"/></svg>"##
+            }
+            Icon::TrendFlat => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15"/><path d="m15 8 4 4-4 4"/></svg>"##
             }
             Icon::Monitor => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2.6"/><path d="M8 20.5h8M12 16.5v4"/></svg>"##

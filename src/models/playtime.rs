@@ -40,6 +40,8 @@ pub struct PlaytimeClientTotal {
     pub total_seconds: u64,
     /// 该客户端在当天的会话次数。
     pub session_count: u32,
+    /// 该客户端最近一次会话的结束时间（Unix 秒）；进行中时为当前时间。
+    pub last_played_at: Option<i64>,
 }
 
 /// 本地时区下某一天的游玩汇总。
@@ -58,6 +60,10 @@ pub struct PlaytimeDay {
 /// 当前正在进行的游玩会话摘要。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ActivePlaySession {
+    /// 对应客户端安装记录 ID；未知来源时为空。
+    pub client_installation_id: Option<String>,
+    /// 正在游玩的客户端类型标识。
+    pub client_id: String,
     /// 正在游玩的客户端展示名称。
     pub client_name: String,
     /// 会话开始的 Unix 时间戳（秒）。

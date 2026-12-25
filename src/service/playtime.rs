@@ -100,6 +100,8 @@ pub(crate) fn aggregate_playtime_history_with_offset(
         .filter(|session| session.ended_at.is_none())
         .max_by_key(|session| session.started_at)
         .map(|session| ActivePlaySession {
+            client_installation_id: session.client_installation_id.clone(),
+            client_id: session.client_id.clone(),
             client_name: session.client_name.clone(),
             started_at: session.started_at,
             elapsed_seconds: now_epoch.saturating_sub(session.started_at).max(0) as u64,
@@ -123,6 +125,7 @@ pub(crate) fn aggregate_playtime_history_with_offset(
                         version,
                         total_seconds: totals.seconds,
                         session_count: totals.sessions,
+                        last_played_at: totals.last_played_at,
                     },
                 )
                 .collect();
@@ -159,6 +162,7 @@ struct DayAccumulator {
 struct ClientAccumulator {
     seconds: u64,
     sessions: u32,
+    last_played_at: Option<i64>,
 }
 
 fn add_play_interval(
@@ -206,6 +210,11 @@ fn add_play_interval(
             .or_default();
         client.seconds = client.seconds.saturating_add(seconds);
         client.sessions = client.sessions.saturating_add(1);
+        client.last_played_at = Some(
+            client
+                .last_played_at
+                .map_or(ended_at, |previous| previous.max(ended_at)),
+        );
         cursor = segment_end;
     }
 }

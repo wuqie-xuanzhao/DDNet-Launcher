@@ -2,10 +2,15 @@
 
 use super::CELL_GAP;
 use crate::models::playtime::PlaytimeClientTotal;
+use crate::ui::icons::{icon, Icon};
 use crate::ui::state::UiCtx;
 use crate::ui::theme::*;
 use nsh_core::prelude::*;
 use time::{Date, Month, Weekday};
+
+#[cfg(test)]
+#[path = "../../../test/home_trend.rs"]
+mod tests;
 
 pub(super) fn month_summary(total_seconds: u64, played_days: usize) -> View {
     view()
@@ -70,9 +75,29 @@ pub(super) fn legend_swatch(level: usize) -> View {
     view().size(px(10.0)).rounded(px(3.0)).bg(heat_color(level))
 }
 
-pub(super) fn delta_badge(week_total: u64, prev_total: u64, is_current_week: bool) -> View {
+/// 周总时长相对前一周的变化百分比（四舍五入取整）。
+pub(super) fn trend_delta_percent(week_total: u64, prev_total: u64) -> i64 {
+    if prev_total == 0 {
+        return 0;
+    }
+    ((week_total as f64 - prev_total as f64) / prev_total as f64 * 100.0).round() as i64
+}
+
+/// 游玩时长的周趋势胶囊：上升/下降箭头 + 带符号百分比。
+pub(super) fn trend_badge(week_total: u64, prev_total: u64, is_current_week: bool) -> View {
+    let comparison = if is_current_week {
+        "较上周"
+    } else {
+        "较前一周"
+    };
     if week_total == 0 && prev_total == 0 {
-        return badge("暂无记录", MUTED, PANEL_ALT);
+        return trend_pill(
+            None,
+            "暂无记录",
+            MUTED,
+            PANEL_ALT,
+            format!("{comparison}暂无游玩记录"),
+        );
     }
     if prev_total == 0 {
         let label = if is_current_week {
@@ -80,23 +105,86 @@ pub(super) fn delta_badge(week_total: u64, prev_total: u64, is_current_week: boo
         } else {
             "当周首次记录"
         };
-        return badge(label, ACCENT, ACCENT_TINT);
+        return trend_pill(
+            Some(Icon::TrendUp),
+            label,
+            RED,
+            RED_TINT,
+            format!("{comparison}暂无数据，这是首次记录"),
+        );
     }
-    let change =
-        ((week_total as f64 - prev_total as f64) / prev_total as f64 * 100.0).round() as i64;
-    let comparison = if is_current_week {
-        "较上周"
-    } else {
-        "较前一周"
-    };
-    let label = if change > 0 {
-        format!("{comparison} +{change}%")
+    let change = trend_delta_percent(week_total, prev_total);
+    let (kind, label, fg, bg, description) = if change > 0 {
+        (
+            Icon::TrendUp,
+            format!("+{change}%"),
+            RED,
+            RED_TINT,
+            format!("{comparison}上升 {change}%"),
+        )
     } else if change < 0 {
-        format!("{comparison} {change}%")
+        (
+            Icon::TrendDown,
+            format!("{change}%"),
+            GREEN,
+            GREEN_TINT,
+            format!("{comparison}下降 {}%", change.abs()),
+        )
     } else {
-        format!("{comparison}持平")
+        (
+            Icon::TrendFlat,
+            "0%".to_string(),
+            MUTED,
+            PANEL_ALT,
+            format!("{comparison}持平"),
+        )
     };
-    badge(label, ACCENT, ACCENT_TINT)
+    trend_pill(Some(kind), label, fg, bg, description)
+}
+
+fn trend_pill(
+    kind: Option<Icon>,
+    label: impl IntoReactive<SharedString>,
+    fg: AdaptiveColor,
+    bg: AdaptiveColor,
+    tooltip: String,
+) -> View {
+    let pill = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(3.0))
+        .h(px(26.0))
+        .px(px(9.0))
+        .rounded_full()
+        .bg(bg);
+    let pill = match kind {
+        Some(kind) => pill.child(icon(kind, 14.0, fg)),
+        None => pill,
+    };
+    pill.child(
+        text(label)
+            .font_family(FONT_BODY)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(fg),
+    )
+    .tooltip(
+        view()
+            .px(px(9.0))
+            .py(px(5.0))
+            .rounded_lg()
+            .bg(POPUP)
+            .border(px(BORDER_WIDTH))
+            .border_color(BORDER_STRONG)
+            .child(
+                text(tooltip)
+                    .font_family(FONT_BODY)
+                    .text_size(px(11.5))
+                    .text_color(TEXT),
+            )
+            .into_element(),
+    )
 }
 
 pub(super) fn heat_level(seconds: u64) -> usize {
@@ -138,7 +226,8 @@ pub(super) fn format_hours_one_decimal(seconds: u64) -> String {
     format!("{:.1}", seconds as f64 / 3600.0)
 }
 
-pub(super) fn format_duration_long(seconds: u64) -> String {
+/// 把秒数格式化为人类可读时长（例如 `13 小时 45 分钟`）。
+pub(in crate::ui::home) fn format_duration_long(seconds: u64) -> String {
     if seconds == 0 {
         return "0 分钟".to_string();
     }

@@ -1,18 +1,13 @@
 //! 客户端管理页面。
 
 use super::backend_bridge::BackendRequest;
+use super::client_icon::client_icon;
 use super::shell::PAGE_TOP_PADDING;
 use super::state::{UiCtx, UiPhase};
 use super::theme::*;
 use crate::models::{ClientConfidence, ClientHealth, ClientInstallSource, ClientInstallation};
 use crate::service::events::ScanPhase;
-use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
-
-/// 客户端图标 RGBA（128×128，由官方 ddnet.exe 图标资源提取）。
-const CLIENT_ICON_RGBA: &[u8] = include_bytes!("../../assets/ddnet_icon.rgba");
-/// 客户端图标源边长（像素）。
-const CLIENT_ICON_SIDE: u32 = 128;
 
 /// 客户端管理页面。
 pub(crate) fn clients_page(ctx: &UiCtx) -> View {
@@ -242,16 +237,7 @@ fn client_avatar(client: &ClientInstallation) -> View {
         .rounded(px(18.0))
         .overflow_hidden()
         .bg(if client.is_default { ACCENT } else { PANEL_ALT })
-        .child(
-            image(ImageSrc::rgba(
-                CLIENT_ICON_SIDE,
-                CLIENT_ICON_SIDE,
-                CLIENT_ICON_RGBA,
-            ))
-            .w(px(44.0))
-            .h(px(44.0))
-            .object_fit(ResizeMode::Contain),
-        )
+        .child(client_icon(44.0))
 }
 
 fn client_summary(client: &ClientInstallation) -> View {

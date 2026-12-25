@@ -302,6 +302,10 @@ pub(crate) struct UiCtx {
     pub close_confirm: Signal<bool>,
     /// 是否显示添加客户端弹窗。
     pub show_add_dialog: Signal<bool>,
+    /// 是否显示主页实例选择弹窗。
+    pub show_instance_picker: Signal<bool>,
+    /// 主页实例选择弹窗搜索词。
+    pub instance_picker_query: Signal<String>,
     /// 待移除的客户端。
     pub confirm_remove: Signal<Option<ClientInstallation>>,
     /// 待回滚的安装历史。
@@ -405,6 +409,8 @@ impl UiCtx {
             fatal: signal(None),
             close_confirm: signal(false),
             show_add_dialog: signal(false),
+            show_instance_picker: signal(false),
+            instance_picker_query: signal(String::new()),
             confirm_remove: signal(None),
             confirm_rollback: signal(None),
             add_dialog_path: signal(String::new()),
@@ -673,6 +679,18 @@ impl UiCtx {
         self.validating.set(false);
         self.upsert_pending.set(None);
         self.show_add_dialog.set(true);
+    }
+
+    /// 打开主页实例选择弹窗。
+    pub fn open_instance_picker(&self) {
+        self.instance_picker_query.set(String::new());
+        self.show_instance_picker.set(true);
+    }
+
+    /// 关闭主页实例选择弹窗并清空搜索词。
+    pub fn close_instance_picker(&self) {
+        self.show_instance_picker.set(false);
+        self.instance_picker_query.set(String::new());
     }
 
     /// 打开系统文件夹选择对话框，选中后填入路径并自动校验。

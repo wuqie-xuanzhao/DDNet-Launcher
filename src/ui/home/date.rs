@@ -1,0 +1,136 @@
+//! 启动台日期文案：节日、时段问候与相对时间。
+
+use time::{Date, Month, OffsetDateTime, UtcOffset, Weekday};
+
+/// 解析快照日期；无效时退回当前本地日期。
+pub(super) fn today_date(today_key: &str, now: OffsetDateTime) -> Date {
+    let mut parts = today_key.split('-');
+    let parsed = (|| {
+        let year = parts.next()?.parse::<i32>().ok()?;
+        let month = parts.next()?.parse::<u8>().ok()?;
+        let day = parts.next()?.parse::<u8>().ok()?;
+        Date::from_calendar_date(year, Month::try_from(month).ok()?, day).ok()
+    })();
+    parsed.unwrap_or_else(|| now.date())
+}
+
+/// 首页日期标题，如 `12月25日 星期五 · 圣诞节`。
+pub(super) fn date_heading(date: Date) -> String {
+    let base = format!(
+        "{}月{}日 {}",
+        u8::from(date.month()),
+        date.day(),
+        weekday_cn(date.weekday())
+    );
+    match holiday_name(u8::from(date.month()), date.day()) {
+        Some(holiday) => format!("{base} · {holiday}"),
+        None => base,
+    }
+}
+
+/// 当天对应的公历节日。
+pub(super) fn holiday_name(month: u8, day: u8) -> Option<&'static str> {
+    match (month, day) {
+        (1, 1) => Some("元旦"),
+        (2, 14) => Some("情人节"),
+        (3, 8) => Some("妇女节"),
+        (4, 1) => Some("愚人节"),
+        (5, 1) => Some("劳动节"),
+        (5, 4) => Some("青年节"),
+        (6, 1) => Some("儿童节"),
+        (7, 1) => Some("建党节"),
+        (8, 1) => Some("建军节"),
+        (9, 10) => Some("教师节"),
+        (10, 1) => Some("国庆节"),
+        (10, 31) => Some("万圣夜"),
+        (12, 24) => Some("平安夜"),
+        (12, 25) => Some("圣诞节"),
+        (12, 31) => Some("跨年夜"),
+        _ => None,
+    }
+}
+
+/// 跟随节日或时段的 DDNet 短句。
+pub(super) fn flavor_phrase(month: u8, day: u8, hour: u8) -> String {
+    if let Some(holiday) = holiday_name(month, day) {
+        return match holiday {
+            "圣诞节" => "圣诞快乐，钩钩命中。".to_string(),
+            "平安夜" => "平安夜，愿每一钩都准。".to_string(),
+            "元旦" => "新年快乐，愿钩钩命中。".to_string(),
+            "跨年夜" => "跨年夜，跑完最后一张图。".to_string(),
+            "国庆节" | "劳动节" | "儿童节" => format!("{holiday}快乐，去跑张图吧。"),
+            _ => format!("今天是{holiday}，去跑张图吧。"),
+        };
+    }
+    match hour {
+        0..=4 => "夜深了，矿洞还很安静。".to_string(),
+        5..=8 => "清晨先来一张图热热身。".to_string(),
+        9..=11 => "上午手感正好，去跑张图。".to_string(),
+        12..=13 => "午休时间，来一局 DDNet。".to_string(),
+        14..=17 => "午后闲暇，练两把钩锁。".to_string(),
+        18..=21 => "夜色渐浓，正是开黑时。".to_string(),
+        _ => "夜深了，最后一张就收工。".to_string(),
+    }
+}
+
+/// 把最近游玩时间格式化为相对描述。
+pub(super) fn relative_time(now_epoch: i64, timestamp: i64) -> String {
+    let seconds = now_epoch.saturating_sub(timestamp).max(0);
+    if seconds < 60 {
+        "刚刚".to_string()
+    } else if seconds < 3600 {
+        format!("{} 分钟前", seconds / 60)
+    } else if seconds < 24 * 3600 {
+        format!("{} 小时前", seconds / 3600)
+    } else if seconds < 48 * 3600 {
+        "昨天".to_string()
+    } else {
+        format!("{} 天前", seconds / (24 * 3600))
+    }
+}
+
+/// 按该时间戳所在时区的本地偏移显示时间：今天/昨天/几月几日 + 时分。
+pub(super) fn timestamp_label(timestamp: i64, now: OffsetDateTime) -> String {
+    timestamp_label_with_offset(timestamp, now, &|timestamp| {
+        OffsetDateTime::from_unix_timestamp(timestamp)
+            .ok()
+            .and_then(|datetime| UtcOffset::local_offset_at(datetime).ok())
+            .unwrap_or_else(|| now.offset())
+    })
+}
+
+fn timestamp_label_with_offset(
+    timestamp: i64,
+    now: OffsetDateTime,
+    offset_at: &dyn Fn(i64) -> UtcOffset,
+) -> String {
+    let Some(utc) = OffsetDateTime::from_unix_timestamp(timestamp).ok() else {
+        return "时间未知".to_string();
+    };
+    let datetime = utc.to_offset(offset_at(timestamp));
+    let date = datetime.date();
+    let prefix = if date == now.date() {
+        "今天".to_string()
+    } else if now.date().previous_day() == Some(date) {
+        "昨天".to_string()
+    } else {
+        format!("{}月{}日", u8::from(date.month()), date.day())
+    };
+    format!("{prefix} {:02}:{:02}", datetime.hour(), datetime.minute())
+}
+
+fn weekday_cn(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Monday => "星期一",
+        Weekday::Tuesday => "星期二",
+        Weekday::Wednesday => "星期三",
+        Weekday::Thursday => "星期四",
+        Weekday::Friday => "星期五",
+        Weekday::Saturday => "星期六",
+        Weekday::Sunday => "星期日",
+    }
+}
+
+#[cfg(test)]
+#[path = "../../test/home_date.rs"]
+mod tests;

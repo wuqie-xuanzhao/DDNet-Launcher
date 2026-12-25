@@ -2,6 +2,7 @@
 
 mod app;
 mod backend_bridge;
+mod client_icon;
 mod clients;
 mod dialogs;
 mod event_handler;

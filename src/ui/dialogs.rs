@@ -1,5 +1,6 @@
 //! 全局弹窗与提示条：添加客户端、移除确认、回滚确认、关闭确认与 Toast。
 
+mod instance_picker;
 mod storage;
 
 use super::backend_bridge::BackendRequest;
@@ -84,6 +85,15 @@ fn toast_box(toast: Toast, on_close: impl Fn() + 'static) -> View {
 fn modal_layer(ctx: &UiCtx) -> AnyElement {
     let ctx = ctx.clone();
     dynamic(move || -> Vec<AnyElement> {
+        if ctx.show_instance_picker.get() {
+            let ctx_backdrop = ctx.clone();
+            return vec![modal_backdrop(
+                &ctx,
+                instance_picker::instance_picker_dialog(&ctx),
+                move || ctx_backdrop.close_instance_picker(),
+            )
+            .into_element()];
+        }
         if ctx.show_add_dialog.get() {
             let ctx_backdrop = ctx.clone();
             return vec![modal_backdrop(&ctx, add_dialog(&ctx), move || {

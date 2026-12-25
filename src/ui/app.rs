@@ -179,38 +179,48 @@ fn app_window_content(ctx: UiCtx) -> View {
 
 fn start_event_loop(ctx: UiCtx, events: Rc<RefCell<Receiver<BackendEvent>>>) {
     let last_playtime_check = Rc::new(RefCell::new(Instant::now()));
+    let last_clock_minute = Rc::new(RefCell::new(local_clock_key()));
     set_interval(Duration::from_millis(40), move || {
         drain_events(&ctx, &events);
         expire_toast(&ctx);
         tray::poll_menu();
-        refresh_playtime_snapshot(&ctx, &last_playtime_check);
+        refresh_playtime_snapshot(&ctx, &last_playtime_check, &last_clock_minute);
     });
 }
 
-/// 游玩进行中或跨过本地午夜时定期刷新快照，让首页日期与计时保持更新。
-fn refresh_playtime_snapshot(ctx: &UiCtx, last_check: &Rc<RefCell<Instant>>) {
+/// 游玩进行中、跨过本地午夜或分钟变化时定期刷新快照，让首页日期、短句与相对时间保持更新。
+fn refresh_playtime_snapshot(
+    ctx: &UiCtx,
+    last_check: &Rc<RefCell<Instant>>,
+    last_clock_minute: &Rc<RefCell<String>>,
+) {
     let due = last_check.borrow().elapsed() >= Duration::from_secs(20);
     if !due {
         return;
     }
     *last_check.borrow_mut() = Instant::now();
+    let clock_key = local_clock_key();
+    let minute_changed = *last_clock_minute.borrow() != clock_key;
+    *last_clock_minute.borrow_mut() = clock_key.clone();
     let snapshot = ctx.snapshot.get_untracked();
     let active = snapshot.playtime.active.is_some();
-    let day_changed =
-        !snapshot.playtime.today.is_empty() && snapshot.playtime.today != local_day_key();
+    let local_day = clock_key.get(0..10).unwrap_or_default();
+    let day_changed = !snapshot.playtime.today.is_empty() && snapshot.playtime.today != local_day;
     let read_failed = ctx.snapshot_seen.with(|seen| *seen) && snapshot.playtime.today.is_empty();
-    if active || day_changed || read_failed {
+    if active || day_changed || read_failed || minute_changed {
         ctx.refresh();
     }
 }
 
-fn local_day_key() -> String {
+fn local_clock_key() -> String {
     let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     format!(
-        "{:04}-{:02}-{:02}",
+        "{:04}-{:02}-{:02} {:02}:{:02}",
         now.year(),
         u8::from(now.month()),
-        now.day()
+        now.day(),
+        now.hour(),
+        now.minute()
     )
 }
 
