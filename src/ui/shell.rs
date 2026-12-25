@@ -200,10 +200,11 @@ fn page_view(ctx: &UiCtx, page: Page) -> View {
 }
 
 /// 渲染一个常驻主页面：页面只构建一次，切换时切换可见性并播放淡入上移动画。
-fn page_slot(ctx: &UiCtx, page: Page, content: View) -> View {
+fn page_slot(ctx: &UiCtx, page: Page, content: View, entered: Signal<bool>) -> View {
     let ctx_visible = ctx.clone();
     let ctx_opacity = ctx.clone();
     let ctx_offset = ctx.clone();
+    let ctx_entered = entered;
     view()
         .absolute()
         .top(px(0.0))
@@ -214,14 +215,14 @@ fn page_slot(ctx: &UiCtx, page: Page, content: View) -> View {
         .flex_col()
         .style_when(move || ctx_visible.page.get() != page, |s| s.invisible())
         .opacity(move || {
-            if ctx_opacity.page.get() == page {
+            if ctx_opacity.page.get() == page && ctx_entered.get() {
                 1.0f32
             } else {
                 0.0f32
             }
         })
         .translate_y(move || {
-            if ctx_offset.page.get() == page {
+            if ctx_offset.page.get() == page && ctx_entered.get() {
                 px(0.0)
             } else {
                 px(MOTION_PAGE_RISE)
@@ -235,6 +236,15 @@ fn page_slot(ctx: &UiCtx, page: Page, content: View) -> View {
 }
 
 fn content(ctx: &UiCtx) -> View {
+    // 首帧先用进入起点，下一帧再翻转以触发 nsh 原生 transition（首次样式不会从默认值过渡）。
+    let page_entered = signal(reduce_motion());
+    if !page_entered.get_untracked() {
+        let entered = page_entered;
+        let owner = ctx.root_owner;
+        owner.run(move || {
+            request_animation_frame(move |_| entered.set(true));
+        });
+    }
     let pages = [
         (Page::Home, page_view(ctx, Page::Home)),
         (Page::Clients, page_view(ctx, Page::Clients)),
@@ -250,7 +260,7 @@ fn content(ctx: &UiCtx) -> View {
         .w_full()
         .relative();
     for (page, page_content) in pages {
-        body = body.child(page_slot(ctx, page, page_content));
+        body = body.child(page_slot(ctx, page, page_content, page_entered));
     }
     with_panel_surface(
         view()
