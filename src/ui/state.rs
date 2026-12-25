@@ -494,8 +494,8 @@ impl UiCtx {
             return;
         }
         self.start_page_fade(current);
-        storage::on_page_enter(self, page);
         self.page.set(page);
+        storage::on_page_enter(self, page);
     }
 
     /// 更新并立即持久化启动器状态。

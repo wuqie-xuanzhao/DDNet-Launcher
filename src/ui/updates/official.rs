@@ -34,9 +34,10 @@ pub(super) fn official_versions_panel(ctx: &UiCtx, selected: Option<&ClientInsta
     let has_loaded = ctx
         .official_releases
         .get()
-        .is_some_and(|(loaded_client, _)| {
-            crate::client_catalog::normalize_client_id(&loaded_client)
-                == crate::client_catalog::normalize_client_id(&client.client_id)
+        .is_some_and(|(loaded_client, result)| {
+            result.is_ok()
+                && crate::client_catalog::normalize_client_id(&loaded_client)
+                    == crate::client_catalog::normalize_client_id(&client.client_id)
         });
     let load_button = if installing {
         btn_secondary_disabled(text("版本列表中…"))
@@ -162,8 +163,7 @@ fn release_row(
     let asset = release
         .assets
         .iter()
-        .find(|asset| asset.platform == platform)
-        .or_else(|| release.assets.first());
+        .find(|asset| asset.platform == platform);
     let size_text = asset
         .and_then(|asset| asset.size)
         .map(format_bytes)
