@@ -27,9 +27,9 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
 
-      - name: Install make + Git Bash
+      - name: Install make + Git Bash + Inno Setup
         run: |
-          choco install make --no-progress -y
+          choco install make innosetup --no-progress -y
           $gitBash = 'C:\Program Files\Git\bin\bash.exe'
           if (-not (Test-Path $gitBash)) {
             throw "Git Bash not found at $gitBash"
@@ -68,6 +68,23 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
           "$hash  $archive" | Set-Content "$archive.sha256" -Encoding ascii
 
+      - name: Build Windows installer
+        run: make installer
+
+      - name: Collect installer artifacts
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $setup = Get-ChildItem 'dist\ddnet-launcher-*-windows-x64-setup.exe' | Select-Object -First 1
+          if (-not $setup) {
+            throw '未找到生成的安装包'
+          }
+          $target = "ddnet-launcher-$tag-windows-x64-setup.exe"
+          Copy-Item $setup.FullName $target -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $target).Hash.ToLowerInvariant()
+          "$hash  $target" | Set-Content "$target.sha256" -Encoding ascii
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -75,10 +92,11 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $archive = "ddnet-launcher-$tag-windows-x64.zip"
-          $checksum = "$archive.sha256"
+          $installer = "ddnet-launcher-$tag-windows-x64-setup.exe"
+          $files = @($archive, "$archive.sha256", $installer, "$installer.sha256")
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $archive $checksum --clobber
+            gh release upload $tag @files --clobber
           } else {
-            gh release create $tag $archive $checksum --title "DDNet Launcher $tag" --generate-notes
+            gh release create $tag @files --title "DDNet Launcher $tag" --generate-notes
           }

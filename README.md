@@ -50,6 +50,7 @@ DDNet-Launcher/
 ```powershell
 make build          # cargo build --workspace
 make build-release  # cargo build --workspace --release
+make installer      # 构建 release 后生成 dist/ddnet-launcher-<ver>-windows-x64-setup.exe
 make run            # 启动桌面应用（等价 make dev）
 make check          # cargo check --workspace --all-targets
 make fmt            # cargo fmt --all
@@ -101,6 +102,7 @@ A pure Rust desktop application: the UI is built on `nsh`.
 ```powershell
 make build
 make build-release
+make installer
 make run
 make check
 make fmt

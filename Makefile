@@ -1,4 +1,4 @@
-.PHONY: build build-release run dev check check-lint check-lint-fix fmt test rust-test rust-check clean version-show version-check bump-version deps-check deps-upgrade deps-bump
+.PHONY: build build-release run dev check check-lint check-lint-fix fmt test rust-test rust-check clean version-show version-check bump-version deps-check deps-upgrade deps-bump installer
 
 SHELL := pwsh.exe
 .SHELLFLAGS := -NoProfile -ExecutionPolicy Bypass -Command
@@ -13,6 +13,9 @@ build:
 
 build-release:
 	$(CARGO) build --workspace --release
+
+installer: build-release
+	pwsh.exe -NoProfile -File scripts/build_installer.ps1 $(if $(strip $(VERSION)),-Version '$(VERSION)',) $(if $(strip $(OUTPUT_DIR)),-OutputDir '$(OUTPUT_DIR)',); exit $$LASTEXITCODE
 
 run:
 	$(CARGO) run --bin ddnet-launcher
