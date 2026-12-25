@@ -19,6 +19,10 @@ pub(crate) const MOTION_BASE: f32 = 200.0;
 pub(crate) const MOTION_EXIT: f32 = 200.0;
 /// 打断收起/恢复动画时按剩余距离缩放后的最短时长（毫秒）。
 pub(crate) const MOTION_EXIT_MIN: f32 = 60.0;
+/// 左侧栏切换主页面时的淡入上移动画时长（毫秒）。
+pub(crate) const MOTION_PAGE: f32 = 180.0;
+/// 主页面进入时的纵向位移（逻辑点）。
+pub(crate) const MOTION_PAGE_RISE: f32 = 10.0;
 /// 窗口收起/恢复共用的 cubic-bezier(0.25, 0.46, 0.45, 0.94) 缓动：先快后慢，无回弹。
 pub(crate) const MOTION_WINDOW_EASE: Easing = Easing::Bezier(0.25, 0.46, 0.45, 0.94);
 

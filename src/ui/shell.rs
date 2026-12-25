@@ -199,9 +199,11 @@ fn page_view(ctx: &UiCtx, page: Page) -> View {
     }
 }
 
-/// 渲染一个常驻主页面：页面只构建一次，切换时仅切换可见性，不重建视图树。
+/// 渲染一个常驻主页面：页面只构建一次，切换时切换可见性并播放淡入上移动画。
 fn page_slot(ctx: &UiCtx, page: Page, content: View) -> View {
     let ctx_visible = ctx.clone();
+    let ctx_opacity = ctx.clone();
+    let ctx_offset = ctx.clone();
     view()
         .absolute()
         .top(px(0.0))
@@ -211,6 +213,24 @@ fn page_slot(ctx: &UiCtx, page: Page, content: View) -> View {
         .flex()
         .flex_col()
         .style_when(move || ctx_visible.page.get() != page, |s| s.invisible())
+        .opacity(move || {
+            if ctx_opacity.page.get() == page {
+                1.0f32
+            } else {
+                0.0f32
+            }
+        })
+        .translate_y(move || {
+            if ctx_offset.page.get() == page {
+                px(0.0)
+            } else {
+                px(MOTION_PAGE_RISE)
+            }
+        })
+        .transition_opacity()
+        .transition_transform()
+        .duration(move || if reduce_motion() { 0.0 } else { MOTION_PAGE })
+        .ease_bezier(0.25, 0.46, 0.45, 0.94)
         .child(content)
 }
 
