@@ -216,12 +216,6 @@ pub(crate) struct UiCtx {
     pub phase: Signal<UiPhase>,
     /// 当前主页面。
     pub page: Signal<Page>,
-    /// 页面交叉淡入淡出期间正在退场的上一页面。
-    pub page_previous: Signal<Option<Page>>,
-    /// 页面交叉淡入淡出进度（0 → 1）。
-    pub page_fade_progress: Signal<f32>,
-    /// 页面切换动画代次；快速连续切页时旧帧自动失效。
-    pub page_fade_gen: Stored<u64>,
     /// 后端快照。
     pub snapshot: Signal<AppSnapshot>,
     /// 分钟时钟代次；每跨过一分钟递增，驱动启动台日期短句与相对时间重绘。
@@ -368,8 +362,12 @@ pub(crate) struct UiCtx {
     pub motion_busy: Signal<bool>,
     /// 窗口收起/恢复动画代次；新动画开启后旧定时器自动失效，支持随时打断。
     pub motion_gen: Stored<u64>,
+    /// 窗口收起/恢复动画的目标进度（0 完整展开，1 收到中心）。
+    pub motion_target: Stored<f32>,
     /// 是否正在播放退出动画，避免重复触发。
     pub exiting: Signal<bool>,
+    /// F11 全屏切换是否处于中心收起阶段（尚未注入全屏切换）。
+    pub fullscreen_collapse_pending: Stored<bool>,
     /// 是否已收到首个后端快照。
     pub snapshot_seen: Stored<bool>,
     /// 主窗口前置钩子是否已安装。
@@ -392,9 +390,6 @@ impl UiCtx {
             tx,
             phase: signal(UiPhase::Main),
             page: signal(Page::Home),
-            page_previous: signal(None),
-            page_fade_progress: signal(1.0),
-            page_fade_gen: stored(0),
             snapshot: signal(AppSnapshot::default()),
             clock_tick: signal(0u64),
             launcher: signal(launcher_state),
@@ -468,7 +463,9 @@ impl UiCtx {
             collapse_progress: signal(0.0),
             motion_busy: signal(false),
             motion_gen: stored(0),
+            motion_target: stored(0.0),
             exiting: signal(false),
+            fullscreen_collapse_pending: stored(false),
             snapshot_seen: stored(false),
             window_hooks: stored(false),
             root_owner: Owner::current(),
@@ -494,13 +491,12 @@ impl UiCtx {
         self.request(BackendRequest::RefreshSnapshot);
     }
 
-    /// 切换主页面：新页面立即挂载到顶层并淡入，旧页仅在底层短暂淡出且不接收输入。
+    /// 切换主页面：页面常驻，仅切换可见性并触发页面进入逻辑。
     pub fn go_to_page(&self, page: Page) {
         let current = self.page.get_untracked();
         if current == page {
             return;
         }
-        self.start_page_fade(current);
         self.page.set(page);
         storage::on_page_enter(self, page);
     }

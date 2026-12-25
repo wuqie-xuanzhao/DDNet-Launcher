@@ -1,6 +1,6 @@
 //! 系统托盘：正图标、左键恢复主窗口，以及自绘圆角上下文菜单（图标 + 分隔线）。
 //!
-//! nsh 0.10.1 的托盘菜单走 Win32 原生 `TrackPopupMenuEx`，无法调整圆角、行高、图标与悬停样式；
+//! nsh 的托盘菜单默认走 Win32 原生 `TrackPopupMenuEx`，无法调整圆角、行高、图标与悬停样式；
 //! 这里保留 nsh 的托盘图标注册与左键事件，通过子类化 nsh 隐藏宿主窗口截获 `WM_NSH_TRAY` 的右键消息，
 //! 再用 nsh 窗口绘制与主界面一致的紧凑菜单。
 
@@ -139,6 +139,8 @@ mod platform {
         let Some(main_raw) = crate::ui::window_ops::main_window_raw() else {
             return;
         };
+        // 首次可见时确保主窗口已关闭 DWM 过渡并挂上自定义最小化/恢复过程。
+        crate::ui::window_ops::prepare_main_window_animation();
         if !HOOKS_INSTALLED.load(Ordering::Acquire) {
             // 托盘图标注册在 nsh 隐藏宿主窗口上；只子类化宿主窗口，避免触碰应用主窗口过程。
             let host = crate::ui::window_ops::hook_windows_raw()

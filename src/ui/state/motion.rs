@@ -1,5 +1,5 @@
 //! UI 动效：窗口收起/恢复；页面、弹窗、Toast 与托盘菜单即时呈现。
-use super::{Page, Toast, ToastTone, UiCtx, UiPhase};
+use super::{Toast, ToastTone, UiCtx};
 use crate::ui::{theme, window_ops};
 use nsh_core::prelude::*;
 use std::time::{Duration, Instant};
@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 /// 按共用的 cubic-bezier 缓动计算窗口收起/展开进度；0 → 1 即先快后慢。
 fn window_ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    let Easing::Bezier(x1, y1, x2, y2) = theme::MOTION_WINDOW_EASE else {
+    let Easing::Bezier(x1, y1, x2, y2) = easing else {
         return t;
     };
     // x(u) 单调递增，二分求出参数 u 使 x(u)=t，再按同一 u 计算 y(u)。
     let mut low = 0.0f32;
     let mut high = 1.0f32;
-    for _ in 0..14 {
+    for _ in 0..18 {
         let u = (low + high) * 0.5;
         let inv = 1.0 - u;
         let x = 3.0 * inv * inv * u * x1 + 3.0 * inv * u * u * x2 + u * u * u;
@@ -49,7 +49,7 @@ impl UiCtx {
         self.toast_at.with(|slot| *slot = Some(Instant::now()));
     }
 
-    /// 安装主窗口首次可见时的前置钩子；不再播放启动、恢复或聚焦动画。
+    /// 安装主窗口首次可见时的前置钩子，并接管系统最小化/恢复动画。
     pub fn install_window_hooks(&self) {
         let installed = self.window_hooks.with(|flag| {
             if *flag {
@@ -91,8 +91,12 @@ impl UiCtx {
                 *flag = true;
                 true
             });
-            if first && !state.focused {
-                window_ops::focus_main_window();
+            if first {
+                // 关闭 DWM 原生最小化/恢复过渡并截获任务栏最小化，改由应用自身的中心缩放动画接管。
+                window_ops::prepare_main_window_animation();
+                if !state.focused {
+                    window_ops::focus_main_window();
+                }
             }
             // 任务栏最小化恢复：若此前由应用动画收起，则从中心以同一贝塞尔缓动反向展开；
             // 不在恢复后强行重置进度，避免先把窗口闪成透明再淡入。
@@ -120,6 +124,8 @@ impl UiCtx {
         self.exiting.set(true);
         self.cancel_motion();
         if !theme::motion_enabled() {
+            self.cancel_motion();
+            self.apply_collapse_scale(self.collapse_progress.get_untracked());
             window_ops::quit_app();
             return;
         }
@@ -146,12 +152,14 @@ impl UiCtx {
     }
 
     /// 用 requestAnimationFrame 手动驱动进度与贝塞尔缓动，避免整窗缩放导致的文字重栅格化抖动。
+    /// 打断时从当前进度继续，时长按剩余距离缩放，避免重头播放或长时间等待。
     fn start_progress_motion(&self, from: f32, to: f32, on_done: impl FnOnce() + 'static) {
         let gen = self.begin_motion();
         let duration_ms = theme::MOTION_EXIT.max(1.0);
         let duration = Duration::from_secs_f32(duration_ms / 1000.0);
         let started = Instant::now();
         self.collapse_progress.set(from);
+        self.apply_collapse_scale(from);
         let frame = ProgressFrame {
             gen,
             from,
@@ -169,15 +177,20 @@ impl UiCtx {
                 return;
             }
             ctx_done.collapse_progress.set(to);
+            ctx_done.apply_collapse_scale(to);
             ctx_done.motion_busy.set(false);
             on_done();
         });
     }
 
-    /// 窗口向中心裁剪收缩淡出，动画结束后执行 `finish`。
+    /// 窗口向中心收缩到原点，动画结束后执行 `finish`；重复/接续请求以新代次接管剩余动画，
+    /// 旧完成回调随代次失效，避免最小化、隐藏到托盘与全屏切换互相覆盖。
     fn collapse_to_center_then(&self, finish: impl FnOnce() + 'static) {
+        self.fullscreen_collapse_pending.with(|slot| *slot = false);
         if !theme::motion_enabled() {
             self.collapse_progress.set(0.0);
+            self.cancel_motion();
+            self.apply_collapse_scale(0.0);
             finish();
             return;
         }
@@ -185,17 +198,29 @@ impl UiCtx {
         self.start_progress_motion(from, 1.0, finish);
     }
 
-    /// 从中心以同一贝塞尔缓动展开到完整窗口，与收起动画互为反向。
+    /// 从中心以同一贝塞尔缓动展开到完整窗口，与收起动画互为反向；可随时打断未完成动画。
     fn play_reveal_from_center_motion(&self) {
-        if self.motion_busy.get_untracked() {
+        if self.exiting.get_untracked() {
             return;
         }
-        if !theme::motion_enabled() || self.exiting.get_untracked() {
+        self.fullscreen_collapse_pending.with(|slot| *slot = false);
+        if !theme::motion_enabled() {
             self.collapse_progress.set(0.0);
-            self.motion_busy.set(false);
+            self.cancel_motion();
+            self.apply_collapse_scale(0.0);
             return;
         }
         let from = self.collapse_progress.get_untracked();
+        if from <= 0.001 {
+            // 收起刚启动、首帧尚未推进时也要作废旧代次，防止旧的收起完成回调继续执行。
+            self.collapse_progress.set(0.0);
+            self.cancel_motion();
+            self.apply_collapse_scale(0.0);
+            return;
+        }
+        if self.motion_busy.get_untracked() && self.motion_target.with(|slot| *slot) <= 0.001 {
+            return;
+        }
         self.start_progress_motion(from, 0.0, || {});
     }
 
@@ -313,8 +338,9 @@ fn drive_progress_frame(ctx: UiCtx, frame: ProgressFrame) {
     let elapsed_ms = frame.started.elapsed().as_secs_f32() * 1000.0;
     let t = (elapsed_ms / frame.duration_ms).clamp(0.0, 1.0);
     let eased = window_ease(t);
-    ctx.collapse_progress
-        .set(frame.from + (frame.to - frame.from) * eased);
+    let progress = frame.from + (frame.to - frame.from) * eased;
+    ctx.collapse_progress.set(progress);
+    ctx.apply_collapse_scale(progress);
     if t < 1.0 {
         let next = ctx.clone();
         request_animation_frame(move |_| {

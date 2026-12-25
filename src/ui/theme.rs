@@ -16,11 +16,15 @@ pub(crate) const MOTION_FAST: f32 = 140.0;
 /// 动效规范：开关、分段滑块等状态切换时长（毫秒）。
 pub(crate) const MOTION_BASE: f32 = 200.0;
 /// 关闭窗口、最小化、隐藏到托盘以及恢复展开的时长（毫秒）。
-pub(crate) const MOTION_EXIT: f32 = 160.0;
+pub(crate) const MOTION_EXIT: f32 = 200.0;
+/// 打断收起/恢复动画时按剩余距离缩放后的最短时长（毫秒）。
+pub(crate) const MOTION_EXIT_MIN: f32 = 60.0;
 /// 左侧栏切换主页面时交叉淡入淡出的时长（毫秒）。
 pub(crate) const MOTION_PAGE: f32 = 160.0;
 /// 窗口收起/恢复共用的 cubic-bezier(0.16, 1, 0.3, 1) 缓动：先快后慢。
 pub(crate) const MOTION_WINDOW_EASE: Easing = Easing::Bezier(0.16, 1.0, 0.3, 1.0);
+/// 窗口收起/恢复共用的 cubic-bezier(0.25, 0.46, 0.45, 0.94) 缓动：先快后慢，无回弹。
+pub(crate) const MOTION_WINDOW_EASE: Easing = Easing::Bezier(0.25, 0.46, 0.45, 0.94);
 
 /// 是否允许播放窗口收起动画；系统开启“减少动态效果”时直接落到终态。
 pub(crate) fn motion_enabled() -> bool {

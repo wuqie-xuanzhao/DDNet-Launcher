@@ -1,5 +1,36 @@
 //! 主窗口最小化/恢复与退出辅助。
 
+/// 从窗口过程线程投递到引擎线程的窗口动画命令。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowCommand {
+    /// 播放中心收缩动画后最小化。
+    MinimizeAnimated,
+    /// 从中心展开已收起的窗口。
+    RevealFromCenter,
+    /// 系统直接最小化（未走应用动画）时标记收起进度。
+    MarkMinimized,
+    /// 中心收起后切换全屏，再从中心展开。
+    ToggleFullscreen,
+}
+
+/// 窗口过程线程与引擎线程之间待处理的动画命令队列。
+static WINDOW_COMMANDS: std::sync::Mutex<Vec<WindowCommand>> = std::sync::Mutex::new(Vec::new());
+
+/// 窗口过程线程投递动画命令；引擎线程定时取出执行。
+fn enqueue_window_command(command: WindowCommand) {
+    if let Ok(mut queue) = WINDOW_COMMANDS.lock() {
+        queue.push(command);
+    }
+}
+
+/// 引擎线程取出并清空待处理的窗口动画命令。
+pub(crate) fn drain_window_commands() -> Vec<WindowCommand> {
+    match WINDOW_COMMANDS.lock() {
+        Ok(mut queue) => std::mem::take(&mut *queue),
+        Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+    }
+}
+
 /// 退出整个应用。
 pub(crate) fn quit_app() {
     nsh_core::element::desktop::quit();
@@ -7,12 +38,13 @@ pub(crate) fn quit_app() {
 
 #[cfg(windows)]
 mod platform {
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
     use nsh_platform_windows::windows::{
         core::BOOL,
         Win32::{
-            Foundation::{HWND, LPARAM},
+            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+            Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED},
             System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
             UI::WindowsAndMessaging::{
                 BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
@@ -24,10 +56,30 @@ mod platform {
 
     /// 主窗口标题，与 `AppOptions.title` 保持一致。
     const WINDOW_TITLE: &str = "DDNet Launcher";
+    /// 主窗口子类化后的自绘最小化请求消息（避开 nsh 已占用的 WM_APP + 1..+8）。
+    const WM_ANIMATE_MINIMIZE: u32 = 0x8000 + 0x20;
+    /// 主窗口恢复后请求播放中心展开动画。
+    const WM_ANIMATE_RESTORE: u32 = 0x8000 + 0x21;
+    /// 检测到系统直接最小化（未走应用动画）时标记收起状态。
+    const WM_MARK_MINIMIZED: u32 = 0x8000 + 0x22;
+    /// 收起动画完成后向 nsh 原窗口过程注入一次 F11。
+    const WM_TOGGLE_FULLSCREEN: u32 = 0x8000 + 0x23;
+    /// 引擎线程向窗口线程投递合成缩放值（wparam 为 f32 位模式）。
+    const WM_SET_WINDOW_SCALE: u32 = 0x8000 + 0x24;
+    /// F11 的窗口消息与虚拟键值。
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_KEYUP: u32 = 0x0101;
+    const VK_F11: usize = 0x7A;
 
     /// 首次可见时缓存的主窗口句柄：隐藏到托盘后宿主窗口仍不可见，
     /// 仅靠标题枚举可能误选 nsh 的隐形宿主窗口。
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+    /// 是否已接管主窗口过程并关闭 DWM 原生过渡。
+    static MAIN_HOOKS_INSTALLED: AtomicBool = AtomicBool::new(false);
+    /// 被替换的主窗口原窗口过程。
+    static MAIN_OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+    /// 应用自身正在调用 `ShowWindow(SW_MINIMIZE)` 时置位，避免被误判为系统直接最小化。
+    static MAIN_SELF_MINIMIZING: AtomicBool = AtomicBool::new(false);
     /// 枚举当前进程主窗口时的中间状态。
     struct MainWindowSearch {
         pid: u32,
@@ -159,10 +211,12 @@ mod platform {
     /// 把主窗口最小化到任务栏（已由界面播放完收起动画后调用）。
     pub(crate) fn minimize_main_window() {
         if let Some(hwnd) = find_main_window() {
-            // SAFETY: hwnd 为当前进程有效主窗口；SW_MINIMIZE 只最小化该窗口。
+            MAIN_SELF_MINIMIZING.store(true, Ordering::Release);
+            // SAFETY: hwnd 来自当前进程有效主窗口；SW_MINIMIZE 只最小化该窗口。
             unsafe {
                 let _ = ShowWindow(hwnd, SW_MINIMIZE);
             }
+            MAIN_SELF_MINIMIZING.store(false, Ordering::Release);
         }
     }
 
@@ -288,6 +342,12 @@ mod platform {
     }
     /// 非 Windows 平台暂无窗口最小化入口。
     pub(crate) fn minimize_main_window() {}
+    /// 非 Windows 平台无需接管系统窗口过渡。
+    pub(crate) fn prepare_main_window_animation() {}
+    /// 非 Windows 平台暂无全屏切换入口。
+    pub(crate) fn toggle_main_fullscreen() {}
+    /// 非 Windows 平台暂无合成缩放入口。
+    pub(crate) fn set_window_scale(_scale: f32) {}
 }
 
 /// 把指定本进程窗口置于前台。
@@ -304,7 +364,10 @@ pub(crate) use platform::hook_windows_raw;
 pub(crate) use platform::main_window_raw;
 /// 把主窗口最小化到任务栏。
 pub(crate) use platform::minimize_main_window;
+/// 关闭 DWM 原生过渡并接管系统最小化/恢复动画。
+pub(crate) use platform::prepare_main_window_animation;
 /// 从最小化恢复并前置主窗口。
 pub(crate) use platform::show_main_window;
-/// 主窗口当前是否隐藏或最小化。
+/// 主窗口切换全屏。
+pub(crate) use platform::toggle_main_fullscreen;
 pub(crate) use platform::window_hidden_or_iconic;
