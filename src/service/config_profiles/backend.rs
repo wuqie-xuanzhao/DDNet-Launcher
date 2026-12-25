@@ -99,20 +99,37 @@ impl Backend {
         self.config_profile_store()?.apply(profile_id)
     }
 
-    /// 删除非活动且未被版本实例绑定的配置方案。
+    /// 删除非活动配置方案，并自动解除版本实例的默认配置绑定。
     pub fn delete_config_profile(&self, profile_id: &str) -> Result<(), ManagerError> {
-        if let Some(bound) = self
+        let store = self.config_profile_store()?;
+        let profile = store
+            .list_profiles()?
+            .into_iter()
+            .find(|profile| profile.id == profile_id)
+            .ok_or_else(|| ManagerError::NotFound(format!("配置方案不存在：{profile_id}")))?;
+        if profile.is_active {
+            return Err(ManagerError::Internal(
+                "当前生效的配置方案不能删除，请先切换到其它方案。".to_string(),
+            ));
+        }
+        let bound: Vec<ClientInstallation> = self
             .registry
             .list_client_installations()?
             .into_iter()
-            .find(|client| client.config_profile_id.as_deref() == Some(profile_id))
-        {
-            return Err(ManagerError::Internal(format!(
-                "配置方案仍被客户端实例「{}」绑定，请先解除绑定后再删除。",
-                bound.display_name
-            )));
+            .filter(|client| client.config_profile_id.as_deref() == Some(profile_id))
+            .collect();
+        for mut client in bound.clone() {
+            client.config_profile_id = None;
+            self.registry.upsert_client_installation(&client)?;
         }
-        self.config_profile_store()?.delete(profile_id)
+        if let Err(error) = store.delete(profile_id) {
+            // 删除文件失败时恢复原绑定，避免留下不一致状态。
+            for client in bound {
+                let _ = self.registry.upsert_client_installation(&client);
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// 列出指定客户端最近的自动配置备份。

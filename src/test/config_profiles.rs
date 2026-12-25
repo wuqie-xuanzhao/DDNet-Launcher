@@ -1,4 +1,5 @@
 use super::ConfigProfileStore;
+use crate::service::Backend;
 use std::fs;
 use tempfile::tempdir;
 
@@ -254,4 +255,48 @@ fn config_profile_export_import_roundtrip() {
     assert_ne!(imported.id, profile.id);
     assert!(!imported.is_active);
     assert_eq!(store.list_profiles().expect("list profiles").len(), 2);
+}
+
+#[test]
+fn delete_config_profile_auto_unbinds_instances() {
+    let temp = tempdir().expect("temp dir");
+    let data_root = temp.path().join("data");
+    let config_root = temp.path().join("config");
+    write(
+        &config_root.join("DDNet").join("settings_ddnet.cfg"),
+        "player_name \"DYL\"\n",
+    );
+    let store = ConfigProfileStore::new(&data_root, &config_root);
+    let profile = store
+        .create_from_current("ddnet", "待删除配置")
+        .expect("create profile");
+
+    let backend = Backend::open(&data_root, &temp.path().join("cache")).expect("backend");
+    let client_dir = temp.path().join("Games").join("DDNet");
+    fs::create_dir_all(client_dir.join("data")).expect("client data");
+    fs::write(client_dir.join("DDNet.exe"), b"MZ").expect("client exe");
+    fs::write(client_dir.join("storage.cfg"), b"").expect("storage");
+    let client = backend
+        .import_existing_client_instance(&client_dir.to_string_lossy())
+        .expect("import client");
+    let bound = backend
+        .set_client_config_profile(&client.id, Some(&profile.id))
+        .expect("bind profile");
+    assert_eq!(
+        bound.config_profile_id.as_deref(),
+        Some(profile.id.as_str())
+    );
+
+    backend
+        .delete_config_profile(&profile.id)
+        .expect("delete profile");
+
+    assert!(store
+        .list_profiles()
+        .expect("list profiles")
+        .iter()
+        .all(|item| item.id != profile.id));
+    let remaining = backend.list_clients().expect("list clients");
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining[0].config_profile_id.is_none());
 }
