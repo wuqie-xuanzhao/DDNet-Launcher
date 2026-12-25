@@ -55,9 +55,18 @@ make check          # cargo check --workspace --all-targets
 make fmt            # cargo fmt --all
 make test           # cargo test --workspace
 make check-lint     # 完整门禁：fmt + clippy + test + audit + 结构扫描
+
+make version-show   # 查看 Cargo.toml、nsh.json、Cargo.lock 中的当前版本
+make version-check  # 校验版本一致；可加 TAG=vX.Y.Z 校验发布 tag
+make bump-version PART=patch  # 同步递增版本；也支持 VERSION=x.y.z、BUILD=N、DRY_RUN=1
+make deps-check     # 查看可用的兼容依赖更新；可加 OFFLINE=1
+make deps-upgrade   # 升级兼容依赖并默认运行 cargo check；可加 SKIP_CHECK=1
+make deps-bump PKG=serde VER=1.0.229  # 同步更新指定直接依赖声明与锁文件
 ```
 
 `make check-lint` 需要可用的 Bash（Git Bash、WSL Bash 或 PATH 中的 `bash`）以及 PowerShell 7（`pwsh`）。`cargo audit` 为可选步骤，缺失时会给出 WARN 并跳过。
+
+`make bump-version` 需要指定 `PART=patch|minor|major` 或 `VERSION=x.y.z`；默认自动将 `nsh.json` 的 `build` 加 1，可用 `BUILD=N` 指定，`DRY_RUN=1` 只预览。`make deps-bump` 只接受 `Cargo.toml` 中直接声明的依赖；`nsh-*` 依赖存在本地 vendor 补丁时，不会自动跨 breaking 版本升级。
 
 ### 验证
 
@@ -97,7 +106,20 @@ make check
 make fmt
 make test
 make check-lint
+
+make version-show
+make version-check
+make version-check TAG=v0.1.0
+make bump-version PART=patch
+make bump-version VERSION=0.2.0 BUILD=5
+make bump-version PART=minor DRY_RUN=1
+make deps-check OFFLINE=1
+make deps-upgrade
+make deps-upgrade SKIP_CHECK=1
+make deps-bump PKG=serde VER=1.0.229
 ```
+
+`make bump-version` accepts either `PART=patch|minor|major` or `VERSION=x.y.z`; `BUILD=N` overrides the automatic build increment and `DRY_RUN=1` previews without writing. `make deps-bump` updates declared direct dependencies and the lockfile; `nsh-*` dependencies with a vendored patch are not automatically moved across breaking versions.
 
 ### Verification
 

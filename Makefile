@@ -1,7 +1,10 @@
-.PHONY: build build-release run dev check check-lint check-lint-fix fmt test rust-test rust-check clean
+.PHONY: build build-release run dev check check-lint check-lint-fix fmt test rust-test rust-check clean version-show version-check bump-version deps-check deps-upgrade deps-bump
 
 SHELL := pwsh.exe
 .SHELLFLAGS := -NoProfile -ExecutionPolicy Bypass -Command
+
+# 由 Make 环境安全导出给脚本，避免把用户输入直接拼进 PowerShell 命令文本。
+export TAG PKG VER
 
 CARGO := cargo
 
@@ -41,3 +44,21 @@ rust-check:
 clean:
 	$(CARGO) clean
 	if (Test-Path .nsh) { Remove-Item .nsh -Recurse -Force }
+
+version-show:
+	pwsh.exe -NoProfile -File scripts/version.ps1 show; exit $$LASTEXITCODE
+
+version-check:
+	pwsh.exe -NoProfile -File scripts/version.ps1 check; exit $$LASTEXITCODE
+
+bump-version:
+	pwsh.exe -NoProfile -File scripts/version.ps1 bump $(if $(strip $(VERSION)),-Version '$(VERSION)',) $(if $(strip $(PART)),-Part '$(PART)',) $(if $(strip $(BUILD)),-Build '$(BUILD)',) $(if $(filter 1,$(DRY_RUN)),-DryRun,); exit $$LASTEXITCODE
+
+deps-check:
+	pwsh.exe -NoProfile -File scripts/deps.ps1 check $(if $(filter 1,$(OFFLINE)),-Offline,); exit $$LASTEXITCODE
+
+deps-upgrade:
+	pwsh.exe -NoProfile -File scripts/deps.ps1 upgrade $(if $(filter 1,$(OFFLINE)),-Offline,) $(if $(filter 1,$(SKIP_CHECK)),-SkipCheck,); exit $$LASTEXITCODE
+
+deps-bump:
+	pwsh.exe -NoProfile -File scripts/deps.ps1 bump-package $$env:PKG $$env:VER $(if $(filter 1,$(OFFLINE)),-Offline,) $(if $(filter 1,$(SKIP_CHECK)),-SkipCheck,) $(if $(filter 1,$(DRY_RUN)),-DryRun,); exit $$LASTEXITCODE

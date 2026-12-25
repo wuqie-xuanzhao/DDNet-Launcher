@@ -53,13 +53,16 @@ jobs:
       - name: Build release binary
         run: make build-release
 
+      - name: Verify release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: make version-check
+
       - name: Package Windows archive
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          if ("v$version" -ne $tag) {
-            throw "Tag $tag does not match Cargo.toml version $version"
-          }
+          $tag = $env:RELEASE_TAG
           $archive = "ddnet-launcher-$tag-windows-x64.zip"
           Compress-Archive -Path 'target\release\ddnet-launcher.exe' -DestinationPath $archive -Force
           $hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
@@ -68,8 +71,9 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           $archive = "ddnet-launcher-$tag-windows-x64.zip"
           $checksum = "$archive.sha256"
           gh release view $tag *> $null
