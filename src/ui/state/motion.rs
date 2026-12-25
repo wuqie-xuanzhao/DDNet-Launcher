@@ -70,11 +70,13 @@ impl UiCtx {
             };
             let last_minimized = previous_minimized.replace(Some(state.minimized));
             let backgrounded = !state.visible || state.minimized;
-            if ctx.window_shown_once.with(|flag| *flag)
-                && ctx.background_lightweight.get_untracked() != backgrounded
-            {
+            if ctx.background_lightweight.get_untracked() != backgrounded {
                 ctx.background_lightweight.set(backgrounded);
                 if !backgrounded {
+                    if ctx.toast.get_untracked().is_some() {
+                        // 后台产生的当前提示在恢复前台后重新计时，避免立即过期。
+                        ctx.toast_at.with(|slot| *slot = Some(Instant::now()));
+                    }
                     // 回到前台后补一次快照，补上后台期间跳过的时钟与游玩时长刷新。
                     ctx.refresh();
                 }
