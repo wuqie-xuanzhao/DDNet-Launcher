@@ -65,6 +65,13 @@ fn import_dropped_client_rejects_archive_and_unknown_files() {
         .to_string()
         .contains("压缩包"));
 
+    let setup = dir.path().join("QmClient-Setup.exe");
+    std::fs::write(&setup, b"MZ").expect("安装器文件应写入成功");
+    let setup_error = backend
+        .import_dropped_client_path(&setup.to_string_lossy())
+        .expect_err("安装器不应被当作客户端目录导入");
+    assert!(setup_error.to_string().contains("安装器"));
+
     let unknown = dir.path().join("notes.txt");
     std::fs::write(&unknown, b"hello").expect("文本文件应写入成功");
     let unknown_error = backend

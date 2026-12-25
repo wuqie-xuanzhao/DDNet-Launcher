@@ -152,6 +152,15 @@ impl Backend {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
+            let lower_name = file_name.to_ascii_lowercase();
+            if lower_name.ends_with(".exe")
+                && (lower_name.contains("setup") || lower_name.contains("install"))
+            {
+                return Err(ManagerError::Internal(
+                    "这是安装器（setup.exe），不是可直接导入的客户端目录；请先运行安装器完成安装，再把安装后的客户端目录拖入。"
+                        .to_string(),
+                ));
+            }
             if !crate::client_catalog::is_known_client_executable_name(file_name) {
                 return Err(ManagerError::Internal(
                     "拖入的文件不是已识别的客户端可执行文件，请拖入客户端目录或 exe。".to_string(),

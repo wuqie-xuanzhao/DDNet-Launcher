@@ -68,7 +68,7 @@ fn clients_drag_hint(ctx: &UiCtx) -> Vec<AnyElement> {
         .gap_1()
         .child(t_body("松开以导入客户端目录", 13.0).text_color(ACCENT))
         .child(t_dim(
-            "支持客户端目录或 DDNet.exe / Teeworlds.exe 等已识别可执行文件；压缩包请先解压。只登记路径，不移动原目录。",
+            "支持客户端目录或 DDNet.exe / Teeworlds.exe 等已识别可执行文件；压缩包请先解压，setup.exe 安装器请先安装完成。只登记路径，不移动原目录。",
             11.0,
         ))
         .into_element()]
