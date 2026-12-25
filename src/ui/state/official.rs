@@ -80,6 +80,7 @@ impl UiCtx {
         };
         self.expand_updates_group(&client_id);
         if self.updates_selected_client.get_untracked().as_deref() == Some(id) {
+            self.maybe_auto_load_official_releases();
             return;
         }
         self.updates_selected_client.set(Some(id.to_string()));
@@ -89,6 +90,26 @@ impl UiCtx {
         self.official_releases.set(None);
         self.official_loading.set(None);
         self.official_expanded_notes.set(Vec::new());
+        self.maybe_auto_load_official_releases();
+    }
+
+    /// 进入更新页或切换选中客户端时，自动加载官方客户端版本列表。
+    pub(crate) fn maybe_auto_load_official_releases(&self) {
+        if self.page.get_untracked() != super::Page::Updates {
+            return;
+        }
+        if self.official_loading.get_untracked().is_some()
+            || self.official_installing.get_untracked().is_some()
+            || self.official_releases.get_untracked().is_some()
+        {
+            return;
+        }
+        let Some(client) = self.selected_updates_client() else {
+            return;
+        };
+        if crate::official_releases::supports_official_version_history(&client.client_id) {
+            self.load_official_releases();
+        }
     }
 
     /// 保持配置页改名输入框与当前选中配置同步。

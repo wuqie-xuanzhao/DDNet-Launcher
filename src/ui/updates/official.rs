@@ -31,14 +31,28 @@ pub(super) fn official_versions_panel(ctx: &UiCtx, selected: Option<&ClientInsta
     let ctx_load = ctx.clone();
     let loading = ctx.official_loading.get().is_some();
     let installing = ctx.official_installing.get().is_some();
+    let has_loaded = ctx
+        .official_releases
+        .get()
+        .is_some_and(|(loaded_client, _)| {
+            crate::client_catalog::normalize_client_id(&loaded_client)
+                == crate::client_catalog::normalize_client_id(&client.client_id)
+        });
     let load_button = if installing {
         btn_secondary_disabled(text("版本列表中…"))
     } else if loading {
         btn_secondary_disabled(text("正在获取…"))
     } else {
-        btn_secondary(text("获取版本列表"), move || {
-            ctx_load.load_official_releases();
-        })
+        btn_secondary(
+            text(if has_loaded {
+                "刷新版本列表"
+            } else {
+                "获取版本列表"
+            }),
+            move || {
+                ctx_load.load_official_releases();
+            },
+        )
     };
     let ctx_body = ctx.clone();
     let body = dynamic(move || -> Vec<AnyElement> { official_versions_body(&ctx_body) });
@@ -144,7 +158,12 @@ fn release_row(
     } else {
         "更新说明"
     };
-    let asset = release.assets.first();
+    let platform = crate::official_releases::current_platform_id();
+    let asset = release
+        .assets
+        .iter()
+        .find(|asset| asset.platform == platform)
+        .or_else(|| release.assets.first());
     let size_text = asset
         .and_then(|asset| asset.size)
         .map(format_bytes)

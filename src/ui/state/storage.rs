@@ -25,6 +25,9 @@ pub(super) fn on_page_enter(ctx: &UiCtx, page: Page) {
     if page == Page::Settings && ctx.settings_section.get_untracked() == SettingsSection::Storage {
         ctx.load_storage();
     }
+    if page == Page::Updates {
+        ctx.maybe_auto_load_official_releases();
+    }
 }
 
 impl UiCtx {

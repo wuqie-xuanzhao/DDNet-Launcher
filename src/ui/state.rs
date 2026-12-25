@@ -560,6 +560,7 @@ impl UiCtx {
         playtime::sync_selection(self, &previous_today, &snapshot.playtime.today);
         self.sync_config_profile_rename(&snapshot);
         self.snapshot.set(snapshot);
+        self.maybe_auto_load_official_releases();
     }
 
     /// 发起安装并立即把活动任务切到 Installing，配合后端原子抢占防止双击并发。
