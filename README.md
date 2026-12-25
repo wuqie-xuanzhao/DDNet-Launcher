@@ -50,7 +50,7 @@ DDNet-Launcher/
 ```powershell
 make build          # cargo build --workspace
 make build-release  # cargo build --workspace --release
-make installer      # 构建 release 后生成 dist/ddnet-launcher-<ver>-windows-x64-setup.exe
+make installer      # 构建 release 后生成 dist/ddnet-launcher-<ver>-windows-x64-setup.exe（需要 Inno Setup 6.5+ / 7）
 make run            # 启动桌面应用（等价 make dev）
 make check          # cargo check --workspace --all-targets
 make fmt            # cargo fmt --all

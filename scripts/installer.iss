@@ -1,4 +1,4 @@
-; DDNet Launcher Windows 安装脚本（Inno Setup 6+ / 7）
+; DDNet Launcher Windows 安装脚本（Inno Setup 6.5+ / 7）
 #ifndef AppVersion
 #define AppVersion "0.1.0"
 #endif
@@ -38,7 +38,7 @@ VersionInfoProductVersion={#AppVersion}
 VersionInfoDescription={#AppName} Setup
 
 [Languages]
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
