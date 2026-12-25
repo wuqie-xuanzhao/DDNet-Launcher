@@ -182,9 +182,12 @@ fn start_event_loop(ctx: UiCtx, events: Rc<RefCell<Receiver<BackendEvent>>>) {
     let last_clock_minute = Rc::new(RefCell::new(local_clock_key()));
     set_interval(Duration::from_millis(40), move || {
         drain_events(&ctx, &events);
-        expire_toast(&ctx);
+        let lightweight = ctx.background_lightweight.get_untracked();
+        if !lightweight {
+            expire_toast(&ctx);
+            refresh_playtime_snapshot(&ctx, &last_playtime_check, &last_clock_minute);
+        }
         tray::poll_menu();
-        refresh_playtime_snapshot(&ctx, &last_playtime_check, &last_clock_minute);
     });
 }
 

@@ -268,6 +268,8 @@ pub(crate) struct UiCtx {
     pub clients_collapsed_groups: Signal<Vec<String>>,
     /// 客户端管理页是否正处于文件拖入提示状态。
     pub clients_drag_hover: Signal<bool>,
+    /// 主窗口隐藏到托盘或最小化时进入后台轻量模式。
+    pub background_lightweight: Signal<bool>,
     /// 最近一次官方版本列表结果及其所属客户端。
     pub official_releases: Signal<Option<OfficialReleasesResult>>,
     /// 正在加载版本列表的客户端。
@@ -416,6 +418,7 @@ impl UiCtx {
             updates_expanded_clients: signal(Vec::new()),
             clients_collapsed_groups: signal(Vec::new()),
             clients_drag_hover: signal(false),
+            background_lightweight: signal(false),
             official_releases: signal(None),
             official_loading: signal(None),
             official_installing: signal(None),
