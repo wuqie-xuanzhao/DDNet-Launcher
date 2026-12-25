@@ -2,6 +2,7 @@
 
 use crate::models::ClientInstallation;
 use crate::official_releases::{supports_official_version_history, OfficialRelease};
+use crate::ui::backend_bridge::BackendRequest;
 use crate::ui::state::{OfficialProgressUi, UiCtx};
 use crate::ui::theme::*;
 use nsh_core::prelude::*;
@@ -128,11 +129,13 @@ fn release_row(
     installed: &[ClientInstallation],
     expanded: bool,
 ) -> View {
-    let is_installed = installed.iter().any(|client| {
+    let installed_instance = installed.iter().find(|client| {
         client.client_id == release.client_id
             && client.version.as_deref() == Some(release.version.as_str())
             && client.manager_owned
     });
+    let is_installed = installed_instance.is_some();
+    let is_default = installed_instance.is_some_and(|client| client.is_default);
     let installing = ctx.official_installing.get().is_some();
     let ctx_toggle = ctx.clone();
     let toggle_version = release.version.clone();
@@ -158,10 +161,26 @@ fn release_row(
     if is_installed {
         badges.push(badge("已安装", INK, ACCENT).into_element());
     }
+    if is_default {
+        badges.push(badge("当前默认", GREEN, GREEN_TINT).into_element());
+    }
     let ctx_install = ctx.clone();
+    let ctx_default = ctx.clone();
     let version = release.version.clone();
-    let install_action = if is_installed {
-        btn_secondary_disabled(text("已安装")).into_element()
+    let install_action = if is_default {
+        btn_secondary_disabled(text("当前默认")).into_element()
+    } else if let Some(instance) = installed_instance {
+        let instance_id = instance.id.clone();
+        if installing {
+            btn_secondary_disabled(text("安装中…")).into_element()
+        } else {
+            btn_primary(text("设为默认"), move || {
+                ctx_default.request(BackendRequest::SetDefaultClient {
+                    id: instance_id.clone(),
+                });
+            })
+            .into_element()
+        }
     } else if installing {
         btn_secondary_disabled(text("安装中…")).into_element()
     } else {

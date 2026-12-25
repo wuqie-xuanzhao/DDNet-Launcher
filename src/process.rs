@@ -223,6 +223,35 @@ fn process_path_matches(process_path: &Path, target: &Path) -> bool {
     std::fs::canonicalize(process_path).is_ok_and(|path| path == target)
 }
 
+/// 按客户端类型判断是否存在运行中的客户端进程。
+pub(crate) fn is_known_client_process_running(client_id: &str) -> bool {
+    let names: &[&str] = match client_id {
+        "ddnet" => &["ddnet.exe", "ddnet"],
+        "teeworlds" => &["teeworlds.exe", "teeworlds"],
+        _ => return false,
+    };
+    let Ok(mut system) = sysinfo::System::new() else {
+        return false;
+    };
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    system.processes().values().any(|process| {
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        names.iter().any(|candidate| name == *candidate)
+    })
+}
+
+/// 判断 Steam 客户端进程是否正在运行。
+pub(crate) fn is_steam_process_running() -> bool {
+    let Ok(mut system) = sysinfo::System::new() else {
+        return false;
+    };
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    system.processes().values().any(|process| {
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        name == "steam.exe" || name == "steam"
+    })
+}
+
 #[cfg(test)]
 #[path = "test/process.rs"]
 mod tests;

@@ -1,5 +1,6 @@
 //! nsh 纯 Rust 桌面界面。
 
+mod accounts;
 mod app;
 mod backend_bridge;
 mod client_icon;

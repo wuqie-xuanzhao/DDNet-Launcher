@@ -236,6 +236,28 @@ impl UiCtx {
                     Err(error) => self.notify(ToastTone::Error, format!("启动失败：{error}")),
                 }
             }
+            BackendEvent::SteamOverrideUpdated {
+                install_dir,
+                result,
+            } => match result {
+                Ok(inspection) => {
+                    let message = inspection.message.clone();
+                    self.steam_overrides.update(|items| {
+                        if let Some(entry) = items
+                            .iter_mut()
+                            .find(|(path, _)| path.eq_ignore_ascii_case(&install_dir))
+                        {
+                            entry.1 = inspection;
+                        } else {
+                            items.push((install_dir, inspection));
+                        }
+                    });
+                    self.notify(ToastTone::Info, message);
+                }
+                Err(error) => {
+                    self.notify(ToastTone::Error, format!("Steam 覆盖操作失败：{error}"));
+                }
+            },
             BackendEvent::DownloadStarted(job) => {
                 self.download_starting.set(false);
                 self.verify_progress.set(None);

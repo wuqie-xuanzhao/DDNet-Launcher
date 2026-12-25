@@ -1,6 +1,11 @@
-use super::{resolve_asset_sha256, validate_version_component};
-use crate::official_releases::{OfficialRelease, OfficialReleaseAsset};
+use super::{
+    filter_releases_for_platform, read_release_cache, release_cache_is_fresh, release_cache_path,
+    resolve_asset_sha256, validate_version_component, write_release_cache, OfficialReleaseCache,
+    RELEASE_CACHE_TTL_SECS,
+};
+use crate::official_releases::{current_platform_id, OfficialRelease, OfficialReleaseAsset};
 use crate::service::Backend;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn version_component_allows_official_release_names() {
@@ -89,6 +94,103 @@ fn teeworlds_win64_asset(
         sha256: sha256.map(str::to_string),
         size,
     }
+}
+
+#[test]
+fn release_cache_is_fresh_respects_ttl_and_future_timestamps() {
+    let now = 100_000;
+    assert!(release_cache_is_fresh(now - 1, now));
+    assert!(release_cache_is_fresh(now, now));
+    assert!(release_cache_is_fresh(
+        now - RELEASE_CACHE_TTL_SECS + 1,
+        now
+    ));
+    assert!(!release_cache_is_fresh(now - RELEASE_CACHE_TTL_SECS, now));
+    assert!(!release_cache_is_fresh(now + 1, now));
+}
+
+#[test]
+fn release_cache_roundtrip_and_rejects_empty_cache() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let path = release_cache_path(dir.path(), "teeworlds");
+    let mut release = teeworlds_release("0.7.5");
+    release
+        .assets
+        .push(teeworlds_win64_asset("0.7.5", Some(10_255_484), None));
+    let cache = OfficialReleaseCache {
+        fetched_at: 42,
+        releases: vec![release],
+    };
+
+    write_release_cache(&path, &cache).expect("缓存应写入");
+    let loaded = read_release_cache(&path).expect("缓存应可读取");
+    assert_eq!(loaded.fetched_at, 42);
+    assert_eq!(loaded.releases.len(), 1);
+    assert_eq!(loaded.releases[0].version, "0.7.5");
+
+    write_release_cache(
+        &path,
+        &OfficialReleaseCache {
+            fetched_at: 42,
+            releases: Vec::new(),
+        },
+    )
+    .expect("空缓存应写入");
+    assert!(read_release_cache(&path).is_none());
+}
+
+#[test]
+fn filter_releases_for_platform_keeps_only_versions_with_current_asset() {
+    let mut current = teeworlds_release("0.7.5");
+    current.assets.push(OfficialReleaseAsset {
+        platform: current_platform_id().to_string(),
+        file_name: "teeworlds.zip".to_string(),
+        asset_url: "https://example.com/teeworlds.zip".to_string(),
+        sha256: None,
+        size: Some(1),
+    });
+    let mut other = teeworlds_release("0.7.4");
+    other.assets.push(OfficialReleaseAsset {
+        platform: "unknown-platform".to_string(),
+        file_name: "teeworlds-other.zip".to_string(),
+        asset_url: "https://example.com/teeworlds-other.zip".to_string(),
+        sha256: None,
+        size: Some(1),
+    });
+
+    let filtered = filter_releases_for_platform(vec![current, other]);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].version, "0.7.5");
+}
+
+#[tokio::test]
+async fn list_official_releases_uses_fresh_cache_without_network() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("后端应打开");
+    let mut release = teeworlds_release("0.7.5");
+    release.assets.push(OfficialReleaseAsset {
+        platform: current_platform_id().to_string(),
+        file_name: "teeworlds.zip".to_string(),
+        asset_url: "https://example.com/teeworlds.zip".to_string(),
+        sha256: None,
+        size: Some(1),
+    });
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("系统时间应有效")
+        .as_secs();
+    let cache = OfficialReleaseCache {
+        fetched_at: now,
+        releases: vec![release],
+    };
+    write_release_cache(&release_cache_path(dir.path(), "teeworlds"), &cache).expect("缓存应写入");
+
+    let releases = backend
+        .list_official_releases("teeworlds")
+        .await
+        .expect("有效缓存不应触发网络请求");
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].version, "0.7.5");
 }
 
 #[tokio::test]

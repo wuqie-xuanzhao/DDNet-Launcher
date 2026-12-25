@@ -8,8 +8,23 @@ use crate::official_releases::{
     current_platform_id, fetch_official_asset_size, fetch_official_releases, select_release_asset,
     supports_official_version_history, OfficialRelease, OfficialReleaseAsset,
 };
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 官方版本索引缓存有效期：6 小时。
+pub(super) const RELEASE_CACHE_TTL_SECS: u64 = 6 * 60 * 60;
+
+/// 写入本地缓存的官方版本索引。
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct OfficialReleaseCache {
+    /// 缓存写入时的 Unix 时间戳（秒）。
+    pub(super) fetched_at: u64,
+    /// 官方版本列表。
+    pub(super) releases: Vec<OfficialRelease>,
+}
 
 /// 官方版本安装进行中标记的自动释放保护。
 struct OfficialInstallGuard(Arc<AtomicBool>);
@@ -32,18 +47,33 @@ impl Backend {
                 "官方历史版本仅支持 ddnet / teeworlds，当前客户端：{client_id}"
             )));
         }
+        let cache_path = release_cache_path(&self.data_root, client_id);
+        let now = now_unix_secs();
+        if let Some(cache) = read_release_cache(&cache_path) {
+            if release_cache_is_fresh(cache.fetched_at, now) {
+                return Ok(filter_releases_for_platform(cache.releases));
+            }
+        }
         let settings = self.load_settings().unwrap_or_default();
-        let releases = fetch_official_releases(client_id, settings.network_route.as_ref()).await?;
-        let platform = current_platform_id();
-        Ok(releases
-            .into_iter()
-            .filter(|release| {
-                release
-                    .assets
-                    .iter()
-                    .any(|asset| asset.platform == platform)
-            })
-            .collect())
+        match fetch_official_releases(client_id, settings.network_route.as_ref()).await {
+            Ok(releases) => {
+                if !releases.is_empty() {
+                    let cache = OfficialReleaseCache {
+                        fetched_at: now,
+                        releases: releases.clone(),
+                    };
+                    let _ = write_release_cache(&cache_path, &cache);
+                }
+                Ok(filter_releases_for_platform(releases))
+            }
+            Err(error) => {
+                // 网络或 GitHub 限流失败时回退到过期缓存，但仍保留原始错误信息用于无缓存场景。
+                if let Some(cache) = read_release_cache(&cache_path) {
+                    return Ok(filter_releases_for_platform(cache.releases));
+                }
+                Err(error)
+            }
+        }
     }
 
     /// 下载并安装指定官方历史版本到受管实例目录。
@@ -136,6 +166,73 @@ impl Backend {
                     && client.health == ClientHealth::Ok
             }))
     }
+}
+
+/// 生成指定官方客户端的版本索引缓存路径。
+pub(super) fn release_cache_path(data_root: &Path, client_id: &str) -> PathBuf {
+    data_root
+        .join("cache")
+        .join(format!("official_releases_{client_id}.json"))
+}
+
+/// 读取本地官方版本索引缓存，文件缺失或损坏时返回 `None`。
+pub(super) fn read_release_cache(path: &Path) -> Option<OfficialReleaseCache> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let cache: OfficialReleaseCache = serde_json::from_str(&content).ok()?;
+    if cache.releases.is_empty() {
+        return None;
+    }
+    Some(cache)
+}
+
+/// 原子写入本地官方版本索引缓存。
+pub(super) fn write_release_cache(
+    path: &Path,
+    cache: &OfficialReleaseCache,
+) -> Result<(), ManagerError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ManagerError::Internal(format!("failed to create release cache dir: {error}"))
+        })?;
+    }
+    let content = serde_json::to_string_pretty(cache).map_err(|error| {
+        ManagerError::Internal(format!("failed to serialize release cache: {error}"))
+    })?;
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, content).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        ManagerError::Internal(format!("failed to write release cache: {error}"))
+    })?;
+    std::fs::rename(&tmp, path).map_err(|error| {
+        let _ = std::fs::remove_file(&tmp);
+        ManagerError::Internal(format!("failed to replace release cache: {error}"))
+    })
+}
+
+/// 判断版本索引缓存是否仍在有效期内。
+pub(super) fn release_cache_is_fresh(fetched_at: u64, now: u64) -> bool {
+    fetched_at <= now && now.saturating_sub(fetched_at) < RELEASE_CACHE_TTL_SECS
+}
+
+/// 过滤出当前平台存在可用资产的版本。
+pub(super) fn filter_releases_for_platform(releases: Vec<OfficialRelease>) -> Vec<OfficialRelease> {
+    let platform = current_platform_id();
+    releases
+        .into_iter()
+        .filter(|release| {
+            release
+                .assets
+                .iter()
+                .any(|asset| asset.platform == platform)
+        })
+        .collect()
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
 }
 
 /// 优先使用上游提供的 SHA-256；缺失时查找仓库内置审核校验表。

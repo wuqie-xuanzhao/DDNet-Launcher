@@ -4,6 +4,7 @@ use super::backend_bridge::{
     spawn_backend_worker, AppSnapshot, BackendEvent, BackendRequest, UpsertClientTarget,
 };
 use super::settings::SettingsSection;
+use crate::models::SteamOverrideInspection;
 use crate::models::{ClientInstallation, ClientUpdateCheck, DownloadJob, InstallHistoryRecord};
 use crate::onboarding::LauncherState;
 use crate::paths;
@@ -72,6 +73,8 @@ pub(crate) enum Page {
     Home,
     /// 客户端管理。
     Clients,
+    /// 账号式配置方案管理。
+    Accounts,
     /// 更新与下载。
     Updates,
     /// 设置。
@@ -334,6 +337,20 @@ pub(crate) struct UiCtx {
     pub channel: Signal<String>,
     /// 引导页昵称输入。
     pub profile_name: Signal<String>,
+    /// 新建配置方案名称输入。
+    pub config_profile_name: Signal<String>,
+    /// 新建/导入配置方案所属客户端（ddnet / teeworlds）。
+    pub config_profile_client: Signal<String>,
+    /// 账号页当前选中的配置方案 ID。
+    pub config_profile_selected: Signal<Option<String>>,
+    /// 配置改名输入框内容。
+    pub config_profile_rename: Signal<String>,
+    /// 改名输入框当前同步的配置方案 ID。
+    pub config_profile_rename_for: Signal<Option<String>>,
+    /// Steam 目录覆盖检查结果缓存：(安装目录, 检查结果)。
+    pub steam_overrides: Signal<Vec<(String, SteamOverrideInspection)>>,
+    /// 是否正在打开文件选择对话框。
+    pub picking_file: Signal<bool>,
     /// 窗口向中心收缩淡出动画进度（0 → 1，0 完整显示，1 裁剪到中心）。
     pub collapse_progress: Signal<f32>,
     /// 是否正在播放窗口收起/恢复动画。
@@ -425,6 +442,13 @@ impl UiCtx {
             prepare_target_touched: signal(false),
             channel: signal("stable".to_string()),
             profile_name: signal(initial_name),
+            config_profile_name: signal(String::new()),
+            config_profile_client: signal("ddnet".to_string()),
+            config_profile_selected: signal(None),
+            config_profile_rename: signal(String::new()),
+            config_profile_rename_for: signal(None),
+            steam_overrides: signal(Vec::new()),
+            picking_file: signal(false),
             collapse_progress: signal(0.0),
             motion_busy: signal(false),
             motion_gen: stored(0),
@@ -525,6 +549,7 @@ impl UiCtx {
         }
         let previous_today = self.snapshot.get_untracked().playtime.today;
         playtime::sync_selection(self, &previous_today, &snapshot.playtime.today);
+        self.sync_config_profile_rename(&snapshot);
         self.snapshot.set(snapshot);
     }
 
@@ -750,8 +775,25 @@ impl UiCtx {
         self.validate_locate_dir();
     }
 
+    /// 打开系统文件选择对话框选择配置方案 zip；取消或失败时返回 `None`。
+    pub(crate) fn pick_config_import_file(&self) -> Option<String> {
+        if self.picking_file.get_untracked() {
+            return None;
+        }
+        self.picking_file.set(true);
+        let result = crate::service::pick_file_with_title(None, "选择配置方案配置包（.zip）");
+        self.picking_file.set(false);
+        match result {
+            Ok(path) => path,
+            Err(error) => {
+                self.notify(ToastTone::Error, format!("选择文件失败：{error}"));
+                None
+            }
+        }
+    }
+
     /// 打开系统文件夹选择对话框；取消或失败时返回 `None`。
-    fn pick_existing_directory(&self, initial: &str, title: &str) -> Option<String> {
+    pub(crate) fn pick_existing_directory(&self, initial: &str, title: &str) -> Option<String> {
         self.picking_directory.set(true);
         let initial = initial.trim();
         let initial = (!initial.is_empty()).then_some(initial);

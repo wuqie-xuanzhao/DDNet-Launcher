@@ -5,7 +5,10 @@ use super::client_icon::client_icon;
 use super::shell::PAGE_TOP_PADDING;
 use super::state::{UiCtx, UiPhase};
 use super::theme::*;
-use crate::models::{ClientConfidence, ClientHealth, ClientInstallSource, ClientInstallation};
+use crate::models::{
+    ClientConfidence, ClientHealth, ClientInstallSource, ClientInstallation,
+    SteamOverrideInspection, SteamOverrideState,
+};
 use crate::service::events::ScanPhase;
 use nsh_core::prelude::*;
 
@@ -202,6 +205,7 @@ fn empty_clients(ctx: &UiCtx) -> View {
 
 fn client_card(ctx: &UiCtx, client: &ClientInstallation) -> View {
     let healthy = client.health == ClientHealth::Ok;
+    let is_steam = matches!(client.install_source, ClientInstallSource::Steam);
     panel()
         .w_full()
         .p(px(18.0))
@@ -213,6 +217,12 @@ fn client_card(ctx: &UiCtx, client: &ClientInstallation) -> View {
         })
         .child(client_main_row(ctx, client, healthy))
         .child(client_detail_box(client, healthy))
+        .child(client_account_binding(ctx, client))
+        .child(if is_steam {
+            steam_override_panel(ctx, client)
+        } else {
+            view()
+        })
 }
 
 fn client_main_row(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> View {
@@ -443,4 +453,236 @@ fn source_label(source: &ClientInstallSource) -> &'static str {
         ClientInstallSource::Manual => "手动添加",
         ClientInstallSource::Manager => "启动器安装",
     }
+}
+
+fn client_account_binding(ctx: &UiCtx, client: &ClientInstallation) -> View {
+    let snapshot = ctx.snapshot.get();
+    let family = if crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds" {
+        "teeworlds"
+    } else {
+        "ddnet"
+    };
+    let profiles: Vec<_> = snapshot
+        .config_profiles
+        .iter()
+        .filter(|profile| profile.client_id == family)
+        .collect();
+    if profiles.is_empty() {
+        return view();
+    }
+    let bound_id = client.config_profile_id.as_deref();
+    let bound_name = bound_id
+        .and_then(|id| profiles.iter().find(|profile| profile.id == id))
+        .map(|profile| profile.display_name.clone())
+        .unwrap_or_else(|| "沿用当前配置".to_string());
+    let ctx_current = ctx.clone();
+    let installation_current = client.id.clone();
+    let mut buttons = view().flex().flex_row().items_center().flex_wrap().gap_2();
+    buttons = buttons.child(if bound_id.is_none() {
+        btn_primary(text("沿用当前"), move || {
+            ctx_current.request(BackendRequest::SetClientConfigProfile {
+                installation_id: installation_current.clone(),
+                profile_id: None,
+            });
+        })
+        .into_element()
+    } else {
+        btn_quiet(text("沿用当前"), move || {
+            ctx_current.request(BackendRequest::SetClientConfigProfile {
+                installation_id: installation_current.clone(),
+                profile_id: None,
+            });
+        })
+        .into_element()
+    });
+    for profile in profiles {
+        let ctx_profile = ctx.clone();
+        let installation_id = client.id.clone();
+        let profile_id = profile.id.clone();
+        let selected = bound_id == Some(profile.id.as_str());
+        let label = profile.display_name.clone();
+        let action = move || {
+            ctx_profile.request(BackendRequest::SetClientConfigProfile {
+                installation_id: installation_id.clone(),
+                profile_id: Some(profile_id.clone()),
+            });
+        };
+        buttons = buttons.child(if selected {
+            btn_primary(text(label), action).into_element()
+        } else {
+            btn_quiet(text(label), action).into_element()
+        });
+    }
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .w_full()
+        .p(px(12.0))
+        .rounded_xl()
+        .bg(TINT_06)
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w(px(0.0))
+                .child(t_body(format!("默认配置：{bound_name}"), 12.0).text_color(TEXT))
+                .child(t_dim(
+                    "启动该实例前自动切换到绑定配置；未绑定时沿用当前生效配置。",
+                    10.5,
+                )),
+        )
+        .child(buttons)
+}
+
+fn steam_override_panel(ctx: &UiCtx, client: &ClientInstallation) -> View {
+    let inspection = ctx
+        .steam_overrides
+        .get()
+        .into_iter()
+        .find(|(install_dir, _)| install_dir.eq_ignore_ascii_case(&client.install_dir))
+        .map(|(_, inspection)| inspection);
+    let inspect_ctx = ctx.clone();
+    let install_dir = client.install_dir.clone();
+    let inspect_button = btn_quiet(
+        text(if inspection.is_some() {
+            "重新检查"
+        } else {
+            "检查 Steam 覆盖"
+        }),
+        move || {
+            inspect_ctx.request(BackendRequest::InspectSteamOverride {
+                install_dir: install_dir.clone(),
+            });
+        },
+    );
+    match inspection {
+        None => panel_alt_row(
+            "Steam 第三方覆盖",
+            "未检查。默认不修改 Steam 目录；主动覆盖前会备份官方文件。",
+            inspect_button,
+        ),
+        Some(inspection) => steam_override_checked_row(ctx, client, inspection, inspect_button),
+    }
+}
+
+fn panel_alt_row(title: &str, message: &str, action: View) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .w_full()
+        .p(px(12.0))
+        .rounded_xl()
+        .bg(TINT_06)
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(t_body(title.to_string(), 12.5).text_color(TEXT))
+                .child(t_dim(message.to_string(), 11.0)),
+        )
+        .child(action)
+}
+
+fn steam_override_checked_row(
+    ctx: &UiCtx,
+    client: &ClientInstallation,
+    inspection: SteamOverrideInspection,
+    inspect_button: View,
+) -> View {
+    let install_ctx = ctx.clone();
+    let pick_install_dir = client.install_dir.clone();
+    let pick_initial = client.install_dir.clone();
+    let toggle = inspection.record.as_ref().map(|record| {
+        let enabled = !record.auto_reapply;
+        let install_dir = client.install_dir.clone();
+        let ctx_toggle = ctx.clone();
+        (record.auto_reapply, enabled, install_dir, ctx_toggle)
+    });
+    let restore = inspection.record.as_ref().map(|_| {
+        let install_dir = client.install_dir.clone();
+        let ctx_restore = ctx.clone();
+        (install_dir, ctx_restore)
+    });
+    let reapply = inspection.record.as_ref().and_then(|record| {
+        (inspection.state == SteamOverrideState::Invalidated).then(|| {
+            let install_dir = client.install_dir.clone();
+            let ctx_reapply = ctx.clone();
+            let _ = record;
+            (install_dir, ctx_reapply)
+        })
+    });
+    let override_package = btn_secondary(text("覆盖为 Qm/Tater…"), move || {
+        let Some(package_dir) = install_ctx
+            .pick_existing_directory(&pick_initial, "选择 QmClient / TaterClient 客户端目录")
+        else {
+            return;
+        };
+        install_ctx.request(BackendRequest::InstallSteamOverride {
+            install_dir: pick_install_dir.clone(),
+            package_dir,
+        });
+    });
+    let mut actions = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .flex_shrink_0();
+    if let Some((install_dir, ctx_restore)) = restore {
+        let restore = btn_quiet(text("恢复 Steam 官方"), move || {
+            ctx_restore.request(BackendRequest::RestoreSteamOfficial {
+                install_dir: install_dir.clone(),
+            });
+        });
+        actions = actions.child(restore);
+    }
+    if let Some((install_dir, ctx_reapply)) = reapply {
+        let reapply = btn_primary(text("重新覆盖"), move || {
+            ctx_reapply.request(BackendRequest::ReapplySteamOverride {
+                install_dir: install_dir.clone(),
+            });
+        });
+        actions = actions.child(reapply);
+    }
+    if let Some((auto, enabled, install_dir, ctx_toggle)) = toggle {
+        let toggle = btn_quiet(
+            text(if auto {
+                "自动重新覆盖：开"
+            } else {
+                "自动重新覆盖：关"
+            }),
+            move || {
+                ctx_toggle.request(BackendRequest::SetSteamAutoReapply {
+                    install_dir: install_dir.clone(),
+                    enabled,
+                });
+            },
+        );
+        actions = actions.child(toggle);
+    }
+    actions = actions.child(override_package).child(inspect_button);
+    let (state_text, color) = match inspection.state {
+        SteamOverrideState::Official => ("Steam 官方", TEXT_SOFT),
+        SteamOverrideState::Overridden => ("第三方覆盖生效中", GREEN),
+        SteamOverrideState::Invalidated => ("覆盖已失效", YELLOW),
+    };
+    let status = format!("{} · {}", inspection.message, state_text);
+    panel_alt_row("Steam 第三方覆盖", &status, actions)
+        .child(
+            t_dim(
+                "默认不开启自动重新覆盖；开启后仅在检测到 Steam 更新失效且进程未运行时重写。"
+                    .to_string(),
+                10.5,
+            )
+            .text_color(color),
+        )
+        .flex_col()
 }

@@ -5,7 +5,7 @@ use crate::service::events::PrepareStage;
 
 use super::ToastTone;
 use super::{ClientInstallation, UiCtx};
-use crate::ui::backend_bridge::BackendRequest;
+use crate::ui::backend_bridge::{AppSnapshot, BackendRequest};
 
 /// 官方版本列表查询结果及其所属客户端。
 pub(crate) type OfficialReleasesResult = (String, Result<Vec<OfficialRelease>, String>);
@@ -89,6 +89,40 @@ impl UiCtx {
         self.official_releases.set(None);
         self.official_loading.set(None);
         self.official_expanded_notes.set(Vec::new());
+    }
+
+    /// 保持配置页改名输入框与当前选中配置同步。
+    pub(crate) fn sync_config_profile_rename(&self, snapshot: &AppSnapshot) {
+        let selected_profile_id = self.config_profile_selected.get_untracked();
+        let selected_client = self.config_profile_client.get_untracked();
+        let selected_profile = selected_profile_id
+            .as_deref()
+            .and_then(|id| {
+                snapshot
+                    .config_profiles
+                    .iter()
+                    .find(|profile| profile.id == id)
+            })
+            .or_else(|| {
+                snapshot
+                    .config_profiles
+                    .iter()
+                    .find(|profile| profile.is_active && profile.client_id == selected_client)
+            })
+            .or_else(|| {
+                snapshot
+                    .config_profiles
+                    .iter()
+                    .find(|profile| profile.client_id == selected_client)
+            });
+        if let Some(profile) = selected_profile {
+            if self.config_profile_rename_for.get_untracked().as_deref()
+                != Some(profile.id.as_str())
+            {
+                self.config_profile_rename.set(profile.display_name.clone());
+                self.config_profile_rename_for.set(Some(profile.id.clone()));
+            }
+        }
     }
 
     /// 请求加载当前选中客户端的官方历史版本。

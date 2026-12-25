@@ -2,6 +2,8 @@
 //!
 //! UI 通过 [`Backend`] 调用同步/异步方法，后台任务通过 [`EventBus`] 推送进度事件。
 
+/// 配置方案（账号式配置档案）与自动备份。
+pub mod config_profiles;
 /// 下载任务管理与安装流程。
 pub mod download;
 /// 应用事件与进度载荷。
@@ -17,6 +19,8 @@ mod playtime;
 /// 客户端扫描服务。
 pub mod scan;
 mod startup;
+/// Steam 第三方客户端目录覆盖与备份恢复。
+pub mod steam_override;
 /// 存储与备份服务。
 pub mod storage;
 mod system;
@@ -42,7 +46,7 @@ use tokio::sync::broadcast;
 pub use storage::{BackupEntry, StorageOutcome, StorageOverview};
 /// 桌面快捷方式创建、目录选择、磁盘探测与相关请求类型。
 pub use system::{
-    create_shortcuts, pick_directory, pick_directory_with_title, probe_disk,
+    create_shortcuts, pick_directory, pick_directory_with_title, pick_file_with_title, probe_disk,
     CreateShortcutsRequest, DiskProbe,
 };
 
@@ -316,6 +320,25 @@ impl Backend {
                 "客户端已在运行中，无需重复启动。".to_string(),
             ));
         }
+        let matched_client = self
+            .registry
+            .list_client_installations()
+            .ok()
+            .and_then(|clients| {
+                clients
+                    .into_iter()
+                    .find(|client| client.executable_path.eq_ignore_ascii_case(path))
+            });
+        if let Some(client) = matched_client.as_ref() {
+            self.prepare_config_profile_for_launch(Some(client))?;
+        }
+        if let Some(install_dir) = Path::new(path).parent() {
+            if let Err(error) =
+                self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())
+            {
+                eprintln!("failed to reapply Steam override before launch: {error}");
+            }
+        }
         let probe = crate::process::launch_executable_with_probe(
             path,
             Duration::from_secs(LAUNCH_PROBE_TIMEOUT_SECS),
@@ -326,15 +349,6 @@ impl Backend {
                 probe.message
             )));
         }
-        let matched_client = self
-            .registry
-            .list_client_installations()
-            .ok()
-            .and_then(|clients| {
-                clients
-                    .into_iter()
-                    .find(|client| client.executable_path.eq_ignore_ascii_case(path))
-            });
         let client_installation_id = matched_client.as_ref().map(|client| client.id.clone());
         let play_client = matched_client
             .as_ref()
@@ -375,6 +389,14 @@ impl Backend {
                 "客户端已在运行中，无需重复启动。".to_string(),
             ));
         }
+        if let Some(install_dir) = Path::new(&verified.executable_path).parent() {
+            if let Err(error) =
+                self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())
+            {
+                eprintln!("failed to reapply Steam override before launch: {error}");
+            }
+        }
+        self.prepare_config_profile_for_launch(Some(&client))?;
         let probe = crate::process::launch_prevalidated_with_probe(
             &verified.executable_path,
             Duration::from_secs(LAUNCH_PROBE_TIMEOUT_SECS),
@@ -558,6 +580,9 @@ fn merge_existing_client_state(client: &mut ClientInstallation, existing: &Clien
     }
     if existing.update_policy == crate::models::ClientUpdatePolicy::Notify {
         client.update_policy = crate::models::ClientUpdatePolicy::Notify;
+    }
+    if existing.config_profile_id.is_some() {
+        client.config_profile_id = existing.config_profile_id.clone();
     }
     if existing.compatibility.launch_verified {
         client.compatibility.launch_verified = true;

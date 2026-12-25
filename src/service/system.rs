@@ -399,3 +399,49 @@ pub fn pick_directory_with_title(
 pub fn pick_directory(initial: Option<&str>) -> Result<Option<String>, ManagerError> {
     pick_directory_with_title(initial, "选择 DDNet 目录")
 }
+
+/// 打开系统文件选择对话框并指定标题；取消时返回 `None`。
+pub fn pick_file_with_title(
+    initial: Option<&str>,
+    title: &str,
+) -> Result<Option<String>, ManagerError> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut dialog = rfd::FileDialog::new().set_title(title);
+        if let Some(initial) = resolve_initial_directory(initial) {
+            dialog = dialog.set_directory(initial);
+        }
+        Ok(dialog
+            .pick_file()
+            .map(|path| path.to_string_lossy().to_string()))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let initial = resolve_initial_directory(initial);
+        let mut command = std::process::Command::new("zenity");
+        let title_arg = format!("--title={title}");
+        command.args(["--file-selection", &title_arg]);
+        if let Some(path) = initial.as_ref() {
+            command.arg(format!("--filename={}/", path.display()));
+        }
+        let output = command.output().map_err(|error| {
+            ManagerError::Internal(format!("无法启动文件选择程序 zenity：{error}"))
+        })?;
+        if output.status.success() {
+            let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            return Ok((!selected.is_empty()).then_some(selected));
+        }
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(ManagerError::Internal(format!(
+            "文件选择对话框失败：{stderr}"
+        )))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (initial, title);
+        Ok(None)
+    }
+}

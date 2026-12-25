@@ -6,8 +6,9 @@
 use crate::error::ManagerError;
 use crate::models::playtime::PlaytimeHistory;
 use crate::models::{
-    AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck, DownloadJob,
-    DownloadJobRecovery, InstallHistoryRecord, StartUpdateDownloadRequest,
+    AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck,
+    ConfigBackupEntry, ConfigProfile, DownloadJob, DownloadJobRecovery, InstallHistoryRecord,
+    StartUpdateDownloadRequest, SteamOverrideInspection,
 };
 use crate::official_releases::OfficialRelease;
 use crate::paths;
@@ -15,6 +16,9 @@ use crate::service::events::AppEvent;
 use crate::service::{AppUpdateCheck, Backend, CreateShortcutsRequest, DiskProbe, StorageOutcome};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
+
+mod profiles;
+use profiles::build_snapshot;
 
 /// UI 持有的完整快照，用于一次刷新所有列表。
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -33,6 +37,10 @@ pub(crate) struct AppSnapshot {
     pub default_running: bool,
     /// 首页游玩历史聚合数据。
     pub playtime: PlaytimeHistory,
+    /// 配置方案（账号式配置档案）列表。
+    pub config_profiles: Vec<ConfigProfile>,
+    /// 自动配置备份列表（按时间倒序汇总）。
+    pub config_backups: Vec<ConfigBackupEntry>,
 }
 
 /// `UpsertClient` 请求来源，用于结果返回后决定关闭弹窗还是推进引导。
@@ -184,6 +192,93 @@ pub(crate) enum BackendRequest {
         /// 当前生效的备份仓库目录。
         backup_dir: String,
     },
+    /// 新建配置并立即设为当前生效配置。
+    CreateConfigProfile {
+        /// 客户端类型（ddnet / teeworlds）。
+        client_id: String,
+        /// 配置显示名。
+        name: String,
+    },
+    /// 重命名配置（只改启动器记录）。
+    RenameConfigProfile {
+        /// 配置方案 ID。
+        profile_id: String,
+        /// 新名称。
+        name: String,
+    },
+    /// 复制配置。
+    DuplicateConfigProfile {
+        /// 配置方案 ID。
+        profile_id: String,
+    },
+    /// 应用配置方案到共享配置目录。
+    ApplyConfigProfile {
+        /// 方案稳定 ID。
+        profile_id: String,
+    },
+    /// 把当前配置保存回指定方案。
+    SaveConfigProfile {
+        /// 方案稳定 ID。
+        profile_id: String,
+    },
+    /// 删除非活动配置方案。
+    DeleteConfigProfile {
+        /// 方案稳定 ID。
+        profile_id: String,
+    },
+    /// 导出配置方案到 zip 配置包。
+    ExportConfigProfile {
+        /// 方案稳定 ID。
+        profile_id: String,
+    },
+    /// 从 zip 配置包导入新配置方案。
+    ImportConfigProfile {
+        /// 配置包路径。
+        path: String,
+    },
+    /// 恢复指定客户端的一份自动配置备份。
+    RestoreConfigBackup {
+        /// 客户端类型（ddnet / teeworlds）。
+        client_id: String,
+        /// 备份 ID。
+        backup_id: String,
+    },
+    /// 为版本实例绑定或解除默认配置账号。
+    SetClientConfigProfile {
+        /// 安装记录 ID。
+        installation_id: String,
+        /// 绑定的配置方案 ID；`None` 表示沿用当前活动账号。
+        profile_id: Option<String>,
+    },
+    /// 检查 Steam 目录第三方覆盖状态。
+    InspectSteamOverride {
+        /// Steam 客户端安装目录。
+        install_dir: String,
+    },
+    /// 从已有客户端目录覆盖到 Steam DDNet 目录。
+    InstallSteamOverride {
+        /// Steam 客户端安装目录。
+        install_dir: String,
+        /// 第三方客户端目录。
+        package_dir: String,
+    },
+    /// 恢复 Steam 官方文件。
+    RestoreSteamOfficial {
+        /// Steam 客户端安装目录。
+        install_dir: String,
+    },
+    /// 设置 Steam 更新后自动重新覆盖开关。
+    SetSteamAutoReapply {
+        /// Steam 客户端安装目录。
+        install_dir: String,
+        /// 是否开启自动重新覆盖。
+        enabled: bool,
+    },
+    /// 手动重新应用缓存的 Steam 第三方覆盖。
+    ReapplySteamOverride {
+        /// Steam 客户端安装目录。
+        install_dir: String,
+    },
 }
 
 /// 后端送回 UI 的事件。
@@ -256,6 +351,13 @@ pub(crate) enum BackendEvent {
     LaunchFinished {
         /// 成功时为客户端展示名。
         result: Result<String, String>,
+    },
+    /// Steam 第三方覆盖检查或操作结果。
+    SteamOverrideUpdated {
+        /// Steam 客户端安装目录。
+        install_dir: String,
+        /// 最新覆盖检查结果。
+        result: Result<SteamOverrideInspection, String>,
     },
     /// 下载任务已创建。
     DownloadStarted(DownloadJob),
@@ -358,37 +460,6 @@ fn run_worker(request_rx: Receiver<BackendRequest>, out: Sender<BackendEvent>) {
     }
 }
 
-/// 读取当前完整快照。
-fn build_snapshot(backend: &Backend) -> AppSnapshot {
-    let clients = backend.list_clients().unwrap_or_default();
-    let default_client = backend.default_client().ok().flatten();
-    let settings = backend.load_settings().unwrap_or_default();
-    let mut history: Vec<InstallHistoryRecord> =
-        backend.list_all_install_history().unwrap_or_default();
-    history.sort_by(|left, right| right.completed_at.cmp(&left.completed_at));
-    let recoveries = backend
-        .list_download_job_recoveries(None)
-        .unwrap_or_default();
-    let playtime = backend.playtime_history().unwrap_or_default();
-    let default_running = default_client
-        .as_ref()
-        .and_then(|client| {
-            backend
-                .is_client_running(Path::new(&client.executable_path))
-                .ok()
-        })
-        .unwrap_or(false);
-    AppSnapshot {
-        clients,
-        default_client,
-        settings,
-        history,
-        recoveries,
-        default_running,
-        playtime,
-    }
-}
-
 /// 发送事件，忽略 UI 已关闭的情况。
 fn send(out: &Sender<BackendEvent>, event: BackendEvent) {
     let _ = out.send(event);
@@ -405,6 +476,9 @@ fn dispatch(
     out: &Sender<BackendEvent>,
     request: BackendRequest,
 ) {
+    let Some(request) = profiles::dispatch_profile_request(runtime, backend, out, request) else {
+        return;
+    };
     match request {
         BackendRequest::RefreshSnapshot => {
             let backend = backend.clone();
@@ -892,5 +966,6 @@ fn dispatch(
                 send(&out, BackendEvent::StorageUpdated { result });
             });
         }
+        _ => {}
     }
 }

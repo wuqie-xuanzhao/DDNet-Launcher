@@ -395,6 +395,9 @@ impl Backend {
         if let Some(id) = session_id {
             self.settle_play_session(id).await;
         }
+        if let Some(installation_id) = client_installation_id.as_deref() {
+            self.sync_active_config_for_installation(installation_id);
+        }
         self.events.emit(AppEvent::ClientExited {
             client_installation_id,
         });

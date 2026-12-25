@@ -4,7 +4,7 @@ use super::icons::{icon, Icon};
 use super::panel_surface::with_panel_surface;
 use super::state::{Page, UiCtx};
 use super::theme::*;
-use super::{clients, home, settings, updates};
+use super::{accounts, clients, home, settings, updates};
 use nsh_core::prelude::*;
 
 /// 外壳四周留白。
@@ -70,6 +70,15 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
                 {
                     let ctx = ctx_nav.clone();
                     move || ctx.go_to_page(Page::Clients)
+                },
+            ))
+            .child(nav_item(
+                (Icon::Sparkles, "配置"),
+                current == Page::Accounts,
+                tour_mode,
+                {
+                    let ctx = ctx_nav.clone();
+                    move || ctx.go_to_page(Page::Accounts)
                 },
             ))
             .child(nav_item(
@@ -189,6 +198,7 @@ fn page_view(ctx: &UiCtx, page: Page) -> View {
     match page {
         Page::Home => home::home_page(ctx),
         Page::Clients => clients::clients_page(ctx),
+        Page::Accounts => accounts::accounts_page(ctx),
         Page::Updates => updates::updates_page(ctx),
         Page::Settings => settings::settings_page(ctx),
     }
