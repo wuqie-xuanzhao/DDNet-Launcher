@@ -863,6 +863,7 @@ fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
         .as_ref()
         .filter(|client| {
             record.status == InstallHistoryStatus::Completed
+                && client.version.as_deref() == Some(record.version.as_str())
                 && !client.is_default
                 && client.health == crate::models::ClientHealth::Ok
                 && client.compatibility.can_launch
@@ -912,7 +913,17 @@ fn history_row(ctx: &UiCtx, record: &InstallHistoryRecord) -> View {
                             })
                             .into_element()
                         } else if let Some(target_id) = switch_target {
-                            btn_quiet(text("切回此版本"), move || {
+                            let selected_same = ctx_switch
+                                .updates_selected_client
+                                .get_untracked()
+                                .as_deref()
+                                == Some(target_id.as_str());
+                            let switch_label = if selected_same {
+                                "设为默认"
+                            } else {
+                                "切回此版本"
+                            };
+                            btn_quiet(text(switch_label), move || {
                                 ctx_switch.request(BackendRequest::SetDefaultClient {
                                     id: target_id.clone(),
                                 });

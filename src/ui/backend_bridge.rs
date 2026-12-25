@@ -753,23 +753,24 @@ fn dispatch(
             let backend = backend.clone();
             let out = out.clone();
             runtime.spawn(async move {
-                let result = async {
-                    let installed = backend
-                        .install_official_release(&client_id, &version)
-                        .await?;
-                    if activate && !installed.is_default {
-                        backend.set_default_client(&installed.id)?;
+                let mut activate_error = None;
+                let result = match backend.install_official_release(&client_id, &version).await {
+                    Ok(installed) => {
+                        if activate && !installed.is_default {
+                            if let Err(error) = backend.set_default_client(&installed.id) {
+                                activate_error = Some(error_text(&error));
+                            }
+                        }
+                        Ok(installed)
                     }
-                    Ok(installed)
-                }
-                .await
-                .map_err(|error: crate::error::ManagerError| error_text(&error));
+                    Err(error) => Err(error_text(&error)),
+                };
                 let installed = result.is_ok();
                 send(
                     &out,
                     BackendEvent::OfficialInstallFinished {
                         client_id,
-                        version,
+                        version: version.clone(),
                         result,
                     },
                 );
@@ -777,6 +778,16 @@ fn dispatch(
                     send(
                         &out,
                         BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
+                if let Some(error) = activate_error {
+                    send(
+                        &out,
+                        BackendEvent::OperationFailed {
+                            message: format!(
+                                "官方版本 {version} 已安装，但切换为默认版本失败：{error}"
+                            ),
+                        },
                     );
                 }
             });

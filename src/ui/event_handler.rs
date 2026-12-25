@@ -111,11 +111,7 @@ impl UiCtx {
                     // 用户已切换客户端/渠道，旧请求结果直接丢弃。
                     return;
                 };
-                let current_client_id = self
-                    .snapshot
-                    .get_untracked()
-                    .default_client
-                    .map(|client| client.id);
+                let current_client_id = self.selected_updates_client().map(|client| client.id);
                 if current_client_id.as_deref() != Some(target_client_id.as_str())
                     || self.channel.get_untracked() != target_channel
                 {
