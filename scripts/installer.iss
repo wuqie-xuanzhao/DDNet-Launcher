@@ -1,4 +1,4 @@
-; DDNet Launcher Windows 安装脚本（Inno Setup 6.5+ / 7）
+; DDNet Launcher Windows 安装脚本（Inno Setup 7+，使用动态深浅色品牌样式）
 #ifndef AppVersion
 #define AppVersion "0.1.0"
 #endif
@@ -29,7 +29,9 @@ SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dynamic
+WizardBackColor=#f4f5f7
+WizardBackColorDynamicDark=#2a2d34
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 VersionInfoVersion={#AppVersion}
