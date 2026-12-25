@@ -6,6 +6,7 @@ use super::state::{Page, UiCtx};
 use super::theme::*;
 use super::{accounts, clients, home, settings, updates};
 use nsh_base::button;
+use nsh_core::element::Spring;
 use nsh_core::prelude::*;
 
 /// 外壳四周留白。
@@ -45,7 +46,32 @@ pub(crate) fn shell_parts(ctx: &UiCtx, tour_mode: bool) -> (View, View) {
     (sidebar, content)
 }
 
+/// 侧栏导航项尺寸与间距（逻辑点）。
+const NAV_ITEM_SIZE: f32 = 48.0;
+/// 侧栏导航项之间的纵向间距。
+const NAV_ITEM_GAP: f32 = 4.0;
+
+/// 当前页面在侧栏导航容器中的纵向偏移（逻辑点）。
+fn nav_indicator_offset(page: Page, container_height: f32) -> f32 {
+    let slot = |index: usize| index as f32 * (NAV_ITEM_SIZE + NAV_ITEM_GAP);
+    match page {
+        Page::Home => slot(0),
+        Page::Clients => slot(1),
+        Page::Accounts => slot(2),
+        Page::Updates => slot(3),
+        Page::Settings => {
+            let bottom = container_height - NAV_ITEM_SIZE;
+            if bottom > slot(3) {
+                bottom
+            } else {
+                slot(4)
+            }
+        }
+    }
+}
+
 fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
+    let nav_height = signal(0.0f32);
     let ctx_nav = ctx.clone();
     let nav = dynamic(move || -> Vec<AnyElement> {
         let current = ctx_nav.page.get();
@@ -53,7 +79,7 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(NAV_ITEM_GAP))
             .w_full()
             .child(nav_item(
                 (Icon::Play, "启动台"),
@@ -124,9 +150,7 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
     )
     .child(logo_mark(38.0))
     .child(view().w(px(26.0)).h(px(1.0)).bg(BORDER).my(px(4.0)))
-    .child(view().w_full().child(nav))
-    .child(view().flex_1())
-    .child(settings_item)
+    .child(nav_area)
 }
 
 fn nav_item(
@@ -136,12 +160,33 @@ fn nav_item(
     on_press: impl Fn() + 'static,
 ) -> View {
     let (kind, label) = meta;
+    let icon_color = if active { INK } else { TEXT_SOFT };
+    let icon_motion = view()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size_full()
+        .scale(1.0)
+        .rotate(deg(0.0))
+        .translate_y(px(0.0))
+        .transition_transform()
+        .ease_spring(spring_nav_icon())
+        .group_hover(move |s| match kind {
+            Icon::Play => s.scale(1.16).rotate(deg(-6.0)).translate_y(px(-1.5)),
+            Icon::Grid => s.scale(1.12).rotate(deg(12.0)).translate_y(px(-1.0)),
+            Icon::Sparkles => s.scale(1.18).rotate(deg(18.0)).translate_y(px(-1.5)),
+            Icon::Refresh => s.scale(1.10).rotate(deg(180.0)),
+            Icon::Settings => s.scale(1.12).rotate(deg(-10.0)).translate_y(px(-1.0)),
+            _ => s.scale(1.12),
+        })
+        .child(icon(kind, 20.0, icon_color));
     view()
-        .size(px(48.0))
+        .size(px(NAV_ITEM_SIZE))
         .flex_shrink_0()
         .window_drag(false)
         .child(
             button()
+                .group()
                 .selected(active)
                 .accessibility_label(label)
                 .on_press(move || {
@@ -153,10 +198,8 @@ fn nav_item(
                 .items_center()
                 .justify_center()
                 .size_full()
-                .rounded_2xl()
-                .bg(if active {
-                    ACCENT
-                } else if tour_mode {
+                .rounded_full()
+                .bg(if !active && tour_mode {
                     PANEL_ALT
                 } else {
                     TRANSPARENT
@@ -167,14 +210,8 @@ fn nav_item(
                 } else {
                     TRANSPARENT
                 })
-                .hover(|s| {
-                    if active {
-                        s.bg(ACCENT_HOVER)
-                    } else {
-                        s.bg(PANEL_ALT)
-                    }
-                })
-                .active(|s| s.scale(0.96))
+                .hover(move |s| if active { s } else { s.bg(PANEL_ALT) })
+                .active(|s| s.scale(0.94))
                 .focus_visible(|s| {
                     s.outline(px(FOCUS_RING_WIDTH))
                         .outline_color(ACCENT)
@@ -183,9 +220,24 @@ fn nav_item(
                 .transition()
                 .duration(MOTION_FAST)
                 .ease_out()
-                .child(icon(kind, 20.0, if active { INK } else { TEXT_SOFT }))
+                .child(icon_motion)
                 .tooltip(tooltip_box(label)),
         )
+}
+
+/// 侧栏液体主球弹簧：响应快、末端轻微过冲后收住。
+fn spring_nav_liquid() -> Spring {
+    Spring::new(220.0).damping_ratio(0.82)
+}
+
+/// 侧栏液体尾迹弹簧：比主球更慢、滞后更明显，形成流动拖尾。
+fn spring_nav_trail() -> Spring {
+    Spring::new(320.0).damping_ratio(0.72)
+}
+
+/// 侧栏图标悬停弹簧：同形图标快速弹跳/旋转，轻度过冲后收住。
+fn spring_nav_icon() -> Spring {
+    Spring::new(170.0).damping_ratio(0.58)
 }
 
 /// 渲染指定主页面内容。
