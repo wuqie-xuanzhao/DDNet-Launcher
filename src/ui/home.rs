@@ -30,6 +30,7 @@ pub(crate) fn home_page(ctx: &UiCtx) -> View {
 }
 
 fn home_content(ctx: &UiCtx) -> View {
+    let _clock_tick = ctx.clock_tick.get();
     let snapshot = ctx.snapshot.get();
     let launching = ctx.launching.get();
     view()

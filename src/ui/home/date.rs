@@ -73,30 +73,51 @@ pub(super) fn flavor_phrase(month: u8, day: u8, hour: u8) -> String {
     }
 }
 
-/// 把最近游玩时间格式化为相对描述。
-pub(super) fn relative_time(now_epoch: i64, timestamp: i64) -> String {
-    let seconds = now_epoch.saturating_sub(timestamp).max(0);
-    if seconds < 60 {
-        "刚刚".to_string()
-    } else if seconds < 3600 {
-        format!("{} 分钟前", seconds / 60)
-    } else if seconds < 24 * 3600 {
-        format!("{} 小时前", seconds / 3600)
-    } else if seconds < 48 * 3600 {
+/// 把最近游玩时间格式化为相对描述；按本地日历日区分昨天与更早。
+pub(super) fn relative_time(timestamp: i64, now: OffsetDateTime) -> String {
+    relative_time_with_offset(timestamp, now, &|timestamp| {
+        local_offset_for(timestamp, now.offset())
+    })
+}
+
+fn relative_time_with_offset(
+    timestamp: i64,
+    now: OffsetDateTime,
+    offset_at: &dyn Fn(i64) -> UtcOffset,
+) -> String {
+    let Some(utc) = OffsetDateTime::from_unix_timestamp(timestamp).ok() else {
+        return "时间未知".to_string();
+    };
+    let datetime = utc.to_offset(offset_at(timestamp));
+    let day_diff = now.date().to_julian_day() - datetime.date().to_julian_day();
+    if day_diff <= 0 {
+        let seconds = now.unix_timestamp().saturating_sub(timestamp).max(0);
+        if seconds < 60 {
+            "刚刚".to_string()
+        } else if seconds < 3600 {
+            format!("{} 分钟前", seconds / 60)
+        } else {
+            format!("{} 小时前", seconds / 3600)
+        }
+    } else if day_diff == 1 {
         "昨天".to_string()
     } else {
-        format!("{} 天前", seconds / (24 * 3600))
+        format!("{day_diff} 天前")
     }
 }
 
 /// 按该时间戳所在时区的本地偏移显示时间：今天/昨天/几月几日 + 时分。
 pub(super) fn timestamp_label(timestamp: i64, now: OffsetDateTime) -> String {
     timestamp_label_with_offset(timestamp, now, &|timestamp| {
-        OffsetDateTime::from_unix_timestamp(timestamp)
-            .ok()
-            .and_then(|datetime| UtcOffset::local_offset_at(datetime).ok())
-            .unwrap_or_else(|| now.offset())
+        local_offset_for(timestamp, now.offset())
     })
+}
+
+fn local_offset_for(timestamp: i64, fallback: UtcOffset) -> UtcOffset {
+    OffsetDateTime::from_unix_timestamp(timestamp)
+        .ok()
+        .and_then(|datetime| UtcOffset::local_offset_at(datetime).ok())
+        .unwrap_or(fallback)
 }
 
 fn timestamp_label_with_offset(

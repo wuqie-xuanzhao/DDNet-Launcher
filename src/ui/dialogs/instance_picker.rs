@@ -7,7 +7,7 @@ use crate::ui::client_icon::client_icon;
 use crate::ui::icons::{icon, Icon};
 use crate::ui::state::UiCtx;
 use crate::ui::theme::*;
-use nsh_core::element::input;
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 
 /// 选择主页实例弹窗。
@@ -15,7 +15,14 @@ pub(super) fn instance_picker_dialog(ctx: &UiCtx) -> View {
     let ctx_close = ctx.clone();
     let ctx_escape = ctx.clone();
     let ctx_list = ctx.clone();
-    on_key("escape", move |_| ctx_escape.close_instance_picker());
+    on_key_with(
+        "escape",
+        KeyOptions {
+            when: When::Always,
+            ..Default::default()
+        },
+        move |_| ctx_escape.close_instance_picker(),
+    );
     dialog_panel(560.0)
         .p(px(24.0))
         .gap(px(14.0))
@@ -32,7 +39,7 @@ pub(super) fn instance_picker_dialog(ctx: &UiCtx) -> View {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(34.0))
+                        .size(px(36.0))
                         .rounded_full()
                         .bg(TINT_06)
                         .border(px(BORDER_WIDTH))
@@ -64,21 +71,19 @@ pub(super) fn instance_picker_dialog(ctx: &UiCtx) -> View {
 
 fn search_field(ctx: &UiCtx) -> View {
     let ctx_input = ctx.clone();
-    let field = input()
-        .value(ctx.instance_picker_query)
-        .placeholder("搜索实例")
-        .auto_focus(true)
-        .flex_1()
-        .min_w(px(0.0))
-        .h(px(42.0))
-        .px(px(0.0))
-        .bg(TRANSPARENT)
-        .border(px(0.0))
-        .text_color(TEXT)
-        .text_size(px(13.0))
-        .font_family(FONT_BODY)
-        .window_drag(false)
-        .on_change(move |text: &str| ctx_input.instance_picker_query.set(text.to_string()));
+    let field = text_input(
+        ctx.instance_picker_query,
+        "搜索实例",
+        move |value: String| ctx_input.instance_picker_query.set(value),
+    )
+    .auto_focus(true)
+    .flex_1()
+    .min_w(px(0.0))
+    .h(px(42.0))
+    .px(px(0.0))
+    .bg(TRANSPARENT)
+    .border(px(0.0))
+    .border_color(TRANSPARENT);
     view()
         .flex()
         .flex_row()
@@ -237,6 +242,7 @@ fn instance_row(ctx: &UiCtx, client: &ClientInstallation) -> View {
     } else {
         row.role(AccessibilityRole::Button)
             .label(format!("{title} 暂不可设为默认实例"))
+            .disabled(true)
     }
 }
 

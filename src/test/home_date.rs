@@ -31,13 +31,24 @@ fn flavor_phrase_follows_time_of_day() {
 }
 
 #[test]
-fn relative_time_buckets() {
-    let now = 1_000_000;
-    assert_eq!(relative_time(now, now - 30), "刚刚");
-    assert_eq!(relative_time(now, now - 5 * 60), "5 分钟前");
-    assert_eq!(relative_time(now, now - 2 * 3600), "2 小时前");
-    assert_eq!(relative_time(now, now - 30 * 3600), "昨天");
-    assert_eq!(relative_time(now, now - 3 * 86_400), "3 天前");
+fn relative_time_uses_local_calendar_day() {
+    let now = utc(date(2026, 12, 25), 12, 10);
+    let label = |timestamp: i64| relative_time_with_offset(timestamp, now, &|_| UtcOffset::UTC);
+    assert_eq!(label(now.unix_timestamp() - 30), "刚刚");
+    assert_eq!(label(now.unix_timestamp() - 5 * 60), "5 分钟前");
+    assert_eq!(label(now.unix_timestamp() - 2 * 3600), "2 小时前");
+    let yesterday = date(2026, 12, 24)
+        .with_hms(23, 0, 0)
+        .unwrap()
+        .assume_offset(UtcOffset::UTC)
+        .unix_timestamp();
+    assert_eq!(label(yesterday), "昨天");
+    let two_days_ago = date(2026, 12, 23)
+        .with_hms(23, 0, 0)
+        .unwrap()
+        .assume_offset(UtcOffset::UTC)
+        .unix_timestamp();
+    assert_eq!(label(two_days_ago), "2 天前");
 }
 
 #[test]

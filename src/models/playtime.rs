@@ -30,6 +30,9 @@ pub struct PlaySessionRecord {
 /// 某一天内按客户端汇总的游玩时长。
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct PlaytimeClientTotal {
+    /// 对应客户端安装记录 ID；旧记录或未知来源时为 `None`。
+    #[serde(default)]
+    pub client_installation_id: Option<String>,
     /// 客户端展示名称。
     pub client_name: String,
     /// 客户端类型标识。

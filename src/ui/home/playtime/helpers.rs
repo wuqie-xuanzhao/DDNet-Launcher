@@ -1,7 +1,7 @@
 //! 游玩历史面板的日期、时长与徽章辅助函数。
 
 use super::CELL_GAP;
-use crate::models::playtime::PlaytimeClientTotal;
+use crate::models::playtime::{PlaytimeClientTotal, PlaytimeDay};
 use crate::ui::icons::{icon, Icon};
 use crate::ui::state::UiCtx;
 use crate::ui::theme::*;
@@ -83,8 +83,19 @@ pub(super) fn trend_delta_percent(week_total: u64, prev_total: u64) -> i64 {
     ((week_total as f64 - prev_total as f64) / prev_total as f64 * 100.0).round() as i64
 }
 
+/// 判断所选周之前是否已有游玩记录。
+pub(super) fn has_history_before(days: &[PlaytimeDay], week_begin: Date) -> bool {
+    let week_key = date_key(week_begin);
+    days.iter().any(|day| day.date.as_str() < week_key.as_str())
+}
+
 /// 游玩时长的周趋势胶囊：上升/下降箭头 + 带符号百分比。
-pub(super) fn trend_badge(week_total: u64, prev_total: u64, is_current_week: bool) -> View {
+pub(super) fn trend_badge(
+    week_total: u64,
+    prev_total: u64,
+    is_current_week: bool,
+    has_earlier: bool,
+) -> View {
     let comparison = if is_current_week {
         "较上周"
     } else {
@@ -94,61 +105,79 @@ pub(super) fn trend_badge(week_total: u64, prev_total: u64, is_current_week: boo
         return trend_pill(
             None,
             "暂无记录",
-            MUTED,
-            PANEL_ALT,
+            tone(MUTED, PANEL_ALT),
             format!("{comparison}暂无游玩记录"),
         );
     }
     if prev_total == 0 {
+        if !has_earlier {
+            let label = if is_current_week {
+                "本周首次记录"
+            } else {
+                "当周首次记录"
+            };
+            return trend_pill(
+                Some(Icon::TrendUp),
+                label,
+                tone(RED, RED_TINT),
+                format!("{comparison}暂无数据，这是首次记录"),
+            );
+        }
         let label = if is_current_week {
-            "本周首次记录"
+            "上周无记录"
         } else {
-            "当周首次记录"
+            "前一周无记录"
         };
         return trend_pill(
-            Some(Icon::TrendUp),
+            Some(Icon::TrendFlat),
             label,
-            RED,
-            RED_TINT,
-            format!("{comparison}暂无数据，这是首次记录"),
+            tone(MUTED, PANEL_ALT),
+            format!("{comparison}没有记录，无法计算变化"),
         );
     }
     let change = trend_delta_percent(week_total, prev_total);
-    let (kind, label, fg, bg, description) = if change > 0 {
+    let (kind, label, tone, description) = if change > 0 {
         (
             Icon::TrendUp,
             format!("+{change}%"),
-            RED,
-            RED_TINT,
+            tone(RED, RED_TINT),
             format!("{comparison}上升 {change}%"),
         )
     } else if change < 0 {
         (
             Icon::TrendDown,
             format!("{change}%"),
-            GREEN,
-            GREEN_TINT,
+            tone(GREEN, GREEN_TINT),
             format!("{comparison}下降 {}%", change.abs()),
         )
     } else {
         (
             Icon::TrendFlat,
             "0%".to_string(),
-            MUTED,
-            PANEL_ALT,
+            tone(MUTED, PANEL_ALT),
             format!("{comparison}持平"),
         )
     };
-    trend_pill(Some(kind), label, fg, bg, description)
+    trend_pill(Some(kind), label, tone, description)
+}
+
+#[derive(Clone, Copy)]
+struct TrendTone {
+    fg: AdaptiveColor,
+    bg: AdaptiveColor,
+}
+
+fn tone(fg: AdaptiveColor, bg: AdaptiveColor) -> TrendTone {
+    TrendTone { fg, bg }
 }
 
 fn trend_pill(
     kind: Option<Icon>,
     label: impl IntoReactive<SharedString>,
-    fg: AdaptiveColor,
-    bg: AdaptiveColor,
+    tone: TrendTone,
     tooltip: String,
 ) -> View {
+    let TrendTone { fg, bg } = tone;
     let pill = view()
         .flex()
         .flex_row()

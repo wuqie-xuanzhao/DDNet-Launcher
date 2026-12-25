@@ -112,6 +112,36 @@ fn aggregate_merges_clients_and_sorts_by_duration() {
 }
 
 #[test]
+fn aggregate_keeps_installations_with_same_client_id_separate() {
+    let start = utc_epoch(2026, 12, 24, 10 * 3600);
+    let mut first = session_record(1, start, Some(start + 3600));
+    first.client_installation_id = Some("client-a".to_string());
+    let mut second = session_record(2, start + 4000, Some(start + 5800));
+    second.client_installation_id = Some("client-b".to_string());
+    let sessions = vec![first, second];
+
+    let history =
+        aggregate_playtime_history_with_offset(&sessions, start + 6000, &|_| UtcOffset::UTC);
+
+    let day = &history.days[0];
+    assert_eq!(day.clients.len(), 2);
+    let client_a = day
+        .clients
+        .iter()
+        .find(|entry| entry.client_installation_id.as_deref() == Some("client-a"))
+        .expect("应保留 client-a");
+    assert_eq!(client_a.total_seconds, 3600);
+    assert_eq!(client_a.last_played_at, Some(start + 3600));
+    let client_b = day
+        .clients
+        .iter()
+        .find(|entry| entry.client_installation_id.as_deref() == Some("client-b"))
+        .expect("应保留 client-b");
+    assert_eq!(client_b.total_seconds, 1800);
+    assert_eq!(client_b.last_played_at, Some(start + 5800));
+}
+
+#[test]
 fn aggregate_splits_at_dst_local_midnight() {
     let dst_offset = |timestamp: i64| {
         let transition = utc_epoch(2026, 3, 8, 7 * 3600);

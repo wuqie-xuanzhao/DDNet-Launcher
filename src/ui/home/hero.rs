@@ -141,7 +141,7 @@ fn client_play_info(
     let play_status = if let Some(active) = active {
         format!("已游玩 {}", format_duration_long(active.elapsed_seconds))
     } else if let Some(last) = last_played_at {
-        format!("游玩于 {}", relative_time(now.unix_timestamp(), last))
+        format!("游玩于 {}", relative_time(last, now))
     } else {
         "尚未游玩".to_string()
     };
@@ -233,7 +233,11 @@ fn client_playtime(history: &PlaytimeHistory, client: &ClientInstallation) -> (u
     let mut last_played_at: Option<i64> = None;
     for day in &history.days {
         for entry in &day.clients {
-            if entry.client_id != client.client_id {
+            let matches = entry
+                .client_installation_id
+                .as_deref()
+                .map_or(entry.client_id == client.client_id, |id| id == client.id);
+            if !matches {
                 continue;
             }
             total_seconds = total_seconds.saturating_add(entry.total_seconds);
@@ -284,6 +288,8 @@ fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> 
         .px(px(18.0))
         .rounded_full()
         .bg(if enabled { ACCENT } else { ACCENT_TINT })
+        .role(AccessibilityRole::Button)
+        .label(label)
         .window_drag(false)
         .child(icon(Icon::Play, 16.0, icon_color))
         .child(
@@ -294,7 +300,7 @@ fn launch_button(ctx: &UiCtx, client: &ClientInstallation, launch: LaunchUi) -> 
                 .text_color(if enabled { INK } else { MUTED }),
         );
     if !enabled {
-        return button;
+        return button.disabled(true);
     }
     let ctx_launch = ctx.clone();
     button
@@ -321,9 +327,12 @@ fn instance_switch_button(ctx: &UiCtx, launching: bool) -> View {
     };
     let button = view()
         .flex()
+        .flex_row()
         .items_center()
         .justify_center()
-        .size(px(ACTION_HEIGHT))
+        .gap(px(6.0))
+        .h(px(ACTION_HEIGHT))
+        .px(px(14.0))
         .flex_shrink_0()
         .rounded_full()
         .bg(if enabled { PANEL_ALT } else { TINT_0A })
@@ -333,10 +342,17 @@ fn instance_switch_button(ctx: &UiCtx, launching: bool) -> View {
         .label("切换实例")
         .window_drag(false)
         .opacity(if enabled { 1.0 } else { 0.45 })
-        .child(icon(Icon::Swap, 18.0, if enabled { TEXT } else { MUTED }))
+        .child(icon(Icon::Swap, 17.0, if enabled { TEXT } else { MUTED }))
+        .child(
+            text("切换实例")
+                .font_family(FONT_BODY)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.5))
+                .text_color(if enabled { TEXT } else { MUTED }),
+        )
         .tooltip(tooltip_box(tooltip));
     if !enabled {
-        return button;
+        return button.disabled(true);
     }
     let ctx_switch = ctx.clone();
     button
@@ -389,6 +405,14 @@ fn empty_actions(ctx: &UiCtx, client_count: usize) -> View {
                 })
                 .w_full()
                 .h(px(44.0)),
+            )
+            .child(
+                btn_secondary(text("扫描本机客户端"), move || {
+                    ctx_scan.start_scan();
+                    ctx_scan.go_to_page(Page::Clients);
+                })
+                .w_full()
+                .h(px(44.0)),
             );
     }
     view()
@@ -416,6 +440,10 @@ fn empty_actions(ctx: &UiCtx, client_count: usize) -> View {
             .h(px(44.0)),
         )
 }
+
+#[cfg(test)]
+#[path = "../../test/home_hero.rs"]
+mod tests;
 
 fn empty_hero(ctx: &UiCtx, date: Date, now: OffsetDateTime, client_count: usize) -> View {
     let title = if client_count > 0 {

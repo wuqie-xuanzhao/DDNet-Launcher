@@ -201,7 +201,11 @@ fn refresh_playtime_snapshot(
     *last_check.borrow_mut() = Instant::now();
     let clock_key = local_clock_key();
     let minute_changed = *last_clock_minute.borrow() != clock_key;
-    *last_clock_minute.borrow_mut() = clock_key.clone();
+    if minute_changed {
+        *last_clock_minute.borrow_mut() = clock_key.clone();
+        let next_tick = ctx.clock_tick.get_untracked().wrapping_add(1);
+        ctx.clock_tick.set(next_tick);
+    }
     let snapshot = ctx.snapshot.get_untracked();
     let active = snapshot.playtime.active.is_some();
     let local_day = clock_key.get(0..10).unwrap_or_default();

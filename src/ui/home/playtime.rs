@@ -240,7 +240,7 @@ impl PlaytimeView<'_> {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(28.0))
+            .size(px(36.0))
             .rounded_full()
             .bg(TINT_06)
             .border(px(BORDER_WIDTH))
@@ -340,6 +340,7 @@ impl PlaytimeView<'_> {
             .map(|offset| self.seconds_on(add_days(prev_start, offset)))
             .sum();
         let is_current_week = week_begin == week_start(self.today_date);
+        let has_earlier = has_history_before(self.history.days.as_slice(), week_begin);
         let week_label = if is_current_week { "本周" } else { "当周" };
         let week_dates: Vec<Date> = week.iter().map(|(date, _)| *date).collect();
         let top_client = self.top_client_in_week(&week_dates);
@@ -366,7 +367,12 @@ impl PlaytimeView<'_> {
                     .child(t_title(amount, 32.0))
                     .child(t_dim(unit, 12.0))
                     .child(view().flex_1())
-                    .child(trend_badge(week_total, prev_total, is_current_week)),
+                    .child(trend_badge(
+                        week_total,
+                        prev_total,
+                        is_current_week,
+                        has_earlier,
+                    )),
             )
             .child(t_dim(
                 format!("{week_label} · 当前连续游玩 {streak} 天"),

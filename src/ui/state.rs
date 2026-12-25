@@ -223,6 +223,8 @@ pub(crate) struct UiCtx {
     pub page_fade_gen: Stored<u64>,
     /// 后端快照。
     pub snapshot: Signal<AppSnapshot>,
+    /// 分钟时钟代次；每跨过一分钟递增，驱动启动台日期短句与相对时间重绘。
+    pub clock_tick: Signal<u64>,
     /// 启动器持久状态。
     pub launcher: Signal<LauncherState>,
     /// 顶部提示条。
@@ -385,6 +387,7 @@ impl UiCtx {
             page_fade_progress: signal(1.0),
             page_fade_gen: stored(0),
             snapshot: signal(AppSnapshot::default()),
+            clock_tick: signal(0u64),
             launcher: signal(launcher_state),
             toast: signal(None),
             toast_at: stored(None),

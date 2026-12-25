@@ -119,13 +119,16 @@ pub(crate) fn aggregate_playtime_history_with_offset(
                 .clients
                 .into_iter()
                 .map(
-                    |((client_id, version, client_name), totals)| PlaytimeClientTotal {
-                        client_name,
-                        client_id,
-                        version,
-                        total_seconds: totals.seconds,
-                        session_count: totals.sessions,
-                        last_played_at: totals.last_played_at,
+                    |((client_installation_id, client_id, version, client_name), totals)| {
+                        PlaytimeClientTotal {
+                            client_installation_id,
+                            client_name,
+                            client_id,
+                            version,
+                            total_seconds: totals.seconds,
+                            session_count: totals.sessions,
+                            last_played_at: totals.last_played_at,
+                        }
                     },
                 )
                 .collect();
@@ -155,7 +158,7 @@ pub(crate) fn aggregate_playtime_history_with_offset(
 struct DayAccumulator {
     total_seconds: u64,
     session_count: u32,
-    clients: BTreeMap<(String, Option<String>, String), ClientAccumulator>,
+    clients: BTreeMap<(Option<String>, String, Option<String>, String), ClientAccumulator>,
 }
 
 #[derive(Default)]
@@ -203,6 +206,7 @@ fn add_play_interval(
         let client = day
             .clients
             .entry((
+                session.client_installation_id.clone(),
                 session.client_id.clone(),
                 session.version.clone(),
                 session.client_name.clone(),
