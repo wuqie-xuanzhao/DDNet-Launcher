@@ -467,14 +467,18 @@ fn client_account_binding(ctx: &UiCtx, client: &ClientInstallation) -> View {
         .iter()
         .filter(|profile| profile.client_id == family)
         .collect();
-    if profiles.is_empty() {
+    let bound_id = client.config_profile_id.as_deref();
+    if profiles.is_empty() && bound_id.is_none() {
         return view();
     }
-    let bound_id = client.config_profile_id.as_deref();
-    let bound_name = bound_id
-        .and_then(|id| profiles.iter().find(|profile| profile.id == id))
-        .map(|profile| profile.display_name.clone())
-        .unwrap_or_else(|| "沿用当前配置".to_string());
+    let bound_name = match bound_id {
+        None => "沿用当前配置".to_string(),
+        Some(id) => profiles
+            .iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.display_name.clone())
+            .unwrap_or_else(|| "绑定已失效（请重新选择或沿用当前）".to_string()),
+    };
     let ctx_current = ctx.clone();
     let installation_current = client.id.clone();
     let mut buttons = view().flex().flex_row().items_center().flex_wrap().gap_2();

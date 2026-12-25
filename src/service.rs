@@ -333,11 +333,7 @@ impl Backend {
             self.prepare_config_profile_for_launch(Some(client))?;
         }
         if let Some(install_dir) = Path::new(path).parent() {
-            if let Err(error) =
-                self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())
-            {
-                eprintln!("failed to reapply Steam override before launch: {error}");
-            }
+            self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())?;
         }
         let probe = crate::process::launch_executable_with_probe(
             path,
@@ -390,11 +386,7 @@ impl Backend {
             ));
         }
         if let Some(install_dir) = Path::new(&verified.executable_path).parent() {
-            if let Err(error) =
-                self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())
-            {
-                eprintln!("failed to reapply Steam override before launch: {error}");
-            }
+            self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())?;
         }
         self.prepare_config_profile_for_launch(Some(&client))?;
         let probe = crate::process::launch_prevalidated_with_probe(

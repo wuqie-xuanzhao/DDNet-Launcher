@@ -226,7 +226,14 @@ fn process_path_matches(process_path: &Path, target: &Path) -> bool {
 /// 按客户端类型判断是否存在运行中的客户端进程。
 pub(crate) fn is_known_client_process_running(client_id: &str) -> bool {
     let names: &[&str] = match client_id {
-        "ddnet" => &["ddnet.exe", "ddnet"],
+        "ddnet" => &[
+            "ddnet.exe",
+            "ddnet",
+            "qmclient.exe",
+            "qmclient",
+            "taterclient.exe",
+            "taterclient",
+        ],
         "teeworlds" => &["teeworlds.exe", "teeworlds"],
         _ => return false,
     };

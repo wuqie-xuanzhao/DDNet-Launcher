@@ -1,6 +1,6 @@
 //! 配置方案的后端服务入口与客户端运行状态检查。
 
-use super::{is_supported_client, ConfigProfileStore};
+use super::ConfigProfileStore;
 use crate::error::ManagerError;
 use crate::models::{ClientInstallation, ConfigBackupEntry, ConfigProfile};
 use crate::service::Backend;
@@ -14,9 +14,19 @@ impl Backend {
     }
 
     /// 列出配置方案（账号式配置档案）；首次调用会自动识别现有客户端配置。
+    ///
+    /// Teeworlds 仅在本机登记了 Teeworlds 客户端时才自动识别配置，避免未安装时
+    /// 在配置页生成不可见的隐藏方案；DDNet 兼容家族始终允许识别以防已有配置丢失。
     pub fn list_config_profiles(&self) -> Result<Vec<ConfigProfile>, ManagerError> {
         let store = self.config_profile_store()?;
-        store.ensure_detected_profiles()?;
+        let has_teeworlds = self
+            .registry
+            .list_client_installations()?
+            .iter()
+            .any(|client| {
+                crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds"
+            });
+        store.ensure_detected_profiles(has_teeworlds)?;
         store.list_profiles()
     }
 
@@ -89,8 +99,19 @@ impl Backend {
         self.config_profile_store()?.apply(profile_id)
     }
 
-    /// 删除非活动配置方案。
+    /// 删除非活动且未被版本实例绑定的配置方案。
     pub fn delete_config_profile(&self, profile_id: &str) -> Result<(), ManagerError> {
+        if let Some(bound) = self
+            .registry
+            .list_client_installations()?
+            .into_iter()
+            .find(|client| client.config_profile_id.as_deref() == Some(profile_id))
+        {
+            return Err(ManagerError::Internal(format!(
+                "配置方案仍被客户端实例「{}」绑定，请先解除绑定后再删除。",
+                bound.display_name
+            )));
+        }
         self.config_profile_store()?.delete(profile_id)
     }
 
@@ -206,10 +227,13 @@ impl Backend {
     /// 判断某客户端是否有已登记实例正在运行。
     pub(crate) fn client_running_for(&self, client_id: &str) -> Result<bool, ManagerError> {
         let installations = self.registry.list_client_installations()?;
-        for client in installations.iter().filter(|client| {
-            crate::client_catalog::normalize_client_id(&client.client_id) == client_id
-        }) {
-            if self.is_client_running(Path::new(&client.executable_path))? {
+        for client in installations
+            .iter()
+            .filter(|client| profile_family_for_client(&client.client_id) == client_id)
+        {
+            let executable = Path::new(&client.executable_path);
+            // 已删除或移动的旧安装记录不能阻断配置操作，按“未运行”处理。
+            if executable.is_file() && self.is_client_running(executable).unwrap_or(false) {
                 return Ok(true);
             }
         }
@@ -222,10 +246,7 @@ impl Backend {
         else {
             return;
         };
-        let client_id = crate::client_catalog::normalize_client_id(&installation.client_id);
-        if !is_supported_client(client_id) {
-            return;
-        }
+        let client_id = profile_family_for_client(&installation.client_id);
         if let Err(error) = self.sync_active_config_profile(client_id) {
             eprintln!("failed to sync active config profile after exit: {error}");
         }

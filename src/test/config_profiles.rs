@@ -89,7 +89,7 @@ fn config_profile_auto_detects_existing_shared_config() {
     );
     let store = ConfigProfileStore::new(&data_root, &config_root);
     store
-        .ensure_detected_profiles()
+        .ensure_detected_profiles(true)
         .expect("detect existing config");
     let profiles = store.list_profiles().expect("list profiles");
     assert_eq!(profiles.len(), 1);
@@ -101,6 +101,61 @@ fn config_profile_auto_detects_existing_shared_config() {
     );
     assert!(profiles[0].is_active);
     assert_eq!(profiles[0].files, vec!["settings_ddnet.cfg"]);
+}
+
+#[test]
+fn config_profile_auto_detect_hides_teeworlds_until_installed() {
+    let temp = tempdir().expect("temp dir");
+    let data_root = temp.path().join("data");
+    let config_root = temp.path().join("config");
+    fs::create_dir_all(config_root.join("DDNet")).expect("create ddnet dir");
+    write(
+        &config_root.join("Teeworlds").join("settings.cfg"),
+        "player_name \"Tee\"\n",
+    );
+    let store = ConfigProfileStore::new(&data_root, &config_root);
+    store
+        .ensure_detected_profiles(false)
+        .expect("detect without teeworlds");
+    assert!(store.list_profiles().expect("list").is_empty());
+
+    store
+        .ensure_detected_profiles(true)
+        .expect("detect with teeworlds");
+    let profiles = store.list_profiles().expect("list");
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].client_id, "teeworlds");
+}
+
+#[test]
+fn config_profile_ddnet_falls_back_to_existing_teeworlds_dir() {
+    let temp = tempdir().expect("temp dir");
+    let data_root = temp.path().join("data");
+    let config_root = temp.path().join("config");
+    let teeworlds_dir = config_root.join("Teeworlds");
+    write(
+        &teeworlds_dir.join("settings.cfg"),
+        "player_name \"Fallback\"\n",
+    );
+    let store = ConfigProfileStore::new(&data_root, &config_root);
+
+    assert_eq!(
+        store.config_dir("ddnet").expect("config dir"),
+        teeworlds_dir
+    );
+    let profile = store
+        .create_from_current("ddnet", "回退配置")
+        .expect("create from fallback");
+    assert_eq!(profile.files, vec!["settings.cfg"]);
+
+    write(
+        &config_root.join("DDNet").join("settings_ddnet.cfg"),
+        "player_name \"Primary\"\n",
+    );
+    assert_eq!(
+        store.config_dir("ddnet").expect("config dir"),
+        config_root.join("DDNet")
+    );
 }
 
 #[test]

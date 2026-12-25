@@ -77,21 +77,37 @@ impl ConfigProfileStore {
     }
 
     /// 返回客户端共享配置目录。
+    ///
+    /// DDNet 遵循官方行为：优先 `%APPDATA%\DDNet`，仅在该目录不存在且
+    /// `%APPDATA%\Teeworlds` 存在时回退到 Teeworlds 目录。
     pub(crate) fn config_dir(&self, client_id: &str) -> Result<PathBuf, ManagerError> {
         validate_client_id(client_id)?;
         let name = match client_id {
             "teeworlds" => "Teeworlds",
             _ => "DDNet",
         };
-        Ok(self.config_root.join(name))
+        let primary = self.config_root.join(name);
+        if client_id == "ddnet" && !primary.is_dir() {
+            let fallback = self.config_root.join("Teeworlds");
+            if fallback.is_dir() {
+                return Ok(fallback);
+            }
+        }
+        Ok(primary)
     }
 
     /// 自动识别现有 `%APPDATA%\DDNet` / `%APPDATA%\Teeworlds` 配置并生成账号条目。
     ///
     /// 仅在该客户端尚无任何方案，或尚无生效方案时补充“当前配置”账号；
     /// 不会覆盖已有账号或改写客户端配置。
-    pub(crate) fn ensure_detected_profiles(&self) -> Result<(), ManagerError> {
+    pub(crate) fn ensure_detected_profiles(
+        &self,
+        include_teeworlds: bool,
+    ) -> Result<(), ManagerError> {
         for client_id in ["ddnet", "teeworlds"] {
+            if client_id == "teeworlds" && !include_teeworlds {
+                continue;
+            }
             let files = read_cfg_files(&self.config_dir(client_id)?)?;
             if files.is_empty() {
                 continue;
@@ -881,10 +897,22 @@ fn read_profile_zip(archive_path: &Path) -> Result<ImportedProfileBundle, Manage
             continue;
         }
         if name == "manifest.json" {
+            let size = entry.size();
+            if size > MAX_CONFIG_FILE_BYTES {
+                return Err(ManagerError::Internal(
+                    "配置导入包清单文件过大。".to_string(),
+                ));
+            }
             let mut text = String::new();
             entry
+                .take(MAX_CONFIG_FILE_BYTES + 1)
                 .read_to_string(&mut text)
                 .map_err(|error| ManagerError::Internal(format!("读取配置清单失败：{error}")))?;
+            if text.len() as u64 > MAX_CONFIG_FILE_BYTES {
+                return Err(ManagerError::Internal(
+                    "配置导入包清单文件过大。".to_string(),
+                ));
+            }
             manifest =
                 Some(serde_json::from_str(&text).map_err(|error| {
                     ManagerError::Internal(format!("解析配置清单失败：{error}"))

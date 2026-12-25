@@ -5,7 +5,9 @@ use crate::download::install::copy_dir_recursive;
 use crate::error::ManagerError;
 use crate::models::{SteamOverrideInspection, SteamOverrideRecord, SteamOverrideState};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -69,10 +71,23 @@ impl Backend {
         let backup_dir = override_dir.join(OFFICIAL_BACKUP_DIR);
         let cache_dir = override_dir.join(PACKAGE_CACHE_DIR);
         reset_dir(&override_dir)?;
-        copy_dir_recursive(&install, &backup_dir)?;
-        copy_dir_recursive(&package, &cache_dir)?;
+        if let Err(error) = copy_dir_recursive(&install, &backup_dir) {
+            let _ = fs::remove_dir_all(&override_dir);
+            return Err(error);
+        }
+        if let Err(error) = copy_dir_recursive(&package, &cache_dir) {
+            let _ = fs::remove_dir_all(&override_dir);
+            return Err(error);
+        }
         let official_files = list_relative_files(&backup_dir)?;
-        let added_files = overlay_package(&cache_dir, &install)?;
+        let added_files = match overlay_package(&cache_dir, &install) {
+            Ok(added) => added,
+            Err(error) => {
+                rollback_failed_overlay(&install, &backup_dir, &cache_dir);
+                let _ = fs::remove_dir_all(&override_dir);
+                return Err(error);
+            }
+        };
         let executable_relative_path =
             relative_to(&package, Path::new(&validated.executable_path))?;
         let installed_exe_sha256 = sha256_file(&install.join(&executable_relative_path))?;
@@ -303,10 +318,16 @@ fn restore_official_inner(install: &Path, data_root: &Path) -> Result<(), Manage
             "Steam 官方文件备份缺失，无法恢复。".to_string(),
         ));
     }
+    let cache_dir = override_dir.join(PACKAGE_CACHE_DIR);
     let backup_files = list_relative_files(&backup_dir)?;
     for added in &record.added_files {
         let target = safe_install_path(install, added)?;
-        if target.is_file() {
+        if !target.is_file() {
+            continue;
+        }
+        let cache_file = cache_dir.join(added);
+        // 只有仍是第三方覆盖内容的文件才删除；Steam 更新成官方同名的文件必须保留。
+        if !cache_file.is_file() || files_equal(&target, &cache_file) {
             fs::remove_file(&target).map_err(|error| {
                 ManagerError::Internal(format!("移除第三方新增文件失败：{error}"))
             })?;
@@ -315,6 +336,13 @@ fn restore_official_inner(install: &Path, data_root: &Path) -> Result<(), Manage
     for relative in backup_files {
         let source = backup_dir.join(&relative);
         let target = safe_install_path(install, &relative)?;
+        let cache_file = cache_dir.join(&relative);
+        let still_overridden =
+            target.is_file() && cache_file.is_file() && files_equal(&target, &cache_file);
+        // Steam 更新过的官方文件不再用旧备份覆盖；仅恢复仍被覆盖或缺失的文件。
+        if target.is_file() && !still_overridden {
+            continue;
+        }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|error| {
                 ManagerError::Internal(format!("创建官方文件目录失败：{error}"))
@@ -335,27 +363,39 @@ fn reapply_from_cache(
     cache_dir: &Path,
     record: &mut SteamOverrideRecord,
 ) -> Result<(), ManagerError> {
-    // 先移除旧覆盖新增文件，避免把第三方残留误写进新的 Steam 官方备份。
-    for added in &record.added_files {
-        let target = safe_install_path(install, added)?;
-        if target.is_file() {
-            let _ = fs::remove_file(target);
-        }
-    }
-    let backup_dir = override_dir.join(OFFICIAL_BACKUP_DIR);
-    if backup_dir.exists() {
-        fs::remove_dir_all(&backup_dir)
-            .map_err(|error| ManagerError::Internal(format!("清理旧官方备份失败：{error}")))?;
-    }
-    copy_dir_recursive(install, &backup_dir)?;
-    let official_files = list_relative_files(&backup_dir)?;
-    let added_files = overlay_package(cache_dir, install)?;
-    let actual_sha = sha256_file(&install.join(&record.executable_relative_path))?;
-    if actual_sha != record.installed_exe_sha256 {
+    let cache_exe = cache_dir.join(&record.executable_relative_path);
+    let cache_sha = sha256_file(&cache_exe)?;
+    if cache_sha != record.installed_exe_sha256 {
         return Err(ManagerError::Internal(
             "缓存的第三方覆盖包与记录哈希不一致，拒绝重新覆盖。".to_string(),
         ));
     }
+    let backup_dir = override_dir.join(OFFICIAL_BACKUP_DIR);
+    if !backup_dir.is_dir() {
+        return Err(ManagerError::Internal(
+            "Steam 官方文件备份缺失，无法重新覆盖。".to_string(),
+        ));
+    }
+    // 先移除仍为第三方内容的新增文件；已被 Steam 更新的同名文件保留。
+    for added in &record.added_files {
+        let target = safe_install_path(install, added)?;
+        if !target.is_file() {
+            continue;
+        }
+        let cache_file = cache_dir.join(added);
+        if !cache_file.is_file() || files_equal(&target, &cache_file) {
+            let _ = fs::remove_file(target);
+        }
+    }
+    reconcile_official_backup(&backup_dir, install, cache_dir)?;
+    let official_files = list_relative_files(&backup_dir)?;
+    let added_files = match overlay_package(cache_dir, install) {
+        Ok(added) => added,
+        Err(error) => {
+            rollback_failed_overlay(install, &backup_dir, cache_dir);
+            return Err(error);
+        }
+    };
     record.official_files = official_files;
     record.added_files = added_files;
     record.steam_build_id = read_steam_build_id(install);
@@ -363,6 +403,108 @@ fn reapply_from_cache(
     record.state = Some(SteamOverrideState::Overridden);
     write_override_manifest(override_dir, record)?;
     Ok(())
+}
+
+/// 重新覆盖前把旧官方备份与当前 Steam 官方文件对齐，避免把第三方残留记作官方备份。
+fn reconcile_official_backup(
+    backup_dir: &Path,
+    install: &Path,
+    cache_dir: &Path,
+) -> Result<(), ManagerError> {
+    let backup_files = list_relative_files(backup_dir)?;
+    for relative in &backup_files {
+        let backup_file = backup_dir.join(relative);
+        let install_file = safe_install_path(install, relative)?;
+        let cache_file = cache_dir.join(relative);
+        if !install_file.is_file() {
+            let _ = fs::remove_file(&backup_file);
+        } else if !(cache_file.is_file() && files_equal(&install_file, &cache_file)) {
+            fs::copy(&install_file, &backup_file).map_err(|error| {
+                ManagerError::Internal(format!("更新官方备份文件 {relative} 失败：{error}"))
+            })?;
+        }
+    }
+    let existing: BTreeSet<String> = backup_files.into_iter().collect();
+    for relative in list_relative_files(install)? {
+        if existing.contains(&relative) {
+            continue;
+        }
+        let install_file = safe_install_path(install, &relative)?;
+        let cache_file = cache_dir.join(&relative);
+        if cache_file.is_file() && files_equal(&install_file, &cache_file) {
+            continue;
+        }
+        let backup_file = backup_dir.join(&relative);
+        if let Some(parent) = backup_file.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                ManagerError::Internal(format!("创建官方备份目录失败：{error}"))
+            })?;
+        }
+        fs::copy(&install_file, &backup_file).map_err(|error| {
+            ManagerError::Internal(format!("补充官方备份文件 {relative} 失败：{error}"))
+        })?;
+    }
+    Ok(())
+}
+
+/// 覆盖中途失败时按官方备份恢复目录，并清理尚未写入backup的新增文件。
+fn rollback_failed_overlay(install: &Path, backup_dir: &Path, cache_dir: &Path) {
+    let backup_files: BTreeSet<String> = list_relative_files(backup_dir)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    if let Ok(cache_files) = list_relative_files(cache_dir) {
+        for relative in cache_files {
+            if !backup_files.contains(&relative) {
+                if let Ok(target) = safe_install_path(install, &relative) {
+                    if target.is_file() {
+                        let _ = fs::remove_file(target);
+                    }
+                }
+            }
+        }
+    }
+    for relative in &backup_files {
+        let source = backup_dir.join(relative);
+        if let Ok(target) = safe_install_path(install, relative) {
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::copy(&source, &target);
+        }
+    }
+}
+
+fn files_equal(left: &Path, right: &Path) -> bool {
+    let (Ok(mut left_file), Ok(mut right_file)) = (fs::File::open(left), fs::File::open(right))
+    else {
+        return false;
+    };
+    let (Ok(left_meta), Ok(right_meta)) = (left_file.metadata(), right_file.metadata()) else {
+        return false;
+    };
+    if left_meta.len() != right_meta.len() {
+        return false;
+    }
+    let mut left_buf = [0u8; 64 * 1024];
+    let mut right_buf = [0u8; 64 * 1024];
+    loop {
+        let Ok(left_read) = left_file.read(&mut left_buf) else {
+            return false;
+        };
+        let Ok(right_read) = right_file.read(&mut right_buf) else {
+            return false;
+        };
+        if left_read != right_read {
+            return false;
+        }
+        if left_read == 0 {
+            return true;
+        }
+        if left_buf[..left_read] != right_buf[..right_read] {
+            return false;
+        }
+    }
 }
 
 fn sha256_file(path: &Path) -> Result<String, ManagerError> {
@@ -415,8 +557,18 @@ fn write_override_manifest(
         record: record.clone(),
     })
     .map_err(|error| ManagerError::Internal(format!("序列化 Steam 覆盖记录失败：{error}")))?;
-    fs::write(&path, bytes)
-        .map_err(|error| ManagerError::Internal(format!("写入 Steam 覆盖记录失败：{error}")))
+    let tmp = override_dir.join(format!(
+        "{OVERRIDE_MANIFEST_FILE}.tmp-{}",
+        std::process::id()
+    ));
+    fs::write(&tmp, bytes).map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        ManagerError::Internal(format!("写入 Steam 覆盖记录失败：{error}"))
+    })?;
+    fs::rename(&tmp, &path).map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        ManagerError::Internal(format!("替换 Steam 覆盖记录失败：{error}"))
+    })
 }
 
 fn inspect_override(
