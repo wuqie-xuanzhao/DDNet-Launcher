@@ -8,6 +8,9 @@ use super::{accounts, clients, home, settings, updates};
 use nsh_base::button;
 use nsh_core::element::Spring;
 use nsh_core::prelude::*;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Instant;
 
 /// 外壳四周留白。
 pub(crate) const SHELL_PADDING: f32 = 14.0;
@@ -130,35 +133,56 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
         )
         .into_element()]
     });
-    let ctx_indicator = ctx.clone();
-    let ctx_trail = ctx.clone();
+    let blob_y = signal(0.0f32);
+    let blob_height = signal(NAV_ITEM_SIZE);
+    let blob_width = signal(NAV_ITEM_SIZE);
+    let last_target = Rc::new(Cell::new(-1.0f32));
+    let generation = Rc::new(Cell::new(0u64));
+    let ctx_blob = ctx.clone();
+    let blob_owner = ctx.root_owner;
+    effect(move || {
+        let target =
+            nav_indicator_offset(ctx_blob.page.get(), nav_height.get()) + NAV_ITEM_SIZE / 2.0;
+        if (target - last_target.get()).abs() < 0.1 {
+            return;
+        }
+        let first = last_target.get() < 0.0;
+        last_target.set(target);
+        let gen = generation.get().wrapping_add(1);
+        generation.set(gen);
+        if first || reduce_motion() {
+            blob_y.set(target);
+            blob_height.set(NAV_ITEM_SIZE);
+            blob_width.set(NAV_ITEM_SIZE);
+            return;
+        }
+        let motion = NavBlobMotion {
+            generation: generation.clone(),
+            gen,
+            from: blob_y.get_untracked(),
+            to: target,
+            spring: spring_nav_liquid(),
+            started: Instant::now(),
+            y: blob_y,
+            height: blob_height,
+            width: blob_width,
+        };
+        blob_owner.run(move || {
+            request_animation_frame(move |_| drive_nav_blob(motion));
+        });
+    });
+    let blob_center_x = (SIDEBAR_WIDTH - 16.0) / 2.0;
+    let nav_blob = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(blob_center_x - NAV_ITEM_SIZE / 2.0))
+        .size(px(NAV_ITEM_SIZE))
+        .rounded_full()
+        .bg(ACCENT)
+        .translate_y(move || px(blob_y.get() - NAV_ITEM_SIZE / 2.0))
+        .scale_x(move || blob_width.get() / NAV_ITEM_SIZE)
+        .scale_y(move || blob_height.get() / NAV_ITEM_SIZE);
     let indicator_height = nav_height;
-    let indicator = view()
-        .absolute()
-        .top(px(0.0))
-        .left(px((SIDEBAR_WIDTH - 16.0 - NAV_ITEM_SIZE) / 2.0))
-        .size(px(NAV_ITEM_SIZE))
-        .rounded_full()
-        .bg(ACCENT)
-        .translate_y(move || {
-            px(nav_indicator_offset(
-                ctx_indicator.page.get(),
-                nav_height.get(),
-            ))
-        })
-        .transition_transform()
-        .ease_spring(spring_nav_liquid());
-    let trail = view()
-        .absolute()
-        .top(px(0.0))
-        .left(px((SIDEBAR_WIDTH - 16.0 - NAV_ITEM_SIZE) / 2.0))
-        .size(px(NAV_ITEM_SIZE))
-        .rounded_full()
-        .bg(ACCENT)
-        .opacity(0.22)
-        .translate_y(move || px(nav_indicator_offset(ctx_trail.page.get(), nav_height.get())))
-        .transition_transform()
-        .ease_spring(spring_nav_trail());
     let nav_area = view()
         .relative()
         .flex()
@@ -173,8 +197,7 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
                 indicator_height.set(height);
             }
         })
-        .child(trail)
-        .child(indicator)
+        .child(nav_blob)
         .child(nav)
         .child(view().flex_1())
         .child(settings_item);
@@ -273,19 +296,67 @@ fn nav_item(
         )
 }
 
-/// 侧栏液体主球弹簧：响应快、末端轻微过冲后收住。
-fn spring_nav_liquid() -> Spring {
-    Spring::new(220.0).damping_ratio(0.82)
+/// 侧栏液体背景动画状态：弹簧位置与瞬时速度驱动的拉伸/收窄。
+#[derive(Clone)]
+struct NavBlobMotion {
+    /// 当前动画代次，用于取消被新切页打断的旧帧回调。
+    generation: Rc<Cell<u64>>,
+    /// 本次动画代次。
+    gen: u64,
+    /// 动画起点中心 y（逻辑点）。
+    from: f32,
+    /// 动画终点中心 y（逻辑点）。
+    to: f32,
+    /// 驱动中心的弹簧参数。
+    spring: Spring,
+    /// 动画起始时间。
+    started: Instant,
+    /// 当前液体中心 y。
+    y: Signal<f32>,
+    /// 当前液体高度：移动越快拉伸越长。
+    height: Signal<f32>,
+    /// 当前液体宽度：拉伸时按体积近似收窄。
+    width: Signal<f32>,
 }
 
-/// 侧栏液体尾迹弹簧：比主球更慢、滞后更明显，形成流动拖尾。
-fn spring_nav_trail() -> Spring {
-    Spring::new(320.0).damping_ratio(0.72)
+/// 侧栏液体背景弹簧：响应快、末端轻微过冲后收住。
+fn spring_nav_liquid() -> Spring {
+    Spring::new(220.0).damping_ratio(0.82)
 }
 
 /// 侧栏图标悬停弹簧：同形图标快速弹跳/旋转，轻度过冲后收住。
 fn spring_nav_icon() -> Spring {
     Spring::new(170.0).damping_ratio(0.58)
+}
+
+/// 用弹簧位置驱动侧栏液体背景；按瞬时速度拉伸成长胶囊并收窄宽度，静止时恢复圆形。
+fn drive_nav_blob(motion: NavBlobMotion) {
+    if motion.generation.get() != motion.gen {
+        return;
+    }
+    let elapsed = motion.started.elapsed().as_secs_f32() * 1000.0;
+    if elapsed >= motion.spring.settle_ms() || (motion.to - motion.from).abs() < 0.5 {
+        motion.y.set(motion.to);
+        motion.height.set(NAV_ITEM_SIZE);
+        motion.width.set(NAV_ITEM_SIZE);
+        return;
+    }
+    let progress = motion.spring.progress(elapsed);
+    let y = motion.from + (motion.to - motion.from) * progress;
+    let dt = 10.0f32;
+    let before = (elapsed - dt).max(0.0);
+    let after = elapsed + dt;
+    let span = (after - before).max(0.001);
+    let velocity = (motion.to - motion.from)
+        * (motion.spring.progress(after) - motion.spring.progress(before))
+        / span
+        * 1000.0;
+    let stretch = (velocity.abs() * 0.012).clamp(0.0, 30.0);
+    motion.y.set(y);
+    motion.height.set(NAV_ITEM_SIZE + stretch);
+    motion.width.set(NAV_ITEM_SIZE - stretch * 0.5);
+    let next = motion;
+    request_animation_frame(move |_| drive_nav_blob(next));
 }
 
 /// 渲染指定主页面内容。
