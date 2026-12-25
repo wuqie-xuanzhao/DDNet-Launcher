@@ -130,6 +130,54 @@ fn sidebar(ctx: &UiCtx, tour_mode: bool) -> View {
         )
         .into_element()]
     });
+    let ctx_indicator = ctx.clone();
+    let ctx_trail = ctx.clone();
+    let indicator_height = nav_height;
+    let indicator = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px((SIDEBAR_WIDTH - 16.0 - NAV_ITEM_SIZE) / 2.0))
+        .size(px(NAV_ITEM_SIZE))
+        .rounded_full()
+        .bg(ACCENT)
+        .translate_y(move || {
+            px(nav_indicator_offset(
+                ctx_indicator.page.get(),
+                nav_height.get(),
+            ))
+        })
+        .transition_transform()
+        .ease_spring(spring_nav_liquid());
+    let trail = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px((SIDEBAR_WIDTH - 16.0 - NAV_ITEM_SIZE) / 2.0))
+        .size(px(NAV_ITEM_SIZE))
+        .rounded_full()
+        .bg(ACCENT)
+        .opacity(0.22)
+        .translate_y(move || px(nav_indicator_offset(ctx_trail.page.get(), nav_height.get())))
+        .transition_transform()
+        .ease_spring(spring_nav_trail());
+    let nav_area = view()
+        .relative()
+        .flex()
+        .flex_col()
+        .items_center()
+        .w_full()
+        .flex_1()
+        .min_h(px(0.0))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let height = bounds.size.height.0;
+            if (indicator_height.get_untracked() - height).abs() > 0.5 {
+                indicator_height.set(height);
+            }
+        })
+        .child(trail)
+        .child(indicator)
+        .child(nav)
+        .child(view().flex_1())
+        .child(settings_item);
     with_panel_surface(
         view()
             .flex()
