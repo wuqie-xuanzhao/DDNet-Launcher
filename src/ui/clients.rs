@@ -386,12 +386,19 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
                 ctx_rename.open_rename_dialog(&target);
             }
         }))
-        .child(btn_quiet(text("移除"), {
-            let target = client.clone();
-            move || {
-                ctx_remove.confirm_remove.set(Some(target.clone()));
-            }
-        }))
+        .child(btn_quiet(
+            text(if client.manager_owned {
+                "移除 / 删除"
+            } else {
+                "移除"
+            }),
+            {
+                let target = client.clone();
+                move || {
+                    ctx_remove.confirm_remove.set(Some(target.clone()));
+                }
+            },
+        ))
 }
 
 fn client_detail_box(client: &ClientInstallation, healthy: bool) -> View {

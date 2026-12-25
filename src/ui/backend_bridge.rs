@@ -88,6 +88,11 @@ pub(crate) enum BackendRequest {
         /// 安装记录 ID。
         id: String,
     },
+    /// 删除受管版本实例：移除记录并删除受管程序目录，保留配置与备份。
+    DeleteManagedInstance {
+        /// 安装记录 ID。
+        id: String,
+    },
     /// 设置默认客户端。
     SetDefaultClient {
         /// 安装记录 ID。
@@ -603,6 +608,31 @@ fn dispatch(
                     &out,
                     BackendEvent::OperationFailed {
                         message: format!("移除客户端失败：{}", error_text(&error)),
+                    },
+                ),
+            });
+        }
+        BackendRequest::DeleteManagedInstance { id } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || match backend.delete_managed_client_instance(&id) {
+                Ok(()) => {
+                    send(
+                        &out,
+                        BackendEvent::OperationSucceeded {
+                            message: "已删除受管实例程序目录；配置方案、账号与自动备份已保留。"
+                                .to_string(),
+                        },
+                    );
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("删除受管实例失败：{}", error_text(&error)),
                     },
                 ),
             });

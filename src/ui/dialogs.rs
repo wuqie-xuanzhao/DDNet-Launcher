@@ -520,41 +520,81 @@ fn rename_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> Vie
 
 fn remove_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> View {
     let ctx_cancel = ctx.clone();
-    let ctx_confirm = ctx.clone();
+    let ctx_record = ctx.clone();
+    let ctx_delete = ctx.clone();
     let client_id = client.id.clone();
+    let delete_id = client.id.clone();
+    let managed = client.manager_owned;
+    let is_default = client.is_default;
+    let title = if managed {
+        "处理受管版本实例？"
+    } else {
+        "移除客户端记录？"
+    };
+    let message = if managed {
+        format!(
+            "{} 是受管实例（{}）。",
+            client.display_name, client.install_dir
+        )
+    } else {
+        format!(
+            "将把 {}（{}）从启动器列表移除。",
+            client.display_name, client.install_dir
+        )
+    };
+    let notice = if managed && is_default {
+        "这是当前默认实例，删除程序文件前请先把默认启动切换到其它实例。仅移除记录不会删除程序文件。"
+    } else if managed {
+        "仅移除记录：保留程序文件、配置方案与备份。删除实例与文件：只删除受管程序目录 <data>/instances/<客户端>/<版本>，不会删除配置方案、账号、自动备份与安装历史。"
+    } else {
+        "只移除注册表记录，不会删除磁盘上的客户端文件；如果它原本是默认客户端，默认启动会被清空。"
+    };
+    let mut buttons = view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(10.0))
+        .w_full()
+        .child(btn_secondary(text("取消"), move || {
+            ctx_cancel.confirm_remove.set(None)
+        }));
+    buttons = buttons.child(if managed {
+        btn_secondary(text("仅移除记录"), move || {
+            ctx_record.request(BackendRequest::RemoveClient {
+                id: client_id.clone(),
+            });
+            ctx_record.confirm_remove.set(None);
+        })
+        .into_element()
+    } else {
+        btn_danger(text("移除记录"), move || {
+            ctx_record.request(BackendRequest::RemoveClient {
+                id: client_id.clone(),
+            });
+            ctx_record.confirm_remove.set(None);
+        })
+        .into_element()
+    });
+    if managed && !is_default {
+        buttons = buttons.child(btn_danger(text("删除实例与文件"), move || {
+            ctx_delete.request(BackendRequest::DeleteManagedInstance {
+                id: delete_id.clone(),
+            });
+            ctx_delete.confirm_remove.set(None);
+        }));
+    }
     dialog_panel(520.0)
         .child(dialog_header("移除客户端"))
-        .child(t_title("移除客户端记录？", 21.0))
-        .child(t_body(
-            format!(
-                "将把 {}（{}）从启动器列表移除。",
-                client.display_name, client.install_dir
-            ),
-            13.0,
-        ))
+        .child(t_title(title, 21.0))
+        .child(t_body(message, 13.0))
         .child(notice_box(
-            "只移除注册表记录，不会删除磁盘上的客户端文件；如果它原本是默认客户端，默认启动会被清空。"
-                .to_string(),
+            notice.to_string(),
             YELLOW,
             YELLOW_TINT,
             YELLOW_LINE,
         ))
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .gap(px(10.0))
-                .w_full()
-                .child(btn_secondary(text("取消"), move || ctx_cancel.confirm_remove.set(None)))
-                .child(btn_danger(text("移除记录"), move || {
-                    ctx_confirm.request(BackendRequest::RemoveClient {
-                        id: client_id.clone(),
-                    });
-                    ctx_confirm.confirm_remove.set(None);
-                })),
-        )
+        .child(buttons)
 }
 
 fn rollback_dialog(ctx: &UiCtx, record: &crate::models::InstallHistoryRecord) -> View {

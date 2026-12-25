@@ -12,6 +12,73 @@ use crate::models::{
 use std::path::Path;
 
 impl Backend {
+    /// 删除受管版本实例：移除登记并删除 `<data_root>/instances/<client>/<version>` 程序目录。
+    ///
+    /// 只允许删除受管实例，且拒绝删除默认实例或运行中的实例。配置方案、账号、
+    /// 自动备份和安装历史位于其它目录，不会被删除。外部 / Steam 实例只能移除记录。
+    pub fn delete_managed_client_instance(&self, id: &str) -> Result<(), ManagerError> {
+        self.ensure_storage_idle()?;
+        let client = self
+            .registry
+            .client_installation_by_id(id)?
+            .ok_or_else(|| {
+                ManagerError::NotFound(format!("client installation not found: {id}"))
+            })?;
+        if !client.manager_owned {
+            return Err(ManagerError::Internal(
+                "仅受管版本实例支持删除程序目录；外部或 Steam 实例请使用移除记录。".to_string(),
+            ));
+        }
+        if client.is_default {
+            return Err(ManagerError::Internal(
+                "当前默认实例不能删除，请先把默认启动切换到其它实例。".to_string(),
+            ));
+        }
+        let install_dir = Path::new(&client.install_dir);
+        let executable = Path::new(&client.executable_path);
+        if crate::process::is_install_dir_busy(install_dir)
+            || (executable.is_file() && self.is_client_running(executable).unwrap_or(false))
+        {
+            return Err(ManagerError::Internal(
+                "受管实例正在运行，请先关闭客户端后再删除。".to_string(),
+            ));
+        }
+
+        if install_dir.exists() {
+            let slot = managed_instance_slot(&self.data_root, install_dir).ok_or_else(|| {
+                ManagerError::Internal("安装目录不属于受管实例目录布局，拒绝删除文件。".to_string())
+            })?;
+            if slot.0 != client.client_id
+                || client
+                    .version
+                    .as_deref()
+                    .is_some_and(|version| version != slot.1)
+            {
+                return Err(ManagerError::Internal(
+                    "受管实例目录与登记记录不一致，拒绝删除文件。".to_string(),
+                ));
+            }
+            let canonical_install = std::fs::canonicalize(install_dir).map_err(|error| {
+                ManagerError::Internal(format!("解析受管实例目录失败：{error}"))
+            })?;
+            let canonical_instances = std::fs::canonicalize(self.data_root.join("instances"))
+                .map_err(|error| {
+                    ManagerError::Internal(format!("解析受管实例根目录失败：{error}"))
+                })?;
+            let expected = canonical_instances.join(&slot.0).join(&slot.1);
+            if canonical_install != expected || !canonical_install.starts_with(&canonical_instances)
+            {
+                return Err(ManagerError::Internal(
+                    "受管实例目录解析到非预期位置，拒绝删除文件。".to_string(),
+                ));
+            }
+            std::fs::remove_dir_all(&canonical_install).map_err(|error| {
+                ManagerError::Internal(format!("删除受管实例文件失败：{error}"))
+            })?;
+        }
+        self.registry.remove_client_installation(id)
+    }
+
     /// 导入一个已存在的客户端目录为本机版本实例。
     ///
     /// 只读取并登记，不移动、重命名或删除原目录。重复导入同一路径会更新原记录并保留

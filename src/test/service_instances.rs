@@ -112,6 +112,67 @@ fn import_rejects_inconsistent_managed_instance_directory() {
 }
 
 #[test]
+fn delete_managed_instance_removes_program_dir_and_keeps_config_data() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let data_root = dir.path().join("data");
+    let backend = Backend::open(&data_root, &dir.path().join("cache")).expect("后端应打开");
+    let install_dir = create_client_dir(
+        &data_root.join("instances").join("ddnet").join("20.3.1"),
+        "DDNet.exe",
+    );
+    let sentinel = data_root
+        .join("config_profiles")
+        .join("ddnet")
+        .join("keep.cfg");
+    std::fs::create_dir_all(sentinel.parent().expect("sentinel parent"))
+        .expect("create profile dir");
+    std::fs::write(&sentinel, b"keep").expect("write sentinel");
+
+    let client = backend
+        .import_existing_client_instance(&install_dir.to_string_lossy())
+        .expect("受管实例应可导入");
+    assert!(client.manager_owned);
+    backend
+        .delete_managed_client_instance(&client.id)
+        .expect("删除受管实例应成功");
+
+    assert!(!install_dir.exists());
+    assert!(sentinel.is_file());
+    assert!(backend.list_clients().expect("读取记录").is_empty());
+}
+
+#[test]
+fn delete_managed_instance_rejects_default_and_external_instances() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let data_root = dir.path().join("data");
+    let backend = Backend::open(&data_root, &dir.path().join("cache")).expect("后端应打开");
+    let managed_dir = create_client_dir(
+        &data_root.join("instances").join("ddnet").join("20.3.1"),
+        "DDNet.exe",
+    );
+    let managed = backend
+        .import_existing_client_instance(&managed_dir.to_string_lossy())
+        .expect("受管实例应可导入");
+    backend
+        .set_default_client(&managed.id)
+        .expect("设为默认应成功");
+    let error = backend
+        .delete_managed_client_instance(&managed.id)
+        .expect_err("默认实例不得删除");
+    assert!(error.to_string().contains("默认实例"));
+
+    let external_dir = create_client_dir(&dir.path().join("Games").join("DDNet"), "DDNet.exe");
+    let external = backend
+        .import_existing_client_instance(&external_dir.to_string_lossy())
+        .expect("外部实例应可导入");
+    let error = backend
+        .delete_managed_client_instance(&external.id)
+        .expect_err("外部实例不得删除文件");
+    assert!(error.to_string().contains("仅受管版本实例"));
+    assert!(external_dir.is_dir());
+}
+
+#[test]
 fn repeated_import_preserves_custom_name_default_and_identity() {
     let dir = tempfile::tempdir().expect("临时目录");
     let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("后端应打开");
