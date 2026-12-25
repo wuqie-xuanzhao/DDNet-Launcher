@@ -137,6 +137,11 @@ fn group_clients(
         }
     }
     let default_group = default_client.map(|client| client.client_id.clone());
+    for group in &mut groups {
+        if let Some(default) = group.clients.iter().find(|client| client.is_default) {
+            group.display_name = default.display_name.clone();
+        }
+    }
     groups.sort_by(|left, right| {
         let left_default = default_group.as_deref() == Some(left.client_id.as_str());
         let right_default = default_group.as_deref() == Some(right.client_id.as_str());
@@ -149,7 +154,12 @@ fn group_clients(
             right
                 .is_default
                 .cmp(&left.is_default)
-                .then_with(|| right.version.cmp(&left.version))
+                .then_with(|| {
+                    crate::version::compare_version_labels(
+                        right.version.as_deref(),
+                        left.version.as_deref(),
+                    )
+                })
                 .then_with(|| left.install_dir.cmp(&right.install_dir))
         });
     }

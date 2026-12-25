@@ -1,5 +1,20 @@
 use std::cmp::Ordering;
 
+/// 比较两个展示用版本号标签，按数字段降序/升序排序时使用。
+///
+/// 提取版本号中的数字段逐个比较；两侧都没有数字段时视为相等。
+pub fn compare_version_labels(left: Option<&str>, right: Option<&str>) -> Ordering {
+    fn parts(version: &str) -> Vec<u64> {
+        version
+            .trim_start_matches('v')
+            .split(|ch: char| !ch.is_ascii_digit())
+            .filter(|part| !part.is_empty())
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    }
+    parts(left.unwrap_or_default()).cmp(&parts(right.unwrap_or_default()))
+}
+
 /// 判断本地版本是否需要更新到目标版本。
 ///
 /// 支持三类版本号格式：

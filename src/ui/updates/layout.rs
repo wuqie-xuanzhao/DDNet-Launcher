@@ -108,10 +108,12 @@ fn sidebar_rows(ctx: &UiCtx) -> Vec<AnyElement> {
     let mut rows = Vec::new();
     for mut group in groups {
         group.clients.sort_by(|left, right| {
-            right
-                .is_default
-                .cmp(&left.is_default)
-                .then_with(|| compare_versions(right.version.as_deref(), left.version.as_deref()))
+            right.is_default.cmp(&left.is_default).then_with(|| {
+                crate::version::compare_version_labels(
+                    right.version.as_deref(),
+                    left.version.as_deref(),
+                )
+            })
         });
         let is_expanded = expanded.iter().any(|id| id == &group.client_id);
         let selected_in_group = group
@@ -279,14 +281,3 @@ fn instance_item(ctx: &UiCtx, client: &ClientInstallation, selected: bool) -> Vi
         )
 }
 
-fn compare_versions(left: Option<&str>, right: Option<&str>) -> std::cmp::Ordering {
-    fn parts(version: &str) -> Vec<u32> {
-        version
-            .trim_start_matches('v')
-            .split(|ch: char| !ch.is_ascii_digit())
-            .filter(|part| !part.is_empty())
-            .filter_map(|part| part.parse().ok())
-            .collect()
-    }
-    parts(left.unwrap_or_default()).cmp(&parts(right.unwrap_or_default()))
-}

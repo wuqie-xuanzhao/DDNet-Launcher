@@ -1,4 +1,21 @@
 #[test]
+fn compare_version_labels_orders_numeric_segments() {
+    use std::cmp::Ordering;
+    assert_eq!(
+        crate::version::compare_version_labels(Some("18.10.0"), Some("18.9.1")),
+        Ordering::Greater
+    );
+    assert_eq!(
+        crate::version::compare_version_labels(Some("v2"), Some("18.9.1")),
+        Ordering::Less
+    );
+    assert_eq!(
+        crate::version::compare_version_labels(None, None),
+        Ordering::Equal
+    );
+}
+
+#[test]
 fn is_update_needed_compares_numeric_versions() {
     assert!(crate::version::is_update_needed(Some("1.2.3"), "1.2.4"));
     assert!(!crate::version::is_update_needed(Some("2.0.0"), "1.9.9"));
