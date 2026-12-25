@@ -109,12 +109,23 @@ impl Backend {
     }
 
     /// 恢复 Steam 官方文件并删除第三方覆盖记录。
+    ///
+    /// 仅在当前目录仍处于第三方覆盖生效状态时允许恢复；若 Steam 已更新导致
+    /// 覆盖失效（目录通常已是新版官方文件），不能用旧备份倒灌覆盖 Steam 新文件。
     pub fn restore_steam_official_override(
         &self,
         install_dir: &str,
     ) -> Result<SteamOverrideInspection, ManagerError> {
         let install = canonical_dir(Path::new(install_dir), "Steam 客户端目录")?;
         ensure_steam_ddnet_dir(&install)?;
+        let inspection = inspect_override(&install, &self.data_root)?;
+        if inspection.state != SteamOverrideState::Overridden {
+            return Err(ManagerError::Internal(
+                "当前 Steam 目录不是第三方覆盖生效状态（Steam 可能已更新官方文件），\
+                 不会用旧备份覆盖新版官方文件；请重新覆盖或交由 Steam 校验。"
+                    .to_string(),
+            ));
+        }
         ensure_override_writable(&install, self)?;
         restore_official_inner(&install, &self.data_root)?;
         inspect_override(&install, &self.data_root)
@@ -339,7 +350,7 @@ fn restore_official_inner(install: &Path, data_root: &Path) -> Result<(), Manage
         let cache_file = cache_dir.join(&relative);
         let still_overridden =
             target.is_file() && cache_file.is_file() && files_equal(&target, &cache_file);
-        // Steam 更新过的官方文件不再用旧备份覆盖；仅恢复仍被覆盖或缺失的文件。
+        // 覆盖生效时全部备份文件都会被还原；Steam 更新过的文件保持新版官方内容。
         if target.is_file() && !still_overridden {
             continue;
         }

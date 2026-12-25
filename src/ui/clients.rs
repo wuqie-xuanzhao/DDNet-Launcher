@@ -617,11 +617,15 @@ fn steam_override_checked_row(
         let ctx_toggle = ctx.clone();
         (record.auto_reapply, enabled, install_dir, ctx_toggle)
     });
-    let restore = inspection.record.as_ref().map(|_| {
-        let install_dir = client.install_dir.clone();
-        let ctx_restore = ctx.clone();
-        (install_dir, ctx_restore)
-    });
+    let restore = inspection
+        .record
+        .as_ref()
+        .filter(|_| inspection.state == SteamOverrideState::Overridden)
+        .map(|_| {
+            let install_dir = client.install_dir.clone();
+            let ctx_restore = ctx.clone();
+            (install_dir, ctx_restore)
+        });
     let reapply = inspection.record.as_ref().and_then(|record| {
         (inspection.state == SteamOverrideState::Invalidated).then(|| {
             let install_dir = client.install_dir.clone();

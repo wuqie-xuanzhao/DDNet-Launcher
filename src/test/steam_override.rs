@@ -59,6 +59,19 @@ fn steam_override_backup_restore_and_default_auto_off() {
         "official-updated"
     );
 
+    let error = backend
+        .restore_steam_official_override(&install.to_string_lossy())
+        .expect_err("Steam 已更新后不能用旧备份倒灌");
+    assert!(error.to_string().contains("不是第三方覆盖生效状态"));
+    assert_eq!(
+        fs::read_to_string(install.join("DDNet.exe")).expect("read official updated"),
+        "official-updated"
+    );
+
+    // 覆盖生效状态下仍可正常恢复覆盖前官方备份。
+    backend
+        .install_steam_third_party_override(&install.to_string_lossy(), &package.to_string_lossy())
+        .expect("reinstall override");
     let restored = backend
         .restore_steam_official_override(&install.to_string_lossy())
         .expect("restore official");
