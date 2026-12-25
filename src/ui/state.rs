@@ -263,6 +263,8 @@ pub(crate) struct UiCtx {
     pub updates_selected_client: Signal<Option<String>>,
     /// 更新页左侧已展开的客户端分组（按 client_id）。
     pub updates_expanded_clients: Signal<Vec<String>>,
+    /// 客户端管理页已折叠的客户端分组（按 client_id），默认全部展开。
+    pub clients_collapsed_groups: Signal<Vec<String>>,
     /// 最近一次官方版本列表结果及其所属客户端。
     pub official_releases: Signal<Option<OfficialReleasesResult>>,
     /// 正在加载版本列表的客户端。
@@ -409,6 +411,7 @@ impl UiCtx {
             client_update_seq: stored(0),
             updates_selected_client: signal(None),
             updates_expanded_clients: signal(Vec::new()),
+            clients_collapsed_groups: signal(Vec::new()),
             official_releases: signal(None),
             official_loading: signal(None),
             official_installing: signal(None),

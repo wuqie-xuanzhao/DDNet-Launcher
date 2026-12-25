@@ -2,6 +2,7 @@
 
 use super::backend_bridge::BackendRequest;
 use super::client_icon::client_icon;
+use super::icons::{icon, Icon};
 use super::shell::PAGE_TOP_PADDING;
 use super::state::{UiCtx, UiPhase};
 use super::theme::*;
@@ -85,8 +86,18 @@ fn clients_body(ctx: &UiCtx) -> View {
     if snapshot.clients.is_empty() {
         items.push(empty_clients(ctx).into_element());
     } else {
-        for client in &snapshot.clients {
-            items.push(client_card(ctx, client).into_element());
+        for group in group_clients(&snapshot.clients, snapshot.default_client.as_ref()) {
+            let collapsed = ctx
+                .clients_collapsed_groups
+                .get()
+                .iter()
+                .any(|id| id == &group.client_id);
+            items.push(clients_group_header(ctx, &group, collapsed).into_element());
+            if !collapsed {
+                for client in &group.clients {
+                    items.push(client_card(ctx, client).into_element());
+                }
+            }
         }
     }
     view()
@@ -96,6 +107,133 @@ fn clients_body(ctx: &UiCtx) -> View {
         .w_full()
         .pb(px(12.0))
         .children(items)
+}
+
+/// 客户端管理页的分组（同一 client_id 下的版本/来源实例）。
+struct ClientsGroup {
+    client_id: String,
+    display_name: String,
+    clients: Vec<ClientInstallation>,
+}
+
+/// 按客户端类型聚合实例；默认客户端所在分组排在最前，组内默认实例优先。
+fn group_clients(
+    clients: &[ClientInstallation],
+    default_client: Option<&ClientInstallation>,
+) -> Vec<ClientsGroup> {
+    let mut groups: Vec<ClientsGroup> = Vec::new();
+    for client in clients.iter().cloned() {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.client_id == client.client_id)
+        {
+            group.clients.push(client);
+        } else {
+            groups.push(ClientsGroup {
+                client_id: client.client_id.clone(),
+                display_name: client.display_name.clone(),
+                clients: vec![client],
+            });
+        }
+    }
+    let default_group = default_client.map(|client| client.client_id.clone());
+    groups.sort_by(|left, right| {
+        let left_default = default_group.as_deref() == Some(left.client_id.as_str());
+        let right_default = default_group.as_deref() == Some(right.client_id.as_str());
+        right_default
+            .cmp(&left_default)
+            .then_with(|| left.display_name.cmp(&right.display_name))
+    });
+    for group in &mut groups {
+        group.clients.sort_by(|left, right| {
+            right
+                .is_default
+                .cmp(&left.is_default)
+                .then_with(|| right.version.cmp(&left.version))
+                .then_with(|| left.install_dir.cmp(&right.install_dir))
+        });
+    }
+    groups
+}
+
+fn clients_group_header(ctx: &UiCtx, group: &ClientsGroup, collapsed: bool) -> View {
+    let ctx_toggle = ctx.clone();
+    let group_id = group.client_id.clone();
+    let default_badge = group
+        .clients
+        .iter()
+        .find(|client| client.is_default)
+        .and_then(|client| client.version.clone());
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .gap_3()
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded_xl()
+        .bg(TINT_06)
+        .border(px(BORDER_WIDTH))
+        .border_color(BORDER)
+        .role(AccessibilityRole::Button)
+        .label(format!("切换 {} 实例分组", group.display_name))
+        .window_drag(false)
+        .on_press(move || {
+            let mut collapsed_groups = ctx_toggle.clients_collapsed_groups.get_untracked();
+            if let Some(index) = collapsed_groups.iter().position(|id| id == &group_id) {
+                collapsed_groups.remove(index);
+            } else {
+                collapsed_groups.push(group_id.clone());
+            }
+            ctx_toggle.clients_collapsed_groups.set(collapsed_groups);
+        })
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(icon(
+                    if collapsed {
+                        Icon::ChevronRight
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    14.0,
+                    TEXT_SOFT,
+                ))
+                .child(
+                    t_body(group.display_name.clone(), 14.0)
+                        .text_color(TEXT)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .number_of_lines(1u32)
+                        .truncate(),
+                )
+                .child(
+                    text(group.client_id.clone())
+                        .font_family(FONT_MONO)
+                        .text_size(px(11.0))
+                        .text_color(ACCENT),
+                ),
+        )
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_shrink_0()
+                .child(if let Some(version) = default_badge {
+                    badge(format!("默认 v{version}"), INK, ACCENT).into_element()
+                } else {
+                    view().into_element()
+                })
+                .child(badge(group.clients.len().to_string(), TEXT_SOFT, PANEL_ALT)),
+        )
 }
 
 fn scan_card(ctx: &UiCtx, scan: &super::state::ScanUi) -> View {
