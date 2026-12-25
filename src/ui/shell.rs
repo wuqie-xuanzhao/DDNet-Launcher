@@ -199,69 +199,39 @@ fn page_view(ctx: &UiCtx, page: Page) -> View {
     }
 }
 
+/// 渲染一个常驻主页面：页面只构建一次，切换时仅切换可见性，不重建视图树。
+fn page_slot(ctx: &UiCtx, page: Page, content: View) -> View {
+    let ctx_visible = ctx.clone();
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .flex()
+        .flex_col()
+        .style_when(move || ctx_visible.page.get() != page, |s| s.invisible())
+        .child(content)
+}
+
 fn content(ctx: &UiCtx) -> View {
-    let ctx_page = ctx.clone();
-    let fade = ctx.page_fade_progress;
-    let page_body = dynamic(move || -> Vec<AnyElement> {
-        let current = ctx_page.page.get();
-        let previous = ctx_page.page_previous.get();
-        let mut layers = Vec::with_capacity(3);
-        if let Some(previous) = previous {
-            let fade_out = fade;
-            layers.push(
-                view()
-                    .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .bottom(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .z_index(0)
-                    .pointer_events(PointerEvents::None)
-                    .opacity(move || (1.0 - fade_out.get()).clamp(0.0, 1.0))
-                    .child(page_view(&ctx_page, previous))
-                    .into_element(),
-            );
-            // 拦截层位于旧页之上、新页之下：空区点击不再落到旧页控件，新页自身控件仍可点击。
-            layers.push(
-                view()
-                    .absolute()
-                    .top(px(0.0))
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .bottom(px(0.0))
-                    .z_index(1)
-                    .pointer_events(PointerEvents::Auto)
-                    .on_press(|| {})
-                    .into_element(),
-            );
-        }
-        let fade_in = fade;
-        layers.push(
-            view()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .bottom(px(0.0))
-                .flex()
-                .flex_col()
-                .z_index(2)
-                .opacity(move || fade_in.get().clamp(0.0, 1.0))
-                .child(page_view(&ctx_page, current))
-                .into_element(),
-        );
-        layers
-    });
-    let body = view()
+    let pages = [
+        (Page::Home, page_view(ctx, Page::Home)),
+        (Page::Clients, page_view(ctx, Page::Clients)),
+        (Page::Accounts, page_view(ctx, Page::Accounts)),
+        (Page::Updates, page_view(ctx, Page::Updates)),
+        (Page::Settings, page_view(ctx, Page::Settings)),
+    ];
+    let mut body = view()
         .flex()
         .flex_col()
         .flex_1()
         .min_h(px(0.0))
         .w_full()
-        .relative()
-        .child(page_body);
+        .relative();
+    for (page, page_content) in pages {
+        body = body.child(page_slot(ctx, page, page_content));
+    }
     with_panel_surface(
         view()
             .flex()

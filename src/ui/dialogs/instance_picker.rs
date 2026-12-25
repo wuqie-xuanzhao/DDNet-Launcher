@@ -246,4 +246,3 @@ fn instance_row(ctx: &UiCtx, client: &ClientInstallation) -> AnyElement {
     .ease_out()
     .into_element()
 }
-

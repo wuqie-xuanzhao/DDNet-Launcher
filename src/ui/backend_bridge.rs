@@ -3,54 +3,22 @@
 //! 后端在独立线程的 tokio runtime 上运行，通过标准库 channel 把事件送回
 //! nsh 引擎线程；UI 不直接持有数据库或网络连接。
 
-use crate::error::ManagerError;
-use crate::models::playtime::PlaytimeHistory;
 use crate::models::{
-    AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck,
-    ConfigBackupEntry, ConfigProfile, DownloadJob, DownloadJobRecovery, InstallHistoryRecord,
+    AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck, DownloadJob,
     StartUpdateDownloadRequest, SteamOverrideInspection,
 };
 use crate::official_releases::OfficialRelease;
-use crate::paths;
 use crate::service::events::AppEvent;
 use crate::service::{AppUpdateCheck, Backend, CreateShortcutsRequest, DiskProbe, StorageOutcome};
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Sender;
 
+mod model;
 mod profiles;
+mod worker;
+pub(crate) use model::{AppSnapshot, UpsertClientTarget};
 use profiles::build_snapshot;
-
-/// UI 持有的完整快照，用于一次刷新所有列表。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct AppSnapshot {
-    /// 全部客户端安装记录。
-    pub clients: Vec<ClientInstallation>,
-    /// 默认客户端。
-    pub default_client: Option<ClientInstallation>,
-    /// 应用设置。
-    pub settings: AppSettings,
-    /// 全部安装历史（按完成时间倒序）。
-    pub history: Vec<InstallHistoryRecord>,
-    /// 可恢复的下载任务摘要。
-    pub recoveries: Vec<DownloadJobRecovery>,
-    /// 默认客户端当前是否正在运行。
-    pub default_running: bool,
-    /// 首页游玩历史聚合数据。
-    pub playtime: PlaytimeHistory,
-    /// 配置方案（账号式配置档案）列表。
-    pub config_profiles: Vec<ConfigProfile>,
-    /// 自动配置备份列表（按时间倒序汇总）。
-    pub config_backups: Vec<ConfigBackupEntry>,
-}
-
-/// `UpsertClient` 请求来源，用于结果返回后决定关闭弹窗还是推进引导。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UpsertClientTarget {
-    /// 客户端管理页的“添加客户端”弹窗。
-    AddDialog,
-    /// 首次引导的 Locate 页。
-    Locate,
-}
+pub(crate) use worker::{error_text, send, spawn_backend_worker};
 
 /// UI 发给后端的请求。
 pub(crate) enum BackendRequest {
@@ -394,93 +362,6 @@ pub(crate) enum BackendEvent {
     Fatal(String),
 }
 
-/// 启动后台 worker，返回请求发送端与事件接收端。
-pub(crate) fn spawn_backend_worker() -> (Sender<BackendRequest>, Receiver<BackendEvent>) {
-    let (request_tx, request_rx) = mpsc::channel::<BackendRequest>();
-    let (event_tx, event_rx) = mpsc::channel::<BackendEvent>();
-    let spawn_result = std::thread::Builder::new()
-        .name("ddnet-backend".to_string())
-        .spawn(move || run_worker(request_rx, event_tx));
-    if let Err(error) = spawn_result {
-        eprintln!("failed to spawn backend worker thread: {error}");
-    }
-    (request_tx, event_rx)
-}
-
-/// 后台线程入口：构建 tokio runtime 并循环分派请求。
-fn run_worker(request_rx: Receiver<BackendRequest>, out: Sender<BackendEvent>) {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = out.send(BackendEvent::Fatal(format!("无法创建后台运行时：{error}")));
-            return;
-        }
-    };
-    let data_root = paths::data_root();
-    let cache_root = paths::cache_root();
-    let backend = match Backend::open(&data_root, &cache_root) {
-        Ok(backend) => backend,
-        Err(error) => {
-            let _ = out.send(BackendEvent::Fatal(format!(
-                "无法打开客户端数据库：{error}"
-            )));
-            return;
-        }
-    };
-    {
-        let backend_resume = backend.clone();
-        runtime.spawn(async move {
-            backend_resume.resume_running_play_sessions();
-        });
-    }
-    // 实时事件转发任务：broadcast -> 标准库 mpsc。
-    {
-        let backend_events = backend.clone();
-        let out_events = out.clone();
-        runtime.spawn(async move {
-            let mut receiver = backend_events.subscribe();
-            loop {
-                match receiver.recv().await {
-                    Ok(event) => {
-                        if out_events.send(BackendEvent::App(event)).is_err() {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        let _ = out_events.send(BackendEvent::OperationFailed {
-                            message: format!("后端事件过快，丢弃了 {skipped} 条旧进度。"),
-                        });
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-    }
-    // 初始快照。
-    if out
-        .send(BackendEvent::Snapshot(Box::new(build_snapshot(&backend))))
-        .is_err()
-    {
-        return;
-    }
-    while let Ok(request) = request_rx.recv() {
-        dispatch(&runtime, &backend, &out, request);
-    }
-}
-
-/// 发送事件，忽略 UI 已关闭的情况。
-fn send(out: &Sender<BackendEvent>, event: BackendEvent) {
-    let _ = out.send(event);
-}
-
-/// 构造错误提示文案。
-fn error_text(error: &ManagerError) -> String {
-    error.to_string()
-}
 /// 根据请求类型启动异步或 blocking 任务。
 fn dispatch(
     runtime: &tokio::runtime::Runtime,

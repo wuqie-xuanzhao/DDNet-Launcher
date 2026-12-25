@@ -70,7 +70,8 @@ pub(crate) fn AppRoot() -> impl IntoElement {
     }
     prepare_initial_step(&ctx, initial_phase, initial_step);
     tray::install_tray();
-    start_event_loop(ctx.clone(), events);
+    let fps = signal(0.0f32);
+    start_event_loop(ctx.clone(), events, fps);
     let mut title_bar = TitleBarOptions::default();
     title_bar.style = TitleBarStyle::Hidden;
     title_bar.height = Some(px(titlebar::TITLE_BAR_HEIGHT));
@@ -95,7 +96,7 @@ pub(crate) fn AppRoot() -> impl IntoElement {
         .on_close_press(move |_| {
             ctx_close.request_close();
         })
-        .content(move || app_window_content(ctx_window.clone()))
+        .content(move || app_window_content(ctx_window.clone(), fps))
 }
 
 fn prepare_initial_step(ctx: &UiCtx, phase: UiPhase, step: OnboardingStep) {
@@ -115,10 +116,10 @@ fn prepare_initial_step(ctx: &UiCtx, phase: UiPhase, step: OnboardingStep) {
     }
 }
 
-fn app_window_content(ctx: UiCtx) -> View {
+fn app_window_content(ctx: UiCtx, fps: Signal<f32>) -> View {
     ctx.install_window_hooks();
     let ctx_view = ctx.clone();
-    // 关闭/最小化向中心轻幅收缩：只缩小 8%，避免硬矩形裁剪观感与文字栅格化抖动。
+    // 关闭/最小化向窗口中心收缩到原点：先由应用播放完整缩放，再执行隐藏/最小化。
     // 最小化/隐藏路径不做透明度淡入淡出——透明窗口淡入会先透出桌面，恢复时看起来像闪屏；
     // 仅真正退出应用时才淡出到透明。
     let collapse = ctx.collapse_progress;
@@ -126,8 +127,6 @@ fn app_window_content(ctx: UiCtx) -> View {
     view()
         .size_full()
         .overflow_hidden()
-        .origin_center()
-        .scale(move || 1.0 - 0.08 * collapse.get())
         .opacity(move || {
             if !exiting.get() {
                 return 1.0;
@@ -136,50 +135,56 @@ fn app_window_content(ctx: UiCtx) -> View {
             visible * visible * (3.0 - 2.0 * visible)
         })
         .child(
-            view().size_full().flex().flex_col().child(
-                view()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .relative()
-                    .font_family(FONT_BODY)
-                    .text_color(TEXT)
-                    .overflow_hidden()
-                    .window_drag(false)
-                    .child(
-                        view()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .w_full()
-                            .relative()
-                            .child(dynamic(move || -> Vec<AnyElement> {
-                                let phase = ctx_view.phase.get();
-                                let page = match phase {
-                                    UiPhase::Fatal => fatal::fatal_view(
-                                        ctx_view
-                                            .fatal
-                                            .get()
-                                            .unwrap_or_else(|| "未知初始化错误".to_string()),
-                                    ),
-                                    UiPhase::Onboarding => onboarding::onboarding_view(&ctx_view),
-                                    UiPhase::Main => shell::shell_view(&ctx_view),
-                                };
-                                vec![page.into_element()]
-                            })),
-                    )
-                    .child(titlebar::panel_drag_region())
-                    .child(titlebar::title_bar_view(&ctx))
-                    .children(titlebar::resize_edges())
-                    .child(dialogs::overlay_layer(&ctx)),
-            ),
+            view()
+                .size_full()
+                .flex()
+                .flex_col()
+                .relative()
+                .font_family(FONT_BODY)
+                .text_color(TEXT)
+                .overflow_hidden()
+                .window_drag(false)
+                .child(
+                    view()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .relative()
+                        .child(dynamic(move || -> Vec<AnyElement> {
+                            let phase = ctx_view.phase.get();
+                            let page = match phase {
+                                UiPhase::Fatal => fatal::fatal_view(
+                                    ctx_view
+                                        .fatal
+                                        .get()
+                                        .unwrap_or_else(|| "未知初始化错误".to_string()),
+                                ),
+                                UiPhase::Onboarding => onboarding::onboarding_view(&ctx_view),
+                                UiPhase::Main => shell::shell_view(&ctx_view),
+                            };
+                            vec![page.into_element()]
+                        })),
+                )
+                .child(titlebar::panel_drag_region())
+                .child(titlebar::title_bar_view(&ctx))
+                .children(titlebar::resize_edges())
+                .child(dialogs::overlay_layer(&ctx))
+                .child(fps_overlay(fps)),
         )
 }
 
-fn start_event_loop(ctx: UiCtx, events: Rc<RefCell<Receiver<BackendEvent>>>) {
+fn start_event_loop(ctx: UiCtx, events: Rc<RefCell<Receiver<BackendEvent>>>, fps: Signal<f32>) {
+    let owner = ctx.root_owner;
+    owner.run(move || start_fps_meter(fps));
     let last_playtime_check = Rc::new(RefCell::new(Instant::now()));
     let last_clock_minute = Rc::new(RefCell::new(local_clock_key()));
+    // 窗口过程线程只负责投递命令；引擎线程每帧取出，保证任务栏最小化/恢复动画及时启动。
+    let ctx_window_commands = ctx.clone();
+    set_interval(Duration::from_millis(16), move || {
+        ctx_window_commands.pump_window_commands();
+    });
     set_interval(Duration::from_millis(40), move || {
         drain_events(&ctx, &events);
         let lightweight = ctx.background_lightweight.get_untracked();
@@ -189,6 +194,109 @@ fn start_event_loop(ctx: UiCtx, events: Rc<RefCell<Receiver<BackendEvent>>>) {
         }
         tray::poll_menu();
     });
+}
+
+/// 顶层的 FPS 调试浮层：只显示实时帧率，不接收指针事件。
+fn fps_overlay(fps: Signal<f32>) -> View {
+    view()
+        .absolute()
+        .top(px(10.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .z_index(200)
+        .flex()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .window_drag(false)
+        .child(
+            view()
+                .h(px(24.0))
+                .px(px(10.0))
+                .rounded_full()
+                .bg(POPUP.opacity(0.84))
+                .border(px(BORDER_WIDTH))
+                .border_color(BORDER)
+                .flex()
+                .items_center()
+                .child(
+                    text(move || {
+                        let value = fps.get();
+                        if value > 0.0 {
+                            format!("FPS {value:.0}")
+                        } else {
+                            "FPS --".to_string()
+                        }
+                    })
+                    .font_family(FONT_MONO)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(TEXT_SOFT),
+                ),
+        )
+}
+
+impl FpsCounter {
+    /// 创建以 `now` 为起点的帧率采样状态。
+    fn new(now: Instant) -> Self {
+        Self {
+            frames: 0,
+            sampled_at: now,
+            last_frame_at: now,
+        }
+    }
+
+    /// 记录一次帧回调，达到采样周期时返回当前平均 FPS。
+    ///
+    /// 最小化/隐藏会让 rAF 暂停；恢复后的首帧间隔明显大于正常刷新间隔，
+    /// 此时重置基准而不把暂停时长计入平均帧率。
+    fn on_frame(&mut self, now: Instant) -> Option<f32> {
+        let gap = now.saturating_duration_since(self.last_frame_at);
+        self.last_frame_at = now;
+        if gap > Duration::from_millis(120) {
+            self.frames = 0;
+            self.sampled_at = now;
+            return None;
+        }
+        self.frames = self.frames.saturating_add(1);
+        let elapsed = now.saturating_duration_since(self.sampled_at);
+        if elapsed >= Duration::from_secs(2) {
+            self.frames = 0;
+            self.sampled_at = now;
+            None
+        } else if elapsed >= Duration::from_millis(500) {
+            let value = self.frames as f32 / elapsed.as_secs_f32().max(0.001);
+            self.frames = 0;
+            self.sampled_at = now;
+            Some(value)
+        } else {
+            None
+        }
+    }
+}
+
+/// 统计实际动画帧回调的帧率状态。
+struct FpsCounter {
+    /// 当前采样窗口内的帧回调计数。
+    frames: u32,
+    /// 当前采样窗口的起始时间。
+    sampled_at: Instant,
+    /// 上一次帧回调时间，用于跳过长间隔（最小化/隐藏后的恢复）。
+    last_frame_at: Instant,
+}
+
+/// 启动基于 `requestAnimationFrame` 的帧率采样。
+fn start_fps_meter(fps: Signal<f32>) {
+    let counter = Rc::new(RefCell::new(FpsCounter::new(Instant::now())));
+    request_animation_frame(move |_| drive_fps_meter(fps, counter));
+}
+
+/// 每个动画帧累加计数，每 500ms 输出一次平均 FPS；窗口隐藏或最小化造成长间隔时重置基准。
+fn drive_fps_meter(fps: Signal<f32>, counter: Rc<RefCell<FpsCounter>>) {
+    if let Some(value) = counter.borrow_mut().on_frame(Instant::now()) {
+        fps.set(value);
+    }
+    let next = counter;
+    request_animation_frame(move |_| drive_fps_meter(fps, next));
 }
 
 /// 游玩进行中、跨过本地午夜或分钟变化时定期刷新快照，让首页日期、短句与相对时间保持更新。
@@ -309,3 +417,6 @@ fn maybe_auto_check_update(ctx: &UiCtx) {
         },
     });
 }
+
+#[cfg(test)]
+mod tests;

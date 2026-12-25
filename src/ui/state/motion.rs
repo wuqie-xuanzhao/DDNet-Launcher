@@ -4,8 +4,8 @@ use crate::ui::{theme, window_ops};
 use nsh_core::prelude::*;
 use std::time::{Duration, Instant};
 
-/// 按共用的 cubic-bezier 缓动计算窗口收起/展开进度；0 → 1 即先快后慢。
-fn window_ease(t: f32) -> f32 {
+/// 按给定 cubic-bezier 控制点计算缓动进度；0 → 1。
+fn bezier_ease(t: f32, easing: Easing) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let Easing::Bezier(x1, y1, x2, y2) = easing else {
         return t;
@@ -28,7 +28,17 @@ fn window_ease(t: f32) -> f32 {
     3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
 }
 
+/// 窗口收起/展开进度缓动：先快后慢、无回弹。
+fn window_ease(t: f32) -> f32 {
+    bezier_ease(t, theme::MOTION_WINDOW_EASE)
+}
+
 impl UiCtx {
+    /// 把收起进度同步到窗口合成缩放：进度 0 为完整窗口，1 为收缩到中心。
+    fn apply_collapse_scale(&self, progress: f32) {
+        window_ops::set_window_scale((1.0 - progress).clamp(0.0, 1.0));
+    }
+
     /// 以应用根所有者延后执行回调，避免触发源（如关闭弹窗）被销毁时定时器被取消。
     fn schedule_timeout(&self, delay: Duration, f: impl FnOnce() + 'static) {
         let owner = self.root_owner;
@@ -122,7 +132,7 @@ impl UiCtx {
             return;
         }
         self.exiting.set(true);
-        self.cancel_motion();
+        self.fullscreen_collapse_pending.with(|slot| *slot = false);
         if !theme::motion_enabled() {
             self.cancel_motion();
             self.apply_collapse_scale(self.collapse_progress.get_untracked());
@@ -138,6 +148,7 @@ impl UiCtx {
         self.motion_gen.with(|slot| {
             *slot = slot.wrapping_add(1);
         });
+        self.fullscreen_collapse_pending.with(|slot| *slot = false);
         self.motion_busy.set(false);
     }
 
@@ -155,7 +166,19 @@ impl UiCtx {
     /// 打断时从当前进度继续，时长按剩余距离缩放，避免重头播放或长时间等待。
     fn start_progress_motion(&self, from: f32, to: f32, on_done: impl FnOnce() + 'static) {
         let gen = self.begin_motion();
-        let duration_ms = theme::MOTION_EXIT.max(1.0);
+        self.motion_target.with(|slot| *slot = to);
+        let from = from.clamp(0.0, 1.0);
+        let to = to.clamp(0.0, 1.0);
+        let distance = (to - from).abs();
+        if distance <= 0.001 {
+            self.collapse_progress.set(to);
+            self.apply_collapse_scale(to);
+            self.motion_busy.set(false);
+            on_done();
+            return;
+        }
+        let duration_ms =
+            (theme::MOTION_EXIT * distance).clamp(theme::MOTION_EXIT_MIN, theme::MOTION_EXIT);
         let duration = Duration::from_secs_f32(duration_ms / 1000.0);
         let started = Instant::now();
         self.collapse_progress.set(from);
@@ -168,8 +191,10 @@ impl UiCtx {
             duration_ms,
         };
         let loop_ctx = self.clone();
-        request_animation_frame(move |_| {
-            drive_progress_frame(loop_ctx, frame);
+        let owner = self.root_owner;
+        // 关闭确认弹窗等触发源销毁后动画仍要继续，帧回调挂到应用根所有者下。
+        owner.run(move || {
+            request_animation_frame(move |_| drive_progress_frame(loop_ctx, frame));
         });
         let ctx_done = self.clone();
         self.schedule_timeout(duration + Duration::from_millis(16), move || {
@@ -224,6 +249,43 @@ impl UiCtx {
         self.start_progress_motion(from, 0.0, || {});
     }
 
+    /// 系统直接从任务栏最小化且未经过应用补间时，将窗口记为已收起到中心点，
+    /// 以便下一次任务栏/托盘恢复仍能播放展开动画。
+    pub(super) fn mark_window_externally_minimized(&self) {
+        if self.exiting.get_untracked() {
+            return;
+        }
+        self.cancel_motion();
+        self.motion_target.with(|slot| *slot = 1.0);
+        if self.collapse_progress.get_untracked() < 1.0 {
+            self.collapse_progress.set(1.0);
+        }
+        self.apply_collapse_scale(1.0);
+    }
+
+    /// 任务栏恢复后从当前收起进度展开到完整窗口；已展开时不重复播放。
+    pub(super) fn reveal_window_from_center(&self) {
+        if self.collapse_progress.get_untracked() > 0.01 {
+            self.play_reveal_from_center_motion();
+        }
+    }
+
+    /// 处理窗口过程线程投递的最小化/恢复命令（在引擎线程执行）。
+    pub(crate) fn pump_window_commands(&self) {
+        for command in window_ops::drain_window_commands() {
+            match command {
+                window_ops::WindowCommand::MinimizeAnimated => self.minimize_with_animation(),
+                window_ops::WindowCommand::RevealFromCenter => self.reveal_window_from_center(),
+                window_ops::WindowCommand::MarkMinimized => {
+                    self.mark_window_externally_minimized();
+                }
+                window_ops::WindowCommand::ToggleFullscreen => {
+                    self.toggle_fullscreen_with_animation();
+                }
+            }
+        }
+    }
+
     /// 播放窗口向中心收缩动画后隐藏到系统托盘。
     pub fn hide_to_tray_with_animation(&self) {
         if self.exiting.get_untracked() {
@@ -240,33 +302,39 @@ impl UiCtx {
         self.collapse_to_center_then(window_ops::minimize_main_window);
     }
 
-    /// 启动一次主页面交叉淡入淡出：旧页立即退到输入禁用层，新页立即挂载到顶层。
-    pub(super) fn start_page_fade(&self, outgoing: Page) {
-        let gen = self.page_fade_gen.with(|slot| {
-            *slot = slot.wrapping_add(1);
-            *slot
-        });
-        if !theme::motion_enabled() || self.phase.get_untracked() != UiPhase::Main {
-            self.page_previous.set(None);
-            self.page_fade_progress.set(1.0);
+    /// F11 全屏切换：先向中心收起，切换全屏后再从中心展开；收起途中再次触发则取消切换。
+    pub fn toggle_fullscreen_with_animation(&self) {
+        if self.exiting.get_untracked() {
             return;
         }
-        self.page_previous.set(Some(outgoing));
-        self.page_fade_progress.set(0.0);
+        if !theme::motion_enabled() {
+            self.cancel_motion();
+            self.apply_collapse_scale(self.collapse_progress.get_untracked());
+            window_ops::toggle_main_fullscreen();
+            return;
+        }
+        if self.motion_busy.get_untracked()
+            && self.motion_target.with(|slot| *slot) >= 0.999
+            && self.fullscreen_collapse_pending.with(|slot| *slot)
+        {
+            self.play_reveal_from_center_motion();
+            return;
+        }
+        self.fullscreen_collapse_pending.with(|slot| *slot = true);
+        let from = self.collapse_progress.get_untracked();
         let ctx = self.clone();
-        let owner = self.root_owner;
-        // 页面切换由侧栏动态项触发，该项会随 page 变化被销毁；帧回调必须挂在应用根所有者下才不会被取消。
-        owner.run(move || {
-            request_animation_frame(move |_| drive_page_fade(ctx, gen, Instant::now()));
-        });
-        let ctx_done = self.clone();
-        let fallback = Duration::from_millis((theme::MOTION_PAGE as u64).saturating_add(40));
-        self.schedule_timeout(fallback, move || {
-            if ctx_done.page_fade_gen.with(|slot| *slot) != gen {
-                return;
-            }
-            ctx_done.page_previous.set(None);
-            ctx_done.page_fade_progress.set(1.0);
+        self.start_progress_motion(from, 1.0, move || {
+            ctx.fullscreen_collapse_pending.with(|slot| *slot = false);
+            window_ops::toggle_main_fullscreen();
+            let gen = ctx.motion_gen.with(|slot| *slot);
+            let reveal_ctx = ctx.clone();
+            // 等主窗口过程处理完全屏切换，再从中心展开，避免在旧窗口尺寸上露出完整画面。
+            ctx.schedule_timeout(Duration::from_millis(16), move || {
+                if reveal_ctx.motion_gen.with(|slot| *slot) != gen {
+                    return;
+                }
+                reveal_ctx.play_reveal_from_center_motion();
+            });
         });
     }
 
@@ -276,17 +344,15 @@ impl UiCtx {
             return;
         }
         let hidden_or_iconic = window_ops::window_hidden_or_iconic();
-        let collapsing = self.motion_busy.get_untracked();
-        self.cancel_motion();
+        let busy = self.motion_busy.get_untracked();
+        let collapsed = self.collapse_progress.get_untracked() > 0.01;
         if hidden_or_iconic {
-            let collapsed = self.collapse_progress.get_untracked() > 0.01;
-            if collapsed {
-                window_ops::show_main_window();
+            window_ops::show_main_window();
+            if collapsed || busy {
                 self.play_reveal_from_center_motion();
-            } else {
-                window_ops::show_main_window();
             }
-        } else if collapsing {
+        } else if busy || collapsed {
+            // 收起/隐藏动画途中或已收起但窗口仍可见时再次恢复：从中断进度反向展开，旧完成回调随代次失效。
             window_ops::show_main_window();
             self.play_reveal_from_center_motion();
         } else {
@@ -310,26 +376,6 @@ struct ProgressFrame {
     duration_ms: f32,
 }
 
-/// 推进页面交叉淡入淡出；代次变化后停止，完成后移除旧页层。
-fn drive_page_fade(ctx: UiCtx, gen: u64, started: Instant) {
-    if ctx.page_fade_gen.with(|slot| *slot) != gen {
-        return;
-    }
-    let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
-    let t = (elapsed_ms / theme::MOTION_PAGE).clamp(0.0, 1.0);
-    ctx.page_fade_progress.set(window_ease(t));
-    if t < 1.0 {
-        let next = ctx.clone();
-        let owner = ctx.root_owner;
-        owner.run(move || {
-            request_animation_frame(move |_| drive_page_fade(next, gen, started));
-        });
-    } else {
-        ctx.page_previous.set(None);
-        ctx.page_fade_progress.set(1.0);
-    }
-}
-
 /// 推进窗口收起/展开的动画帧；代次变化后立即停止。
 fn drive_progress_frame(ctx: UiCtx, frame: ProgressFrame) {
     if ctx.motion_gen.with(|slot| *slot) != frame.gen {
@@ -343,8 +389,9 @@ fn drive_progress_frame(ctx: UiCtx, frame: ProgressFrame) {
     ctx.apply_collapse_scale(progress);
     if t < 1.0 {
         let next = ctx.clone();
-        request_animation_frame(move |_| {
-            drive_progress_frame(next, frame);
+        let owner = ctx.root_owner;
+        owner.run(move || {
+            request_animation_frame(move |_| drive_progress_frame(next, frame));
         });
     }
 }

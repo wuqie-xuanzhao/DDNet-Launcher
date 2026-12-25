@@ -290,4 +290,3 @@ fn instance_item(ctx: &UiCtx, client: &ClientInstallation, selected: bool) -> Bu
             .truncate(),
         )
 }
-

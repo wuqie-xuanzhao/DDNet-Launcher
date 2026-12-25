@@ -1,0 +1,5 @@
+# nsh-base 的日历/日期选择器直接依赖 chrono；RUSTSEC-2026-0543 为 unmaintained
+# 提示且无可用修复版本。本项目仅把 chrono 用作本地日期计算，不接收不可信时间输入；
+# 等 nsh 上游替换依赖后移除本忽略项。
+[advisories]
+ignore = ["RUSTSEC-2026-0543"]

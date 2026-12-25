@@ -46,10 +46,16 @@ mod platform {
             Foundation::{HWND, LPARAM, LRESULT, WPARAM},
             Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED},
             System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
-            UI::WindowsAndMessaging::{
-                BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
-                GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
-                ShowWindow, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+            UI::{
+                Input::KeyboardAndMouse::GetKeyState,
+                WindowsAndMessaging::{
+                    BringWindowToTop, CallWindowProcW, DefWindowProcW, EnumWindows,
+                    GetForegroundWindow, GetWindowLongPtrW, GetWindowTextW,
+                    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+                    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, GWLP_WNDPROC, SC_MINIMIZE,
+                    SC_RESTORE, SIZE_MINIMIZED, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_SIZE,
+                    WM_SYSCOMMAND, WNDPROC,
+                },
             },
         },
     };
@@ -84,6 +90,153 @@ mod platform {
     struct MainWindowSearch {
         pid: u32,
         found: Option<HWND>,
+    }
+
+    /// 把消息转交给 nsh 原主窗口过程。
+    fn forward_main_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let old = MAIN_OLD_PROC.load(Ordering::Acquire);
+        if old == 0 {
+            // SAFETY: 尚未记录旧过程时退回系统默认处理。
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
+        // SAFETY: old 是从 GWLP_WNDPROC 读出的有效过程指针，类型为 WNDPROC。
+        let wrapped: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(old) };
+        // SAFETY: 将消息交还给 nsh 原窗口过程，参数由系统按窗口过程契约传入。
+        unsafe { CallWindowProcW(wrapped, hwnd, msg, wparam, lparam) }
+    }
+
+    /// 主窗口子类过程：截获系统/任务栏最小化，改为先播放应用的中心收缩动画；
+    /// 恢复后触发中心展开；并兼容系统直接最小化的标记。
+    unsafe extern "system" fn main_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_ANIMATE_MINIMIZE => {
+                super::enqueue_window_command(super::WindowCommand::MinimizeAnimated);
+                return LRESULT(0);
+            }
+            WM_ANIMATE_RESTORE => {
+                super::enqueue_window_command(super::WindowCommand::RevealFromCenter);
+                return LRESULT(0);
+            }
+            WM_MARK_MINIMIZED => {
+                super::enqueue_window_command(super::WindowCommand::MarkMinimized);
+                return LRESULT(0);
+            }
+            WM_TOGGLE_FULLSCREEN => {
+                // 收起完成后由 nsh 原窗口过程执行其自身 F11 快捷键，保持全屏状态与窗口位置同步。
+                // SAFETY: 原窗口过程只接收窗口消息与 lparam/wparam，参数由调用方构造。
+                let _ = forward_main_message(hwnd, WM_KEYDOWN, WPARAM(VK_F11), LPARAM(1));
+                let _ = forward_main_message(
+                    hwnd,
+                    WM_KEYUP,
+                    WPARAM(VK_F11),
+                    LPARAM(0xC000_0001u32 as isize),
+                );
+                return LRESULT(0);
+            }
+            WM_SET_WINDOW_SCALE => {
+                let scale = f32::from_bits(wparam.0 as u32);
+                nsh_platform_windows::set_window_scale(hwnd.0 as isize, scale);
+                return LRESULT(0);
+            }
+            WM_KEYDOWN if wparam.0 == VK_F11 => {
+                let repeat = (lparam.0 as u32 & (1 << 30)) != 0;
+                // SAFETY: GetKeyState 只查询当前线程的按键状态，不接收指针且不修改系统状态。
+                let modifiers = [0x11, 0x10, 0x12, 0x5B, 0x5C]
+                    .iter()
+                    .any(|vk| unsafe { GetKeyState(*vk) < 0 });
+                if !modifiers {
+                    if !repeat {
+                        super::enqueue_window_command(super::WindowCommand::ToggleFullscreen);
+                    }
+                    return LRESULT(0);
+                }
+            }
+            WM_SYSCOMMAND => {
+                let command = wparam.0 & 0xFFF0;
+                if command == SC_MINIMIZE as usize
+                    && !MAIN_SELF_MINIMIZING.load(Ordering::Acquire)
+                    // SAFETY: hwnd 为当前主窗口，只查询最小化状态。
+                    && !unsafe { IsIconic(hwnd).as_bool() }
+                {
+                    // 不让系统立即走原生最小化/截断动画，先由应用把内容收缩到中心点。
+                    // SAFETY: hwnd 为当前主窗口；PostMessage 只投递自建消息。
+                    let _ = unsafe {
+                        PostMessageW(Some(hwnd), WM_ANIMATE_MINIMIZE, WPARAM(0), LPARAM(0))
+                    };
+                    return LRESULT(0);
+                }
+                if command == SC_RESTORE as usize
+                    // SAFETY: hwnd 为当前主窗口，只查询最小化状态。
+                    && unsafe { IsIconic(hwnd).as_bool() }
+                {
+                    // 先让系统完成恢复并绘制透明底帧，再立刻从中心展开。
+                    let result = forward_main_message(hwnd, msg, wparam, lparam);
+                    // SAFETY: hwnd 为当前主窗口；PostMessage 只投递自建消息。
+                    let _ = unsafe {
+                        PostMessageW(Some(hwnd), WM_ANIMATE_RESTORE, WPARAM(0), LPARAM(0))
+                    };
+                    return result;
+                }
+            }
+            WM_SIZE
+                if wparam.0 == SIZE_MINIMIZED as usize
+                    && !MAIN_SELF_MINIMIZING.load(Ordering::Acquire) =>
+            {
+                // 任务栏等外部路径直接调用 ShowWindow 时无法提前截获；标记为已收起，
+                // 至少让随后的恢复仍从中心展开。
+                // SAFETY: hwnd 为当前主窗口；PostMessage 只投递自建消息。
+                let _ =
+                    unsafe { PostMessageW(Some(hwnd), WM_MARK_MINIMIZED, WPARAM(0), LPARAM(0)) };
+            }
+            _ => {}
+        }
+        forward_main_message(hwnd, msg, wparam, lparam)
+    }
+
+    /// 关闭主窗口的 DWM 原生过渡，并挂接自定义最小化/恢复过程；重复调用无副作用。
+    pub(crate) fn prepare_main_window_animation() {
+        if MAIN_HOOKS_INSTALLED.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(hwnd) = find_main_window() else {
+            return;
+        };
+        let transitions_disabled: i32 = 1;
+        // SAFETY: transitions_disabled 是有效的 i32 栈变量，长度与属性类型一致。
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&transitions_disabled as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
+        // SAFETY: hwnd 来自当前进程主窗口；GetWindowLongPtrW 只读取其窗口过程。
+        let old = unsafe { GetWindowLongPtrW(hwnd, GWLP_WNDPROC) };
+        let current_proc = main_wnd_proc as *const () as isize;
+        let mut hooked = false;
+        if old != 0 {
+            if old == current_proc {
+                hooked = true;
+            } else {
+                // SAFETY: 仅在同一进程主窗口上替换其窗口过程，旧过程保存后转发。
+                let previous = unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, main_wnd_proc as *const () as isize)
+                };
+                if previous != 0 {
+                    MAIN_OLD_PROC.store(previous, Ordering::Release);
+                    hooked = true;
+                }
+            }
+        }
+        if hooked {
+            MAIN_HOOKS_INSTALLED.store(true, Ordering::Release);
+        }
     }
 
     /// 枚举顶层窗口，优先匹配当前进程的可见主窗口标题。
@@ -208,7 +361,30 @@ mod platform {
         unsafe { !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
     }
 
-    /// 把主窗口最小化到任务栏（已由界面播放完收起动画后调用）。
+    /// 请求主窗口切换全屏；由主窗口过程在收起动画完成后注入 F11 给 nsh。
+    pub(crate) fn toggle_main_fullscreen() {
+        if let Some(hwnd) = find_main_window() {
+            // SAFETY: hwnd 来自当前进程有效主窗口；PostMessageW 只投递自建消息。
+            let _ = unsafe { PostMessageW(Some(hwnd), WM_TOGGLE_FULLSCREEN, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    /// 以窗口中心为原点缩放整窗合成结果（含背景模糊层），不触发逐帧重绘。
+    pub(crate) fn set_window_scale(scale: f32) {
+        if let Some(hwnd) = find_main_window() {
+            // SAFETY: hwnd 来自当前进程有效主窗口；PostMessageW 只投递自建消息。
+            let _ = unsafe {
+                PostMessageW(
+                    Some(hwnd),
+                    WM_SET_WINDOW_SCALE,
+                    WPARAM(scale.to_bits() as usize),
+                    LPARAM(0),
+                )
+            };
+        }
+    }
+
+    /// 把主窗口最小化到任务栏（已由界面播放完中心收缩动画后调用）。
     pub(crate) fn minimize_main_window() {
         if let Some(hwnd) = find_main_window() {
             MAIN_SELF_MINIMIZING.store(true, Ordering::Release);
@@ -366,8 +542,11 @@ pub(crate) use platform::main_window_raw;
 pub(crate) use platform::minimize_main_window;
 /// 关闭 DWM 原生过渡并接管系统最小化/恢复动画。
 pub(crate) use platform::prepare_main_window_animation;
+/// 以窗口中心为原点缩放整窗合成结果。
+pub(crate) use platform::set_window_scale;
 /// 从最小化恢复并前置主窗口。
 pub(crate) use platform::show_main_window;
 /// 主窗口切换全屏。
 pub(crate) use platform::toggle_main_fullscreen;
+/// 主窗口当前是否隐藏或处于最小化状态。
 pub(crate) use platform::window_hidden_or_iconic;
