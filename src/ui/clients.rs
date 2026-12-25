@@ -16,6 +16,10 @@ use nsh_core::prelude::*;
 /// 客户端管理页面。
 pub(crate) fn clients_page(ctx: &UiCtx) -> View {
     let ctx_body = ctx.clone();
+    let ctx_enter = ctx.clone();
+    let ctx_leave = ctx.clone();
+    let ctx_drop = ctx.clone();
+    let ctx_hint = ctx.clone();
     view()
         .size_full()
         .flex()
@@ -24,7 +28,20 @@ pub(crate) fn clients_page(ctx: &UiCtx) -> View {
         .pt(px(PAGE_TOP_PADDING))
         .pb(px(24.0))
         .gap(px(18.0))
+        .on_file_drag_enter(move |_event: &nsh_core::element::FileDragEvent| {
+            ctx_enter.clients_drag_hover.set(true);
+        })
+        .on_file_drag_leave(move |_: &()| {
+            ctx_leave.clients_drag_hover.set(false);
+        })
+        .on_file_drop(move |event: &nsh_core::element::FileDropEvent| {
+            ctx_drop.clients_drag_hover.set(false);
+            ctx_drop.handle_dropped_files(event);
+        })
         .child(clients_header(ctx))
+        .child(dynamic(move || -> Vec<AnyElement> {
+            clients_drag_hint(&ctx_hint)
+        }))
         .child(
             scroll()
                 .scrollbar(false)
@@ -35,6 +52,26 @@ pub(crate) fn clients_page(ctx: &UiCtx) -> View {
                     vec![clients_body(&ctx_body).into_element()]
                 })),
         )
+}
+
+fn clients_drag_hint(ctx: &UiCtx) -> Vec<AnyElement> {
+    if !ctx.clients_drag_hover.get() {
+        return Vec::new();
+    }
+    vec![view()
+        .w_full()
+        .p(px(14.0))
+        .rounded_xl()
+        .bg(ACCENT_TINT)
+        .border(px(BORDER_WIDTH))
+        .border_color(ACCENT_LINE)
+        .gap_1()
+        .child(t_body("松开以导入客户端目录", 13.0).text_color(ACCENT))
+        .child(t_dim(
+            "支持客户端目录或 DDNet.exe / Teeworlds.exe 等已识别可执行文件；压缩包请先解压。只登记路径，不移动原目录。",
+            11.0,
+        ))
+        .into_element()]
 }
 
 fn clients_header(ctx: &UiCtx) -> View {

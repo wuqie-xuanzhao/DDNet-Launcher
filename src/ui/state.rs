@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
+mod drop;
 mod motion;
 mod official;
 mod playtime;
@@ -265,6 +266,8 @@ pub(crate) struct UiCtx {
     pub updates_expanded_clients: Signal<Vec<String>>,
     /// 客户端管理页已折叠的客户端分组（按 client_id），默认全部展开。
     pub clients_collapsed_groups: Signal<Vec<String>>,
+    /// 客户端管理页是否正处于文件拖入提示状态。
+    pub clients_drag_hover: Signal<bool>,
     /// 最近一次官方版本列表结果及其所属客户端。
     pub official_releases: Signal<Option<OfficialReleasesResult>>,
     /// 正在加载版本列表的客户端。
@@ -412,6 +415,7 @@ impl UiCtx {
             updates_selected_client: signal(None),
             updates_expanded_clients: signal(Vec::new()),
             clients_collapsed_groups: signal(Vec::new()),
+            clients_drag_hover: signal(false),
             official_releases: signal(None),
             official_loading: signal(None),
             official_installing: signal(None),

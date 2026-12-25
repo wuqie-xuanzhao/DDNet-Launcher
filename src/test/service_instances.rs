@@ -29,6 +29,51 @@ fn import_existing_ddnet_marks_shared_external_instance() {
 }
 
 #[test]
+fn import_dropped_client_accepts_directory_and_known_executable() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("后端应打开");
+    let install_dir = create_client_dir(&dir.path().join("Games").join("DDNet"), "DDNet.exe");
+
+    let from_dir = backend
+        .import_dropped_client_path(&install_dir.to_string_lossy())
+        .expect("拖入客户端目录应可导入");
+    assert_eq!(from_dir.client_id, "ddnet");
+    let exe_path = install_dir.join("DDNet.exe");
+    let from_exe = backend
+        .import_dropped_client_path(&exe_path.to_string_lossy())
+        .expect("拖入已知可执行文件应按所在目录导入");
+    assert_eq!(from_exe.id, from_dir.id);
+    assert_eq!(backend.list_clients().expect("读取记录").len(), 1);
+}
+
+#[test]
+fn import_dropped_client_rejects_archive_and_unknown_files() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("后端应打开");
+
+    let archive = dir.path().join("DDNet.zip");
+    std::fs::write(&archive, b"PK").expect("压缩包应写入成功");
+    let archive_error = backend
+        .import_dropped_client_path(&archive.to_string_lossy())
+        .expect_err("压缩包不应自动导入");
+    assert!(archive_error.to_string().contains("压缩包"));
+
+    let unknown = dir.path().join("notes.txt");
+    std::fs::write(&unknown, b"hello").expect("文本文件应写入成功");
+    let unknown_error = backend
+        .import_dropped_client_path(&unknown.to_string_lossy())
+        .expect_err("未知文件不应被当作客户端可执行文件");
+    assert!(unknown_error
+        .to_string()
+        .contains("不是已识别的客户端可执行文件"));
+
+    let missing = dir.path().join("missing-dir");
+    assert!(backend
+        .import_dropped_client_path(&missing.to_string_lossy())
+        .is_err());
+}
+
+#[test]
 fn import_existing_teeworlds_detects_client_and_executable() {
     let dir = tempfile::tempdir().expect("临时目录");
     let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("后端应打开");

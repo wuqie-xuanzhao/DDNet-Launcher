@@ -88,6 +88,11 @@ pub(crate) enum BackendRequest {
         /// 安装记录 ID。
         id: String,
     },
+    /// 导入拖入的客户端目录或已识别的客户端可执行文件。
+    ImportDroppedClient {
+        /// 拖入的本地路径。
+        path: String,
+    },
     /// 删除受管版本实例：移除记录并删除受管程序目录，保留配置与备份。
     DeleteManagedInstance {
         /// 安装记录 ID。
@@ -562,6 +567,35 @@ fn dispatch(
                         },
                     ),
                 }
+            });
+        }
+        BackendRequest::ImportDroppedClient { path } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || match backend.import_dropped_client_path(&path) {
+                Ok(client) => {
+                    send(
+                        &out,
+                        BackendEvent::OperationSucceeded {
+                            message: format!(
+                                "已导入 {} v{}：{}",
+                                client.display_name,
+                                client.version.as_deref().unwrap_or("未知"),
+                                client.install_dir
+                            ),
+                        },
+                    );
+                    send(
+                        &out,
+                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                    );
+                }
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("导入拖入的客户端失败：{}", error_text(&error)),
+                    },
+                ),
             });
         }
         BackendRequest::RenameClient { id, name } => {

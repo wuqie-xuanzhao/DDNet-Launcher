@@ -104,6 +104,52 @@ impl Backend {
         self.registry.upsert_client_installation(&client)?;
         Ok(client)
     }
+
+    /// 导入拖入的客户端目录或已识别的客户端可执行文件。
+    ///
+    /// 压缩包不会自动解压；其它未知文件也不会被当作客户端。只读取登记，
+    /// 不移动或修改原目录。
+    pub fn import_dropped_client_path(
+        &self,
+        path: &str,
+    ) -> Result<ClientInstallation, ManagerError> {
+        let path = Path::new(path.trim());
+        if !path.exists() {
+            return Err(ManagerError::NotFound(format!(
+                "拖入的路径不存在：{}",
+                path.display()
+            )));
+        }
+        let install_dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase);
+            if matches!(
+                extension.as_deref(),
+                Some("zip" | "7z" | "rar" | "tar" | "gz" | "xz")
+            ) {
+                return Err(ManagerError::Internal(
+                    "暂不支持直接导入压缩包，请先解压后再拖入客户端目录。".to_string(),
+                ));
+            }
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if !crate::client_catalog::is_known_client_executable_name(file_name) {
+                return Err(ManagerError::Internal(
+                    "拖入的文件不是已识别的客户端可执行文件，请拖入客户端目录或 exe。".to_string(),
+                ));
+            }
+            path.parent()
+                .ok_or_else(|| ManagerError::Internal("无法解析可执行文件所在目录。".to_string()))?
+                .to_path_buf()
+        };
+        self.import_existing_client_instance(&install_dir.to_string_lossy())
+    }
 }
 
 /// 根据受管实例目录布局与目录识别结果填充实例字段。
