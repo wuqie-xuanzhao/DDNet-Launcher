@@ -172,6 +172,11 @@ pub(crate) enum BackendRequest {
         /// 当前生效的备份仓库目录。
         backup_dir: String,
     },
+    /// 校验全部有效备份的元数据、数据库完整性与启动器配置。
+    VerifyBackups {
+        /// 当前生效的备份仓库目录。
+        backup_dir: String,
+    },
     /// 新建配置并立即设为当前生效配置。
     CreateConfigProfile {
         /// 客户端类型（ddnet / teeworlds）。
@@ -972,6 +977,16 @@ fn dispatch(
             runtime.spawn_blocking(move || {
                 let result = backend
                     .clear_expired_cache(&backup_dir)
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::StorageUpdated { result });
+            });
+        }
+        BackendRequest::VerifyBackups { backup_dir } => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .verify_backups(&backup_dir)
                     .map_err(|error| error_text(&error));
                 send(&out, BackendEvent::StorageUpdated { result });
             });

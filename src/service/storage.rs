@@ -1,14 +1,19 @@
-//! 存储与备份：数据目录概览、本地备份创建/恢复/删除与过期缓存清理。
+//! 存储与备份：数据目录分析、本地备份创建/恢复/删除与过期缓存清理。
 
+mod analysis;
 mod backup_files;
+
+/// 存储分析数据类型：分类、明细与汇总结果。
+pub use analysis::{StorageAnalysis, StorageCategory, StorageCategoryKind, StorageItem};
 
 use super::Backend;
 use crate::error::ManagerError;
 use crate::onboarding::LauncherState;
 use crate::paths;
 use backup_files::{
-    backup_id_base, database_total_bytes, dir_size, file_size, list_backups, load_restore_source,
-    read_backup_meta, unique_backup_id, validate_backup_id, write_backup_meta,
+    backup_id_base, is_backup_id_shape, list_backups, load_restore_source, read_backup_meta,
+    unique_backup_id, validate_backup_id, verify_backup_launcher_state, write_backup_meta,
+    BACKUP_META_FILE,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,6 +37,8 @@ pub struct BackupEntry {
     pub created_at: String,
     /// 备份目录占用的总字节数。
     pub size_bytes: u64,
+    /// 备份目录中的普通文件数量。
+    pub file_count: usize,
     /// 备份中是否包含启动器状态配置文件。
     pub has_launcher_state: bool,
 }
@@ -61,6 +68,8 @@ pub struct StorageOverview {
     pub backup_count: usize,
     /// 有效备份列表（按创建时间倒序）。
     pub backups: Vec<BackupEntry>,
+    /// 按分类汇总的存储占用与明细。
+    pub analysis: StorageAnalysis,
     /// 当前是否处于便携模式。
     pub portable: bool,
 }
@@ -225,8 +234,8 @@ impl Backend {
         let backup_root = self.resolve_backup_dir(backup_dir)?;
         fs::create_dir_all(&backup_root)
             .map_err(|error| ManagerError::Internal(format!("创建备份目录失败：{error}")))?;
-        // 先确认概览可读，避免已经删除缓存文件后才发现无法刷新界面。
-        let _ = build_overview(&self.data_root, &self.cache_dir, &backup_root)?;
+        // 先确认备份仓库可读，避免已经删除缓存文件后才发现无法刷新界面；完整分析只在清理后执行一次。
+        let _ = list_backups(&backup_root)?;
         let downloads_dir = self.cache_dir.join("downloads");
         let removed = crate::download::cleanup_expired_cache_files(&downloads_dir, None)?;
         let mut warnings = Vec::new();
@@ -243,6 +252,46 @@ impl Backend {
             warnings,
             data_restored: false,
         })
+    }
+
+    /// 校验备份仓库内全部备份的元数据、数据库完整性与启动器配置。
+    pub fn verify_backups(&self, backup_dir: &str) -> Result<StorageOutcome, ManagerError> {
+        let _maintenance = self.begin_storage_maintenance()?;
+        let backup_root = self.resolve_backup_dir(backup_dir)?;
+        let ids = backup_candidates(&backup_root)?;
+        let mut failures = Vec::new();
+        for id in &ids {
+            if let Err(error) = self.verify_backup_entry(&backup_root, id) {
+                failures.push(format!("{id}（{error}）"));
+            }
+        }
+        if !failures.is_empty() {
+            return Err(ManagerError::Internal(format!(
+                "{} 份备份校验失败：{}",
+                failures.len(),
+                failures.join("；")
+            )));
+        }
+        let overview = build_overview(&self.data_root, &self.cache_dir, &backup_root)?;
+        let message = if ids.is_empty() {
+            "当前没有可校验的备份。".to_string()
+        } else {
+            format!("已校验 {} 份备份，全部可用。", ids.len())
+        };
+        Ok(StorageOutcome {
+            overview,
+            message: Some(message),
+            restored_launcher_state: None,
+            warnings: Vec::new(),
+            data_restored: false,
+        })
+    }
+
+    /// 校验单份备份：读取来源、严格检查元数据一致性并比对数据库结构。
+    fn verify_backup_entry(&self, backup_root: &Path, backup_id: &str) -> Result<(), ManagerError> {
+        let source = load_restore_source(backup_root, backup_id)?;
+        verify_backup_launcher_state(backup_root, backup_id)?;
+        self.registry.validate_backup_schema(&source.database)
     }
 
     /// 获取独占维护标记；已有维护操作时拒绝并发执行。
@@ -390,6 +439,42 @@ impl Backend {
     }
 }
 
+/// 列出备份仓库中的备份目录标识（含元数据已损坏但留有备份文件的目录）。
+fn backup_candidates(backup_root: &Path) -> Result<Vec<String>, ManagerError> {
+    let entries = match fs::read_dir(backup_root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(ManagerError::Internal(format!("读取备份目录失败：{error}")));
+        }
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry
+            .map_err(|error| ManagerError::Internal(format!("读取备份目录项失败：{error}")))?;
+        let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        if !is_dir {
+            continue;
+        }
+        let path = entry.path();
+        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if id.starts_with('.') {
+            continue;
+        }
+        let has_meta = path.join(BACKUP_META_FILE).is_file();
+        let has_database = path.join(paths::DATABASE_FILE_NAME).is_file();
+        let looks_like_backup = has_meta || (has_database && is_backup_id_shape(id));
+        if !looks_like_backup {
+            continue;
+        }
+        ids.push(id.to_string());
+    }
+    ids.sort();
+    Ok(ids)
+}
+
 /// 读取备份列表并组装存储占用概览。
 fn build_overview(
     data_root: &Path,
@@ -413,22 +498,29 @@ fn assemble_overview(
     backups: Vec<BackupEntry>,
 ) -> StorageOverview {
     let backup_bytes = backups.iter().map(|entry| entry.size_bytes).sum();
+    let analysis = analysis::build_analysis(data_root, cache_dir, backup_root, &backups);
+    let category_bytes = |kind: StorageCategoryKind| {
+        analysis
+            .categories
+            .iter()
+            .find(|category| category.kind == kind)
+            .map_or(0, |category| category.size_bytes)
+    };
     let database_path = data_root.join(paths::DATABASE_FILE_NAME);
-    let database_bytes = database_total_bytes(&database_path);
     let state_path = data_root.join(paths::LAUNCHER_STATE_FILE_NAME);
-    let state_bytes = file_size(&state_path);
     StorageOverview {
         data_dir: paths::normalize_path_text(data_root),
         cache_dir: paths::normalize_path_text(cache_dir),
         database_path: paths::normalize_path_text(&database_path),
-        database_bytes,
+        database_bytes: category_bytes(StorageCategoryKind::Database),
         state_path: paths::normalize_path_text(&state_path),
-        state_bytes,
-        cache_bytes: dir_size(cache_dir),
+        state_bytes: category_bytes(StorageCategoryKind::LauncherState),
+        cache_bytes: category_bytes(StorageCategoryKind::Cache),
         backup_dir: paths::normalize_path_text(backup_root),
         backup_bytes,
         backup_count: backups.len(),
         backups,
+        analysis,
         portable: paths::is_portable(),
     }
 }

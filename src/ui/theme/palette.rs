@@ -106,3 +106,18 @@ pub(crate) const HEAT_3: AdaptiveColor = adaptive(0x1a1a1c59, 0xffffff59);
 pub(crate) const HEAT_4: AdaptiveColor = adaptive(0x1a1a1c99, 0xffffff99);
 /// 标题栏窗口控制胶囊背景（略亮于面板表面，形成悬浮层）。
 pub(crate) const TITLEBAR_BG: AdaptiveColor = adaptive(0xffffffe8, 0x333740e8);
+
+/// 存储分析图表：缓存数据。
+pub(crate) const DATA_CACHE: AdaptiveColor = adaptive_opaque(0xd97706, 0xfcd34d);
+/// 存储分析图表：受管客户端。
+pub(crate) const DATA_CLIENTS: AdaptiveColor = adaptive_opaque(0x7c3aed, 0xc4b5fd);
+/// 存储分析图表：配置方案。
+pub(crate) const DATA_CONFIG: AdaptiveColor = adaptive_opaque(0x16a34a, 0x86efac);
+/// 存储分析图表：SQLite 数据库。
+pub(crate) const DATA_DATABASE: AdaptiveColor = adaptive_opaque(0x2563eb, 0x93c5fd);
+/// 存储分析图表：数据库备份。
+pub(crate) const DATA_BACKUPS: AdaptiveColor = adaptive_opaque(0x0891b2, 0x67e8f9);
+/// 存储分析图表：启动器配置。
+pub(crate) const DATA_STATE: AdaptiveColor = adaptive_opaque(0x475569, 0xd7dce5);
+/// 存储分析图表：其他文件。
+pub(crate) const DATA_OTHER: AdaptiveColor = adaptive_opaque(0x9ca3af, 0x7b8494);

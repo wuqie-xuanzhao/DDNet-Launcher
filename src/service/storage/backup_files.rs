@@ -14,8 +14,6 @@ use time::OffsetDateTime;
 pub(super) const BACKUP_META_FILE: &str = "backup.json";
 /// 备份元数据当前结构版本。
 const BACKUP_META_SCHEMA_VERSION: u32 = 1;
-/// 备份目录遍历的最大深度，避免异常目录树拖慢统计。
-const SIZE_SCAN_MAX_DEPTH: usize = 8;
 /// 同一秒内创建备份时允许尝试的最大序号。
 const MAX_BACKUP_ID_SUFFIX: u32 = 1000;
 
@@ -71,10 +69,12 @@ pub(super) fn list_backups(backup_root: &Path) -> Result<Vec<BackupEntry>, Manag
         let Ok(meta) = read_backup_meta(&path) else {
             continue;
         };
+        let stats = super::analysis::tree_stats(&path);
         backups.push(BackupEntry {
             id,
             created_at: meta.created_at,
-            size_bytes: dir_size(&path),
+            size_bytes: stats.bytes,
+            file_count: stats.files,
             has_launcher_state: meta.has_launcher_state
                 && path.join(paths::LAUNCHER_STATE_FILE_NAME).is_file(),
         });
@@ -176,6 +176,52 @@ fn validate_backup_database(path: &Path) -> Result<(), ManagerError> {
     Ok(())
 }
 
+/// 严格校验备份元数据标记与启动器配置文件是否一致，并检查配置字段完整性。
+pub(super) fn verify_backup_launcher_state(
+    backup_root: &Path,
+    backup_id: &str,
+) -> Result<(), ManagerError> {
+    let path = backup_root.join(backup_id);
+    let meta = read_backup_meta(&path)?;
+    let state_path = path.join(paths::LAUNCHER_STATE_FILE_NAME);
+    let state_exists = state_path.exists();
+    if meta.has_launcher_state && !state_exists {
+        return Err(ManagerError::Internal(
+            "备份元数据标记包含启动器配置，但启动器配置文件缺失。".to_string(),
+        ));
+    }
+    if !meta.has_launcher_state && state_exists {
+        return Err(ManagerError::Internal(
+            "备份元数据标记不包含启动器配置，但备份中存在启动器配置文件。".to_string(),
+        ));
+    }
+    if state_exists {
+        validate_launcher_state_file(&state_path)?;
+    }
+    Ok(())
+}
+
+/// 严格校验备份中的启动器配置文件，要求关键字段存在且内容可解析。
+fn validate_launcher_state_file(state_path: &Path) -> Result<(), ManagerError> {
+    let content = fs::read_to_string(state_path)
+        .map_err(|error| ManagerError::Internal(format!("无法读取备份中的启动器配置：{error}")))?;
+    let value: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|error| ManagerError::Internal(format!("备份中的启动器配置已损坏：{error}")))?;
+    let Some(object) = value.as_object() else {
+        return Err(ManagerError::Internal(
+            "备份中的启动器配置格式无效。".to_string(),
+        ));
+    };
+    if !object.contains_key("schema_version") || !object.contains_key("onboarding_step") {
+        return Err(ManagerError::Internal(
+            "备份中的启动器配置缺少必要字段。".to_string(),
+        ));
+    }
+    serde_json::from_value::<LauncherState>(value)
+        .map(|_| ())
+        .map_err(|error| ManagerError::Internal(format!("备份中的启动器配置已损坏：{error}")))
+}
+
 /// 读取备份中的启动器状态配置；不存在时返回 `None`，损坏时报错。
 fn read_backup_launcher_state(dir: &Path) -> Result<Option<LauncherState>, ManagerError> {
     let state_path = dir.join(paths::LAUNCHER_STATE_FILE_NAME);
@@ -221,33 +267,92 @@ pub(super) fn unique_backup_id(backup_root: &Path, base: &str) -> String {
     )
 }
 
-/// 读取单个文件大小；不存在或不可读时按 0 处理。
-pub(super) fn file_size(path: &Path) -> u64 {
-    fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+/// 判断目录名是否符合生成的备份标识形态（时间戳或 `backup-` 前缀）。
+pub(super) fn is_backup_id_shape(name: &str) -> bool {
+    if name
+        .strip_prefix("backup-")
+        .is_some_and(|suffix| !suffix.is_empty())
+    {
+        return true;
+    }
+    let bytes = name.as_bytes();
+    let has_timestamp = bytes.len() >= 15
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'-'
+        && bytes[9..15].iter().all(u8::is_ascii_digit);
+    if !has_timestamp {
+        return false;
+    }
+    if bytes.len() == 15 {
+        return true;
+    }
+    bytes.len() > 16 && bytes[15] == b'-' && bytes[16..].iter().all(u8::is_ascii_digit)
 }
 
-/// 计算 SQLite 数据库文件与 `-wal` / `-shm` 侧车文件的总大小。
-pub(super) fn database_total_bytes(database_path: &Path) -> u64 {
-    file_size(database_path)
-        + file_size(&sidecar_path(database_path, "-wal"))
-        + file_size(&sidecar_path(database_path, "-shm"))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// 在路径末尾追加 SQLite 侧车文件后缀。
-fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(suffix);
-    PathBuf::from(value)
-}
+    fn backup_fixture(has_launcher_state: bool) -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().expect("临时目录");
+        let dir = root.path().join("20260101-000000");
+        fs::create_dir_all(&dir).expect("创建备份目录");
+        fs::write(dir.join(paths::DATABASE_FILE_NAME), b"").expect("写入数据库占位");
+        write_backup_meta(&dir, "2026-01-01T00:00:00Z", has_launcher_state)
+            .expect("写入备份元数据");
+        (root, dir)
+    }
 
-/// 递归统计目录下普通文件的总字节数（限制深度，错误条目忽略）。
-pub(super) fn dir_size(root: &Path) -> u64 {
-    walkdir::WalkDir::new(root)
-        .max_depth(SIZE_SCAN_MAX_DEPTH)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(|metadata| metadata.is_file())
-        .map(|metadata| metadata.len())
-        .sum()
+    fn verify_state(root: &tempfile::TempDir) -> Result<(), ManagerError> {
+        verify_backup_launcher_state(root.path(), "20260101-000000")
+    }
+
+    #[test]
+    fn backup_id_shape_matches_generated_forms() {
+        for valid in ["20260101-000000", "20260101-000000-12", "backup-123"] {
+            assert!(is_backup_id_shape(valid), "{valid} 应被视为备份标识");
+        }
+        for invalid in [
+            "live-data",
+            "20260101-00000",
+            "20260101-000000-x",
+            "backup-",
+        ] {
+            assert!(!is_backup_id_shape(invalid), "{invalid} 不应被视为备份标识");
+        }
+    }
+
+    #[test]
+    fn verify_backup_launcher_state_rejects_metadata_mismatch() {
+        let (root, _) = backup_fixture(true);
+        let missing = verify_state(&root).expect_err("标记含配置但文件缺失应失败");
+        assert!(missing.to_string().contains("缺失"));
+
+        let (root, dir) = backup_fixture(false);
+        fs::write(
+            dir.join(paths::LAUNCHER_STATE_FILE_NAME),
+            r#"{"schema_version":1,"onboarding_step":"completed"}"#,
+        )
+        .expect("写入启动器配置");
+        let extra = verify_state(&root).expect_err("标记无配置但文件存在应失败");
+        assert!(extra.to_string().contains("存在"));
+    }
+
+    #[test]
+    fn verify_backup_launcher_state_requires_complete_object() {
+        let (root, dir) = backup_fixture(true);
+        let state_file = dir.join(paths::LAUNCHER_STATE_FILE_NAME);
+        fs::write(&state_file, b"{}").expect("写入空配置");
+        let incomplete = verify_state(&root).expect_err("缺少必要字段应失败");
+        assert!(incomplete.to_string().contains("缺少必要字段"));
+        fs::write(&state_file, b"[]").expect("写入非对象配置");
+        let non_object = verify_state(&root).expect_err("非对象配置应失败");
+        assert!(non_object.to_string().contains("格式无效"));
+        fs::write(
+            &state_file,
+            r#"{"schema_version":1,"onboarding_step":"completed"}"#,
+        )
+        .expect("写入完整配置");
+        verify_state(&root).expect("完整配置应通过校验");
+    }
 }

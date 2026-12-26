@@ -43,7 +43,10 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 
 /// 存储与备份概览、备份条目与操作结果类型。
-pub use storage::{BackupEntry, StorageOutcome, StorageOverview};
+pub use storage::{
+    BackupEntry, StorageAnalysis, StorageCategory, StorageCategoryKind, StorageItem,
+    StorageOutcome, StorageOverview,
+};
 /// 桌面快捷方式创建、目录选择、磁盘探测与相关请求类型。
 pub use system::{
     create_shortcuts, pick_directory, pick_directory_with_title, pick_file_with_title, probe_disk,

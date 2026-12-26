@@ -1,6 +1,7 @@
 //! 设置页「存储与备份」相关的 UI 运行时状态与操作入口。
 
 use crate::paths;
+use crate::service::StorageCategoryKind;
 use crate::ui::backend_bridge::BackendRequest;
 use crate::ui::settings::SettingsSection;
 use crate::ui::state::{Page, ToastTone, UiCtx};
@@ -16,6 +17,8 @@ pub(crate) enum StorageBusy {
     Restore,
     /// 正在删除备份。
     Delete,
+    /// 正在校验全部备份的可用性。
+    VerifyBackups,
     /// 正在清理过期缓存。
     ClearCache,
 }
@@ -83,6 +86,20 @@ impl UiCtx {
         }
     }
 
+    /// 校验备份仓库内全部有效备份是否可恢复。
+    pub fn verify_backups(&self) {
+        if self.storage_busy.get_untracked().is_some() {
+            return;
+        }
+        self.storage_busy.set(Some(StorageBusy::VerifyBackups));
+        self.storage_error.set(None);
+        if !self.request(BackendRequest::VerifyBackups {
+            backup_dir: self.backup_dir(),
+        }) {
+            self.storage_busy.set(None);
+        }
+    }
+
     /// 请求从指定备份恢复数据。
     pub fn request_restore_backup(&self, backup_id: &str) {
         if self.storage_busy.get_untracked().is_some() {
@@ -142,5 +159,22 @@ impl UiCtx {
         }
         self.update_launcher(|state| state.backup_dir = None);
         self.load_storage();
+    }
+
+    /// 切换存储分析某个分类的展开状态。
+    pub fn toggle_storage_analysis_category(&self, kind: StorageCategoryKind) {
+        self.storage_analysis_expanded.update(|expanded| {
+            if let Some(index) = expanded.iter().position(|item| *item == kind) {
+                expanded.remove(index);
+            } else {
+                expanded.push(kind);
+            }
+        });
+    }
+
+    /// 切换存储分析统计说明的展开状态。
+    pub fn toggle_storage_analysis_notes(&self) {
+        let open = self.storage_analysis_notes_open.get_untracked();
+        self.storage_analysis_notes_open.set(!open);
     }
 }

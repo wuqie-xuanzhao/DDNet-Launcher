@@ -9,7 +9,7 @@ use crate::models::{ClientInstallation, ClientUpdateCheck, DownloadJob, InstallH
 use crate::onboarding::LauncherState;
 use crate::paths;
 use crate::service::events::{PrepareProgress, PrepareStage, ScanProgress};
-use crate::service::{BackupEntry, StorageOverview};
+use crate::service::{BackupEntry, StorageCategoryKind, StorageOverview};
 use nsh_core::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -292,6 +292,10 @@ pub(crate) struct UiCtx {
     pub storage_busy: Signal<Option<StorageBusy>>,
     /// 最近一次存储操作的持久错误提示。
     pub storage_error: Signal<Option<String>>,
+    /// 存储分析中已展开明细的分类。
+    pub storage_analysis_expanded: Signal<Vec<StorageCategoryKind>>,
+    /// 存储分析的统计说明是否展开。
+    pub storage_analysis_notes_open: Signal<bool>,
     /// 待确认恢复的备份。
     pub confirm_restore_backup: Signal<Option<BackupEntry>>,
     /// 待确认删除的备份。
@@ -428,6 +432,8 @@ impl UiCtx {
             storage: signal(None),
             storage_busy: signal(None),
             storage_error: signal(None),
+            storage_analysis_expanded: signal(Vec::new()),
+            storage_analysis_notes_open: signal(false),
             confirm_restore_backup: signal(None),
             confirm_delete_backup: signal(None),
             launching: signal(false),

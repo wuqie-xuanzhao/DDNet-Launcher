@@ -99,7 +99,7 @@ impl SettingsSection {
                 "设置启动器内显示的昵称，或重新播放首次引导与界面导览。"
             }
             SettingsSection::Storage => {
-                "查看数据目录、缓存与存储占用，创建或恢复包含客户端记录、设置与启动器配置的本地备份。"
+                "按分类查看缓存、受管客户端、配置方案、数据库与备份的占用明细，清理过期缓存并校验备份是否可恢复。"
             }
             SettingsSection::About => "查看当前版本、数据与缓存位置，以及检查启动器自身更新。",
         }
@@ -150,7 +150,7 @@ impl SettingsSection {
             }
             SettingsSection::Profile => "玩家 昵称 名字 引导 导览 资料 profile name tour onboarding",
             SettingsSection::Storage => {
-                "存储 备份 恢复 数据目录 缓存 数据库 配置 导出 导入 清理 占用 删除 backup storage restore database cache"
+                "存储 备份 恢复 数据目录 缓存 数据库 配置 清理 占用 分析 统计 图表 校验 删除 backup storage restore database cache analysis report verify"
             }
             SettingsSection::About => "关于 版本 更新 检查 许可证 字体 about version license",
         }

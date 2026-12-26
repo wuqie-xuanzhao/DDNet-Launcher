@@ -43,7 +43,7 @@ thiserror = { workspace = true }
 dirs = "7.0.0"
 sha2 = "0.11.3"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-time = { version = "0.3.55", features = ["formatting", "local-offset"] }
+time = { version = "0.3.55", features = ["formatting", "local-offset", "parsing"] }
 zip = "9.10.1"
 sysinfo = "0.40.5"
 tar = "0.4.47"

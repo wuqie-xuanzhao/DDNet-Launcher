@@ -1,8 +1,9 @@
 //! 设置页「存储与备份」分区：数据目录、缓存、备份仓库与存储分析。
 
+mod analysis;
+
 use super::{
-    setting_label, setting_note, setting_row, setting_row_layout, setting_stack_row_layout,
-    settings_group,
+    setting_label, setting_note, setting_row_layout, setting_stack_row_layout, settings_group,
 };
 use crate::service::{BackupEntry, StorageOverview};
 use crate::ui::icons::{icon, Icon};
@@ -32,9 +33,9 @@ fn storage_body(ctx: &UiCtx) -> Vec<AnyElement> {
     }
     match ctx.storage.get() {
         Some(overview) => {
-            items.push(data_directories_group(ctx, &overview, busy).into_element());
+            items.push(analysis::storage_analysis_panel(ctx, &overview, busy).into_element());
             items.push(backup_repository_group(ctx, &overview, busy).into_element());
-            items.push(storage_analysis_group(ctx, &overview, busy).into_element());
+            items.push(data_directories_group(&overview).into_element());
             items.push(
                 setting_note(
                     "恢复备份会覆盖当前客户端记录、应用设置、安装历史、游玩记录与启动器配置；不会删除磁盘上的客户端目录。",
@@ -65,23 +66,23 @@ fn storage_loading_card(ctx: &UiCtx, busy: Option<StorageBusy>) -> View {
     let loading = busy == Some(StorageBusy::Load);
     let button = if busy.is_some() {
         btn_secondary_disabled(text(if loading {
-            "正在读取…"
+            "正在统计…"
         } else {
-            "读取存储信息"
+            "读取存储分析"
         }))
     } else {
-        btn_secondary(text("读取存储信息"), move || ctx_load.load_storage())
+        btn_secondary(text("读取存储分析"), move || ctx_load.load_storage())
     };
     panel()
         .w_full()
         .p(px(22.0))
         .gap(px(12.0))
-        .child(t_section("存储信息"))
+        .child(t_section("存储分析"))
         .child(t_body(
             if loading {
-                "正在读取数据目录、缓存与备份仓库信息…"
+                "正在统计数据目录、缓存、受管客户端与备份仓库的占用…"
             } else {
-                "尚未读取存储信息；点击下方按钮查看数据目录、缓存与备份仓库的实际占用。"
+                "尚未读取存储信息；点击下方按钮查看各分类占用、明细与缓存清理入口。"
             },
             12.5,
         ))
@@ -89,17 +90,13 @@ fn storage_loading_card(ctx: &UiCtx, busy: Option<StorageBusy>) -> View {
 }
 
 /// 「数据目录与缓存」分组。
-fn data_directories_group(
-    ctx: &UiCtx,
-    overview: &StorageOverview,
-    busy: Option<StorageBusy>,
-) -> View {
+fn data_directories_group(overview: &StorageOverview) -> View {
     settings_group(
         "数据目录与缓存",
         vec![
             data_dir_row(overview),
             state_file_row(overview),
-            cache_dir_row(ctx, overview, busy),
+            cache_dir_row(overview),
         ],
     )
 }
@@ -154,21 +151,13 @@ fn state_file_row(overview: &StorageOverview) -> View {
     )
 }
 
-fn cache_dir_row(ctx: &UiCtx, overview: &StorageOverview, busy: Option<StorageBusy>) -> View {
+fn cache_dir_row(overview: &StorageOverview) -> View {
     let path = overview.cache_dir.clone();
     let open = open_dir_button("打开缓存目录", path.clone());
-    let ctx_clear = ctx.clone();
-    let clear = match busy {
-        Some(StorageBusy::ClearCache) => btn_secondary_disabled(text("正在清理…")),
-        Some(_) => btn_secondary_disabled(text("清理过期缓存")),
-        None => btn_secondary(text("清理过期缓存"), move || {
-            ctx_clear.clear_expired_cache();
-        }),
-    };
     setting_stack_row_layout(
         setting_label(
             "缓存目录",
-            "保存安装包下载缓存、校验临时文件与解压 staging；超过 30 天未使用的下载缓存可手动清理。",
+            "保存安装包下载缓存、校验临时文件与解压 staging；超过 30 天未使用的下载缓存可在存储分析中手动清理。",
         ),
         view()
             .flex()
@@ -182,7 +171,7 @@ fn cache_dir_row(ctx: &UiCtx, overview: &StorageOverview, busy: Option<StorageBu
                     TEXT_SOFT,
                     PANEL_ALT,
                 ),
-                vec![clear.into_element(), open.into_element()],
+                vec![open.into_element()],
             )),
     )
 }
@@ -350,62 +339,6 @@ fn backup_entry_row(ctx: &UiCtx, entry: &BackupEntry, busy: Option<StorageBusy>)
             .child(restore)
             .child(delete),
     )
-}
-
-/// 「存储分析」分组：数据库、状态文件、缓存与备份占用汇总。
-fn storage_analysis_group(
-    ctx: &UiCtx,
-    overview: &StorageOverview,
-    busy: Option<StorageBusy>,
-) -> View {
-    let ctx_refresh = ctx.clone();
-    let refresh = if busy.is_some() {
-        btn_secondary_disabled(text("刷新占用"))
-    } else {
-        btn_secondary(text("刷新占用"), move || ctx_refresh.load_storage())
-    };
-    let backup_summary = view()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .child(badge(
-            format!("{} 份", overview.backup_count),
-            TEXT_SOFT,
-            PANEL_ALT,
-        ))
-        .child(badge(
-            format_bytes(overview.backup_bytes),
-            ACCENT,
-            ACCENT_TINT,
-        ));
-    let rows = vec![
-        setting_row(
-            "SQLite 数据库",
-            "包含客户端记录、应用设置、安装历史、游玩记录、下载任务与 WAL 日志。",
-            badge(format_bytes(overview.database_bytes), TEXT_SOFT, PANEL_ALT),
-        ),
-        setting_row(
-            "启动器状态文件",
-            "保存首次引导进度、昵称、主题与自定义备份位置。",
-            badge(format_bytes(overview.state_bytes), TEXT_SOFT, PANEL_ALT),
-        ),
-        setting_row(
-            "下载缓存",
-            "安装包缓存、校验临时文件与解压 staging。",
-            badge(format_bytes(overview.cache_bytes), TEXT_SOFT, PANEL_ALT),
-        ),
-        setting_row_layout(
-            setting_label("备份文件仓库", "备份仓库中的有效备份数量与占用总空间。"),
-            backup_summary,
-        ),
-        setting_row(
-            "重新统计",
-            "重新扫描数据目录、缓存与备份仓库的实际占用。",
-            refresh,
-        ),
-    ];
-    settings_group("存储分析", rows)
 }
 
 /// 深色路径展示框。

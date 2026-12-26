@@ -62,6 +62,13 @@ impl ClientRegistry {
             (Ok(()), Ok(())) => Ok(()),
         }
     }
+
+    /// 以只读方式校验备份数据库的核心表与列结构是否与当前注册表兼容。
+    pub(crate) fn validate_backup_schema(&self, source: &Path) -> Result<(), ManagerError> {
+        let current = self.lock_conn()?;
+        let backup = open_read_only_database(source)?;
+        collect_schema_plan(&current, |table| table_columns(&backup, None, table)).map(|_| ())
+    }
 }
 
 /// 校验备份 schema 并在事务内用备份数据替换当前表数据。
@@ -94,15 +101,23 @@ fn restore_attached_tables(conn: &mut Connection) -> Result<(), ManagerError> {
 
 /// 读取并校验每个核心表在当前库与备份库中的列集合是否一致。
 fn build_restore_plan(conn: &Connection) -> Result<Vec<(String, Vec<String>)>, ManagerError> {
+    collect_schema_plan(conn, |table| table_columns(conn, Some("backup_src"), table))
+}
+
+/// 逐表比较当前数据库与备份数据库的核心表列集合，返回当前表的列顺序。
+fn collect_schema_plan(
+    current: &Connection,
+    read_backup_columns: impl Fn(&str) -> Result<Vec<String>, ManagerError>,
+) -> Result<Vec<(String, Vec<String>)>, ManagerError> {
     let mut plan = Vec::with_capacity(CORE_TABLES.len());
     for table in CORE_TABLES {
-        let current_columns = table_columns(conn, None, table)?;
+        let current_columns = table_columns(current, None, table)?;
         if current_columns.is_empty() {
             return Err(ManagerError::Internal(format!(
                 "current database missing core table: {table}"
             )));
         }
-        let mut backup_columns = table_columns(conn, Some("backup_src"), table)?;
+        let mut backup_columns = read_backup_columns(table)?;
         if backup_columns.is_empty() {
             return Err(ManagerError::Internal(format!(
                 "备份数据库缺少数据表 {table}，无法恢复。"
@@ -119,6 +134,15 @@ fn build_restore_plan(conn: &Connection) -> Result<Vec<(String, Vec<String>)>, M
         plan.push((table.to_string(), current_columns));
     }
     Ok(plan)
+}
+
+/// 以只读方式打开 SQLite 数据库，避免校验过程写入备份文件。
+fn open_read_only_database(path: &Path) -> Result<Connection, ManagerError> {
+    Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| ManagerError::Internal(format!("无法打开备份数据库：{error}")))
 }
 
 /// 读取指定 schema 下表的列名（按建表顺序）；表不存在时返回空列表。

@@ -34,6 +34,10 @@ pub(crate) enum Icon {
     Monitor,
     /// 文件夹（数据目录、备份位置）。
     Folder,
+    /// 文件（存储分析明细）。
+    File,
+    /// 清理 / 删除（清理过期缓存）。
+    Trash,
     /// 网络与连接（地球）。
     Globe,
     /// 数据库与存储（圆柱体）。
@@ -105,10 +109,8 @@ impl Icon {
             Icon::TrendFlat => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15"/><path d="m15 8 4 4-4 4"/></svg>"##
             }
-            Icon::Monitor => {
-                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2.6"/><path d="M8 20.5h8M12 16.5v4"/></svg>"##
-            }
             Icon::Folder | Icon::Globe | Icon::Database | Icon::Info => self.settings_markup(),
+            Icon::Monitor | Icon::File | Icon::Trash => self.settings_markup(),
             Icon::Sparkles => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.8l1.7 4.5 4.5 1.7-4.5 1.7L11 16.2l-1.7-4.5L4.8 10l4.5-1.7z"/><path d="M18.2 14.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>"##
             }
@@ -159,6 +161,15 @@ impl Icon {
             }
             Icon::Database => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6"/><path d="M4.5 12v6c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-6"/></svg>"##
+            }
+            Icon::Monitor => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12.5" rx="2.6"/><path d="M8 20.5h8M12 16.5v4"/></svg>"##
+            }
+            Icon::File => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5h6.8l4.7 4.7v11.3a1.5 1.5 0 0 1-1.5 1.5h-10a1.5 1.5 0 0 1-1.5-1.5V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13 3.5v5h5"/></svg>"##
+            }
+            Icon::Trash => {
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 3.5h5"/><path d="M6.5 7l.8 12.1A1.8 1.8 0 0 0 9.1 20.8h5.8a1.8 1.8 0 0 0 1.8-1.7L17.5 7"/><path d="M10 11v5.5M14 11v5.5"/></svg>"##
             }
             _ => {
                 r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5"/><circle cx="12" cy="7.7" r="1" fill="currentColor" stroke="none"/></svg>"##
