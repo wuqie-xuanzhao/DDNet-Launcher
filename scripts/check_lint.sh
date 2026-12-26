@@ -208,7 +208,8 @@ fi
 
 hdr "=== A2. Clippy 静态分析 (-D warnings) ==="
 clippy_log="$(make_temp)"
-if (cd "$PROJECT_ROOT" && run_with_timeout 300 "$CARGO_BIN" clippy --workspace --all-targets -- -D warnings >"$clippy_log" 2>&1); then
+# Windows 冷缓存编译较慢，为 clippy 与 test 留足时间，避免 CI 在编译阶段被超时误杀。
+if (cd "$PROJECT_ROOT" && run_with_timeout 900 "$CARGO_BIN" clippy --workspace --all-targets -- -D warnings >"$clippy_log" 2>&1); then
     pass "clippy 零告警"
 else
     show_log_tail "$clippy_log" 80
@@ -217,7 +218,7 @@ fi
 
 hdr "=== A3. Rust 测试 (cargo test --workspace) ==="
 rust_test_log="$(make_temp)"
-if (cd "$PROJECT_ROOT" && run_with_timeout 600 "$CARGO_BIN" test --workspace >"$rust_test_log" 2>&1); then
+if (cd "$PROJECT_ROOT" && run_with_timeout 1800 "$CARGO_BIN" test --workspace >"$rust_test_log" 2>&1); then
     pass "Rust 测试全部通过"
 else
     show_log_tail "$rust_test_log" 80
