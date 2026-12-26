@@ -13,6 +13,19 @@ pub(crate) const TITLE_BAR_HEIGHT: f32 = 40.0;
 const TITLE_CONTROL_WIDTH: f32 = 46.0;
 /// 窗口控制按钮高度（逻辑点）。
 const TITLE_CONTROL_HEIGHT: f32 = 34.0;
+/// 窗口控制胶囊内边距（逻辑点）。
+const TITLE_CONTROLS_PADDING: f32 = 5.0;
+/// 窗口控制按钮间距（逻辑点）。
+const TITLE_CONTROLS_GAP: f32 = 2.0;
+/// 窗口控制组距窗口顶部距离（逻辑点）。
+pub(crate) const TITLE_CONTROLS_TOP: f32 = 8.0;
+/// 窗口控制组距窗口右侧距离（逻辑点）。
+pub(crate) const TITLE_CONTROLS_RIGHT: f32 = 18.0;
+/// 窗口控制胶囊外宽（逻辑点），供弹窗遮罩同步覆盖。
+pub(crate) const TITLE_CONTROLS_WIDTH: f32 =
+    TITLE_CONTROL_WIDTH * 3.0 + TITLE_CONTROLS_GAP * 2.0 + TITLE_CONTROLS_PADDING * 2.0;
+/// 窗口控制胶囊外高（逻辑点），供弹窗遮罩同步覆盖。
+pub(crate) const TITLE_CONTROLS_HEIGHT: f32 = TITLE_CONTROL_HEIGHT + TITLE_CONTROLS_PADDING * 2.0;
 /// 窗口控制图标尺寸（逻辑点）。
 const TITLE_CONTROL_ICON: f32 = 16.0;
 /// 右侧面板顶部窗口拖拽热区高度：覆盖面板顶部留白，避开下方 30pt 起始的页面标题与操作控件。
@@ -52,13 +65,13 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
         .child(
             view()
                 .absolute()
-                .top(px(8.0))
-                .right(px(18.0))
+                .top(px(TITLE_CONTROLS_TOP))
+                .right(px(TITLE_CONTROLS_RIGHT))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(2.0))
-                .p(px(5.0))
+                .gap(px(TITLE_CONTROLS_GAP))
+                .p(px(TITLE_CONTROLS_PADDING))
                 .rounded_2xl()
                 .bg(TITLEBAR_BG)
                 .border(px(BORDER_WIDTH))

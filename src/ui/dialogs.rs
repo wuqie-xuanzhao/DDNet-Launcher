@@ -8,6 +8,7 @@ use super::icons::{icon, Icon};
 use super::shell::{CONTENT_GAP, SHELL_PADDING, SIDEBAR_WIDTH};
 use super::state::{Toast, UiCtx, UiPhase};
 use super::theme::*;
+use super::titlebar;
 use nsh_base::{button, dialog};
 use nsh_core::prelude::*;
 use std::rc::Rc;
@@ -185,6 +186,74 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
     })
 }
 
+/// 主界面遮罩：按左右独立面板圆角裁剪，并补上右上角窗口控制胶囊形状。
+fn modal_main_backdrop(callback: &Rc<dyn Fn()>) -> View {
+    let left_cb = callback.clone();
+    let right_cb = callback.clone();
+    let title_cb = callback.clone();
+    let mask_bleed = 2.0;
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .p(px(SHELL_PADDING))
+                .flex()
+                .flex_row()
+                .gap(px(CONTENT_GAP))
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .w(px(SIDEBAR_WIDTH))
+                        .h_full()
+                        .rounded_3xl()
+                        .bg(OVERLAY)
+                        .on_press(move || left_cb()),
+                )
+                .child(
+                    view()
+                        .flex_1()
+                        .h_full()
+                        .rounded_3xl()
+                        .bg(OVERLAY)
+                        .on_press(move || right_cb()),
+                ),
+        )
+        .child(
+            view()
+                .absolute()
+                .top(px(titlebar::TITLE_CONTROLS_TOP - mask_bleed))
+                .right(px(titlebar::TITLE_CONTROLS_RIGHT - mask_bleed))
+                .w(px(titlebar::TITLE_CONTROLS_WIDTH + mask_bleed * 2.0))
+                .h(px(titlebar::TITLE_CONTROLS_HEIGHT + mask_bleed * 2.0))
+                .rounded_2xl()
+                .bg(OVERLAY)
+                .on_press(move || title_cb()),
+        )
+}
+
+/// 全窗遮罩：引导等非主界面阶段直接铺满窗口。
+fn modal_full_backdrop(callback: &Rc<dyn Fn()>) -> View {
+    let cb = callback.clone();
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .bg(OVERLAY)
+        .on_press(move || cb())
+}
+
 fn modal_backdrop(
     ctx: &UiCtx,
     label: &'static str,
@@ -192,51 +261,15 @@ fn modal_backdrop(
     on_backdrop: impl Fn() + 'static,
 ) -> impl IntoElement {
     let callback: Rc<dyn Fn()> = Rc::new(on_backdrop);
-    // 遮罩按实际渲染的独立面板形状裁剪：左导航与右内容各自圆角，不覆盖透明外边距与圆角外区域。
     let backdrop = if ctx.phase.get() == UiPhase::Main {
-        let left_cb = callback.clone();
-        let right_cb = callback.clone();
-        view()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .right(px(0.0))
-            .bottom(px(0.0))
-            .p(px(SHELL_PADDING))
-            .flex()
-            .flex_row()
-            .gap(px(CONTENT_GAP))
-            .pointer_events(PointerEvents::BoxNone)
-            .child(
-                view()
-                    .w(px(SIDEBAR_WIDTH))
-                    .h_full()
-                    .rounded_3xl()
-                    .bg(OVERLAY)
-                    .on_press(move || left_cb()),
-            )
-            .child(
-                view()
-                    .flex_1()
-                    .h_full()
-                    .rounded_3xl()
-                    .bg(OVERLAY)
-                    .on_press(move || right_cb()),
-            )
+        modal_main_backdrop(&callback)
     } else {
-        let cb = callback.clone();
-        view()
-            .absolute()
-            .top(px(0.0))
-            .left(px(0.0))
-            .right(px(0.0))
-            .bottom(px(0.0))
-            .bg(OVERLAY)
-            .on_press(move || cb())
+        modal_full_backdrop(&callback)
     };
     let cancel_cb = callback.clone();
     dialog()
         .label(label)
+        .animation(ModalAnimation::None)
         .close_on_escape(false)
         .on_cancel(move || cancel_cb())
         .absolute()
