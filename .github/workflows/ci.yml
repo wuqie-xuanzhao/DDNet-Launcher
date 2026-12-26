@@ -16,6 +16,10 @@ jobs:
     name: Check
     runs-on: windows-latest
 
+    # 关闭测试构建调试信息，缩短 Windows 冷缓存编译与链接时间。
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
