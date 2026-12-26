@@ -318,7 +318,7 @@ pub(crate) fn badge(
 /// 分段控制项：标签、是否选中、点击回调。
 pub(crate) type SegmentedItem = (&'static str, bool, Box<dyn Fn()>);
 
-/// 分段轨道控制：等宽选项 + 主强调滑块指示器，切换时平滑滑动。
+/// 分段轨道控制：等宽选项 + 抬升滑块指示器，切换时平滑滑动。
 pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
     let count = items.len().max(1);
     let active_index = items.iter().position(|item| item.1).unwrap_or(0);
@@ -337,7 +337,7 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
                 .justify_center()
                 .h_full()
                 .rounded_full()
-                .text_color(if active { INK } else { TEXT_SOFT })
+                .text_color(if active { TEXT } else { TEXT_SOFT })
                 .text_size(px(12.5))
                 .font_family(FONT_BODY)
                 .font_weight(if active {
@@ -363,7 +363,7 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
         .h(px(42.0))
         .flex_shrink_0()
         .rounded_full()
-        .bg(BG_DEEP)
+        .bg(INPUT_BG)
         .border(px(BORDER_WIDTH))
         .border_color(BORDER)
         .child(
@@ -374,7 +374,8 @@ pub(crate) fn segmented_control(width: f32, items: Vec<SegmentedItem>) -> View {
                 .w(px(item_width))
                 .h(px(34.0))
                 .rounded_full()
-                .bg(ACCENT)
+                .bg(SEGMENT_THUMB)
+                .shadow_sm()
                 .translate_x(px(active_index as f32 * item_width))
                 .transition_transform()
                 .duration(MOTION_BASE)

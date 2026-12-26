@@ -18,10 +18,12 @@ const fn adaptive_opaque(light: u32, dark: u32) -> AdaptiveColor {
     }
 }
 
-/// 更深一层的背景（进度槽、分段轨道）。
+/// 更深一层的背景（进度槽、开关底轨）。
 pub(crate) const BG_DEEP: AdaptiveColor = adaptive_opaque(0xeef0f3, 0x15171b);
 /// 输入框与搜索框背景：半透明叠层，避免深色主题下出现纯黑块。
 pub(crate) const INPUT_BG: AdaptiveColor = adaptive(0xeef0f3a6, 0x3a3f48a6);
+/// 分段控件选中滑块：浅色抬升白底，深色抬升灰底，避免黑白反相。
+pub(crate) const SEGMENT_THUMB: AdaptiveColor = adaptive_opaque(0xffffff, 0x4a505a);
 /// 面板表面基色（实际不透明度由外观设置动态合成）。
 pub(crate) const SURFACE_BASE: AdaptiveColor = adaptive_opaque(0xf5f6f8, 0x2a2d34);
 /// 完全透明色（用于与面板背景融为一体的未选中项）。
@@ -39,7 +41,7 @@ pub(crate) const TEXT: AdaptiveColor = adaptive_opaque(0x1a1a1c, 0xf4f4f6);
 /// 次级文字色。
 pub(crate) const TEXT_SOFT: AdaptiveColor = adaptive_opaque(0x3f424a, 0xd2d3d8);
 /// 弱化文字色。
-pub(crate) const MUTED: AdaptiveColor = adaptive_opaque(0x6b6e77, 0x8c8e96);
+pub(crate) const MUTED: AdaptiveColor = adaptive_opaque(0x5f626b, 0xa8aab4);
 /// 主强调色（浅色用深墨色，深色用近白；主按钮、选中项、进度、开关与运行状态）。
 pub(crate) const ACCENT: AdaptiveColor = adaptive_opaque(0x1a1a1c, 0xe9e9ec);
 /// 主强调色悬停态。
