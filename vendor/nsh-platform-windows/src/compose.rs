@@ -187,14 +187,9 @@ pub fn set_window_scale(hwnd: isize, scale: f32) {
         if let Some((_, root, device, transform)) = roots.borrow().get(&(hwnd.0 as isize)) {
             // SAFETY: root、device 与 transform 来自同一线程创建的 DirectComposition 设备。
             if unsafe { transform.SetMatrix(&matrix) }.is_ok() {
-                let target = BASE_VISUALS.with(|bases| {
-                    bases
-                        .borrow()
-                        .get(&(hwnd.0 as isize))
-                        .map(|(_, visual)| visual.clone())
-                });
-                let visual = target.as_ref().unwrap_or(root);
-                let _ = unsafe { visual.SetTransform(transform) };
+                // 缩放根视觉而不是只缩放 base 交换链：弹窗遮罩位于独立合成层，
+                // 只缩放 base 会让遮罩在退出/收起时停在原尺寸并向右偏移。
+                let _ = unsafe { root.SetTransform(transform) };
                 let _ = unsafe { device.Commit() };
             }
         }

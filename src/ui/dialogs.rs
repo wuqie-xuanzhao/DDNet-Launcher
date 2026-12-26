@@ -269,7 +269,8 @@ fn modal_backdrop(
     let cancel_cb = callback.clone();
     dialog()
         .label(label)
-        .animation(ModalAnimation::None)
+        // 使用原地淡入/淡出替代 nsh 默认 Slide：保留退出动画，同时不让遮罩整体向下滑动。
+        .animation(ModalAnimation::Fade)
         .close_on_escape(false)
         .on_cancel(move || cancel_cb())
         .absolute()
