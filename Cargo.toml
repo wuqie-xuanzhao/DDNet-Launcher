@@ -40,7 +40,7 @@ reqwest = { version = "0.13.5", features = ["stream", "json"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = { workspace = true }
-dirs = "6.0.0"
+dirs = "7.0.0"
 sha2 = "0.10.9"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 time = { version = "0.3.55", features = ["formatting", "local-offset"] }
