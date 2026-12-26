@@ -52,9 +52,6 @@ pub(crate) fn panel_drag_region() -> View {
 
 /// 渲染悬浮在内容面板右上角的窗口控制组：浅深色切换、最小化、关闭。
 pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
-    let ctx_close = ctx.clone();
-    let ctx_fatal = ctx.clone();
-    let ctx_min = ctx.clone();
     view()
         .absolute()
         .top(px(0.0))
@@ -62,73 +59,85 @@ pub(crate) fn title_bar_view(ctx: &UiCtx) -> View {
         .right(px(0.0))
         .z_index(130)
         .pointer_events(PointerEvents::BoxNone)
+        .child(window_controls(ctx))
+}
+
+/// 右上角窗口控制胶囊本体；弹窗打开时隐藏并由弹窗遮罩拦截指针。
+fn window_controls(ctx: &UiCtx) -> View {
+    let ctx_close = ctx.clone();
+    let ctx_fatal = ctx.clone();
+    let ctx_min = ctx.clone();
+    let ctx_controls = ctx.clone();
+    view()
+        .absolute()
+        .top(px(TITLE_CONTROLS_TOP))
+        .right(px(TITLE_CONTROLS_RIGHT))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(TITLE_CONTROLS_GAP))
+        .p(px(TITLE_CONTROLS_PADDING))
+        .rounded_2xl()
+        .bg(TITLEBAR_BG)
+        .border(px(BORDER_WIDTH))
+        .border_color(BORDER)
+        .shadow_lg()
+        .window_drag(false)
+        .opacity(move || {
+            if ctx_controls.modal_open() {
+                0.0_f32
+            } else {
+                1.0_f32
+            }
+        })
+        .child(theme_toggle_button(ctx))
         .child(
-            view()
-                .absolute()
-                .top(px(TITLE_CONTROLS_TOP))
-                .right(px(TITLE_CONTROLS_RIGHT))
+            button()
+                .accessibility_label("最小化")
+                .on_press(move || ctx_min.minimize_with_animation())
                 .flex()
-                .flex_row()
                 .items_center()
-                .gap(px(TITLE_CONTROLS_GAP))
-                .p(px(TITLE_CONTROLS_PADDING))
-                .rounded_2xl()
-                .bg(TITLEBAR_BG)
-                .border(px(BORDER_WIDTH))
-                .border_color(BORDER)
-                .shadow_lg()
-                .window_drag(false)
-                .child(theme_toggle_button(ctx))
-                .child(
-                    button()
-                        .accessibility_label("最小化")
-                        .on_press(move || {
-                            ctx_min.minimize_with_animation();
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(TITLE_CONTROL_WIDTH))
-                        .h(px(TITLE_CONTROL_HEIGHT))
-                        .rounded_xl()
-                        .hover(|s| s.bg(TINT_12))
-                        .focus_visible(|s| {
-                            s.outline(px(FOCUS_RING_WIDTH))
-                                .outline_color(ACCENT)
-                                .outline_offset(px(2.0))
-                        })
-                        .transition_colors()
-                        .duration(MOTION_FAST)
-                        .ease_out()
-                        .child(icon(Icon::Minimize, TITLE_CONTROL_ICON, TEXT_SOFT)),
-                )
-                .child(
-                    button()
-                        .accessibility_label("关闭窗口")
-                        .on_press(move || {
-                            if ctx_fatal.phase.get_untracked() == super::state::UiPhase::Fatal {
-                                ctx_fatal.quit_with_animation();
-                            } else {
-                                ctx_close.request_close();
-                            }
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(TITLE_CONTROL_WIDTH))
-                        .h(px(TITLE_CONTROL_HEIGHT))
-                        .rounded_xl()
-                        .hover(|s| s.bg(RED_TINT))
-                        .focus_visible(|s| {
-                            s.outline(px(FOCUS_RING_WIDTH))
-                                .outline_color(ACCENT)
-                                .outline_offset(px(2.0))
-                        })
-                        .transition_colors()
-                        .duration(MOTION_FAST)
-                        .ease_out()
-                        .child(icon(Icon::Close, TITLE_CONTROL_ICON, TEXT_SOFT)),
-                ),
+                .justify_center()
+                .w(px(TITLE_CONTROL_WIDTH))
+                .h(px(TITLE_CONTROL_HEIGHT))
+                .rounded_xl()
+                .hover(|s| s.bg(TINT_12))
+                .focus_visible(|s| {
+                    s.outline(px(FOCUS_RING_WIDTH))
+                        .outline_color(ACCENT)
+                        .outline_offset(px(2.0))
+                })
+                .transition_colors()
+                .duration(MOTION_FAST)
+                .ease_out()
+                .child(icon(Icon::Minimize, TITLE_CONTROL_ICON, TEXT_SOFT)),
+        )
+        .child(
+            button()
+                .accessibility_label("关闭窗口")
+                .on_press(move || {
+                    if ctx_fatal.phase.get_untracked() == super::state::UiPhase::Fatal {
+                        ctx_fatal.quit_with_animation();
+                    } else {
+                        ctx_close.request_close();
+                    }
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(TITLE_CONTROL_WIDTH))
+                .h(px(TITLE_CONTROL_HEIGHT))
+                .rounded_xl()
+                .hover(|s| s.bg(RED_TINT))
+                .focus_visible(|s| {
+                    s.outline(px(FOCUS_RING_WIDTH))
+                        .outline_color(ACCENT)
+                        .outline_offset(px(2.0))
+                })
+                .transition_colors()
+                .duration(MOTION_FAST)
+                .ease_out()
+                .child(icon(Icon::Close, TITLE_CONTROL_ICON, TEXT_SOFT)),
         )
 }
 

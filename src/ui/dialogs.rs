@@ -229,6 +229,7 @@ fn modal_main_backdrop(callback: &Rc<dyn Fn()>) -> View {
                 ),
         )
         .child(
+            // 只拦截指针；窗口控制胶囊在弹窗打开时自行隐藏，避免再叠一层 OVERLAY 变成纯黑块。
             view()
                 .absolute()
                 .top(px(titlebar::TITLE_CONTROLS_TOP - mask_bleed))
@@ -236,7 +237,6 @@ fn modal_main_backdrop(callback: &Rc<dyn Fn()>) -> View {
                 .w(px(titlebar::TITLE_CONTROLS_WIDTH + mask_bleed * 2.0))
                 .h(px(titlebar::TITLE_CONTROLS_HEIGHT + mask_bleed * 2.0))
                 .rounded_2xl()
-                .bg(OVERLAY)
                 .on_press(move || title_cb()),
         )
 }

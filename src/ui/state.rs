@@ -952,6 +952,19 @@ impl UiCtx {
         });
     }
 
+    /// 当前是否有任意全局弹窗处于打开状态。
+    pub(crate) fn modal_open(&self) -> bool {
+        self.show_instance_picker.get()
+            || self.show_add_dialog.get()
+            || self.rename_target.get().is_some()
+            || self.launch_profile_target.get().is_some()
+            || self.confirm_remove.get().is_some()
+            || self.confirm_rollback.get().is_some()
+            || self.confirm_restore_backup.get().is_some()
+            || self.confirm_delete_backup.get().is_some()
+            || self.close_confirm.get()
+    }
+
     /// 点击标题栏关闭按钮时按设置处理。
     pub fn request_close(&self) {
         if self.phase.get_untracked() != UiPhase::Main {
