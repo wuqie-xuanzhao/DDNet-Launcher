@@ -93,7 +93,17 @@ fn recovery_message(cache_state: DownloadCacheState, permanent_install_failure: 
 /// 计算输入字节的 SHA-256 小写十六进制摘要。
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
-    format!("{digest:x}")
+    lower_hex(&digest)
+}
+
+fn lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    out
 }
 
 /// SHA-256 流式读取的缓冲区大小（review issue #14：verify_downloaded_file 和
@@ -148,7 +158,7 @@ pub fn compute_file_sha256_hex_with_progress(
         sink.emit(bytes_read_total, total);
     }
     let digest = hasher.finalize();
-    Ok(format!("{digest:x}"))
+    Ok(lower_hex(&digest))
 }
 
 /// 校验已下载文件的字节数和 SHA-256 摘要，使用流式读取避免全量加载到内存。
