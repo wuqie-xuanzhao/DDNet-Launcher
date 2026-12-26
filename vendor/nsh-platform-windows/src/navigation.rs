@@ -280,8 +280,8 @@ fn record(surface: &Surface, view: &NshView, rasterize: bool) -> Option<Picture>
     let dark = crate::system::dark(surface);
     let params = crate::text::rendering_params(hwnd, scale);
     let dc = &gfx.dc;
-    // Draws the subtree on `dc`'s current target, under `transform`.
-    let draw = |transform: &Matrix3x2, clear: bool| -> bool {
+    // Draws the subtree on `dc`'s current target, translated by `offset`.
+    let draw = |offset: (f32, f32), clear: bool| -> bool {
         // SAFETY: COM calls on the live context, between `BeginDraw` and
         // `EndDraw` (below).
         unsafe {
@@ -291,15 +291,16 @@ fn record(surface: &Surface, view: &NshView, rasterize: bool) -> Option<Picture>
             if clear {
                 dc.Clear(None);
             }
-            dc.SetTransform(transform);
+            dc.SetTransform(&Matrix3x2::identity());
         }
+        let parent = Mat4::IDENTITY.translate(offset.0, offset.1);
         let drawn = match DrawCx::new(&gfx, scale, dark, surface.now()) {
             Ok(mut cx) => {
                 cx.offscreen = true;
                 // As it shows when settled: a transition's fade is not
                 // part of it.
                 let fade = std::mem::replace(&mut view.state_mut().fade, 1.0);
-                crate::render::draw_view(&mut cx, view, Mat4::new(), Mat4::new());
+                crate::render::draw_view(&mut cx, view, parent, Mat4::new());
                 view.state_mut().fade = fade;
                 true
             }
@@ -315,7 +316,7 @@ fn record(surface: &Surface, view: &NshView, rasterize: bool) -> Option<Picture>
         let list: ID2D1CommandList = dc.CreateCommandList().ok()?;
         let previous = dc.GetTarget().ok();
         dc.SetTarget(&list);
-        let drawn = draw(&Matrix3x2::identity(), false);
+        let drawn = draw((0.0, 0.0), false);
         dc.SetTarget(None);
         let closed = drawn && list.Close().is_ok();
         let raster = if closed && rasterize {
@@ -349,7 +350,7 @@ unsafe fn raster(
     gfx: &crate::gfx::Gfx,
     list: &ID2D1CommandList,
     scale: f32,
-    draw: &dyn Fn(&Matrix3x2, bool) -> bool,
+    draw: &dyn Fn((f32, f32), bool) -> bool,
 ) -> Option<Raster> {
     let dc = &gfx.dc;
     // SAFETY: as the caller's; a closed command list of this device.
@@ -394,8 +395,7 @@ unsafe fn raster(
             X: x0 / scale,
             Y: y0 / scale,
         };
-        let shift = Matrix3x2::translation(-origin.X, -origin.Y);
-        draw(&shift, true).then_some(Raster {
+        draw((-origin.X, -origin.Y), true).then_some(Raster {
             bitmap,
             origin,
             scale,
