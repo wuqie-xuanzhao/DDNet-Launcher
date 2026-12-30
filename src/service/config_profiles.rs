@@ -780,12 +780,9 @@ fn write_profile_zip(
             .map_err(|error| ManagerError::Internal(format!("写入配置导出文件失败：{error}")))?;
         zip.write_all(bytes)
             .map_err(|error| ManagerError::Internal(format!("写入配置导出文件失败：{error}")))?;
-    }
     zip.finish()
         .map_err(|error| ManagerError::Internal(format!("完成配置导出失败：{error}")))?;
     Ok(())
-}
-
 type ImportedProfileBundle = (ConfigProfile, Vec<(String, Vec<u8>)>);
 
 fn read_profile_zip(archive_path: &Path) -> Result<ImportedProfileBundle, ManagerError> {
