@@ -2,7 +2,9 @@
 
 mod config_confirm;
 mod instance_picker;
+mod launch_options;
 mod storage;
+use launch_options::launch_options_dialog;
 
 use super::backend_bridge::BackendRequest;
 use super::icons::{icon, Icon};

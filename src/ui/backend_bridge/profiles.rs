@@ -163,7 +163,7 @@ pub(super) fn dispatch_profile_request(
             let out = out.clone();
             runtime.spawn_blocking(move || {
                 let result = backend
-                    .restore_config_backup(&client_id, &backup_id)
+                    .restore_config_backup_with_options(&client_id, &backup_id, allow_machine_local)
                     .map(|()| "已恢复配置备份，并自动备份恢复前配置。".to_string())
                     .map_err(|error| error_text(&error));
                 send_profile_operation(&backend, &out, result);

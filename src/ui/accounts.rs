@@ -159,9 +159,7 @@ fn profile_client_options(ctx: &UiCtx) -> Vec<ProfileClientOption> {
             .iter()
             .any(|profile| profile.client_id == client_id)
     };
-    let ddnet_family_installed = ["ddnet", "qmclient", "taterclient"]
-        .iter()
-        .any(|id| installed(id));
+    let ddnet_family_installed = ["ddnet", "taterclient"].iter().any(|id| installed(id));
     let mut options = Vec::new();
     if ddnet_family_installed || has_profiles("ddnet") {
         options.push(ProfileClientOption {
@@ -677,9 +675,7 @@ fn detail_action_buttons(ctx: &UiCtx, profile: &ConfigProfile) -> AnyElement {
         let name = profile.display_name.clone();
         let has_machine_local = profile_has_machine_local(profile);
         row = row.child(btn_primary(text("切换到此配置"), move || {
-            ctx_apply.request(BackendRequest::ApplyConfigProfile {
-                profile_id: id.clone(),
-            });
+            request_apply_config(&ctx_apply, id.clone(), name.clone(), has_machine_local);
         }));
     } else {
         row = row.child(badge("当前生效", GREEN, GREEN_TINT));
@@ -703,9 +699,12 @@ fn detail_action_buttons(ctx: &UiCtx, profile: &ConfigProfile) -> AnyElement {
     let name_export = profile.display_name.clone();
     let sensitive = profile_contains_sensitive(profile);
     row = row.child(btn_quiet(text("导出"), move || {
-        ctx_export.request(BackendRequest::ExportConfigProfile {
-            profile_id: id_export.clone(),
-        });
+        request_export_config(
+            &ctx_export,
+            id_export.clone(),
+            name_export.clone(),
+            sensitive,
+        );
     }));
     if !profile.is_active {
         let ctx_delete = ctx.clone();
@@ -793,6 +792,116 @@ fn backup_section(
 
 fn short_time(value: &str) -> String {
     value.replace('T', " ").chars().take(19).collect::<String>()
+}
+
+fn profile_has_machine_local(profile: &ConfigProfile) -> bool {
+    profile
+        .file_entries
+        .iter()
+        .any(|entry| entry.category == ConfigProfileFileCategory::MachineLocal)
+        || profile
+            .files
+            .iter()
+            .any(|path| path.ends_with("voice_machine_id.txt"))
+}
+
+fn profile_contains_sensitive(profile: &ConfigProfile) -> bool {
+    profile.client_id == "qmclient"
+        || profile.file_entries.iter().any(|entry| {
+            matches!(
+                entry.category,
+                ConfigProfileFileCategory::Credential
+                    | ConfigProfileFileCategory::MachineLocal
+                    | ConfigProfileFileCategory::Content
+            )
+        })
+}
+
+fn credential_summary(profile: &ConfigProfile) -> String {
+    if profile.client_id != "qmclient" {
+        return "凭据：该客户端不收集凭据文件".to_string();
+    }
+    let credentials = profile
+        .file_entries
+        .iter()
+        .filter(|entry| entry.category == ConfigProfileFileCategory::Credential)
+        .count();
+    let machine_local = profile
+        .file_entries
+        .iter()
+        .filter(|entry| entry.category == ConfigProfileFileCategory::MachineLocal)
+        .count();
+    let content = profile
+        .file_entries
+        .iter()
+        .filter(|entry| entry.category == ConfigProfileFileCategory::Content)
+        .count();
+    format!(
+        "凭据：{}；机器本地：{}；配置包：{}（不展示文件内容）",
+        if credentials > 0 {
+            format!("已包含 {credentials} 项")
+        } else {
+            "未包含".to_string()
+        },
+        if machine_local > 0 {
+            format!("已包含 {machine_local} 项")
+        } else {
+            "未包含".to_string()
+        },
+        content
+    )
+}
+
+fn request_apply_config(
+    ctx: &UiCtx,
+    profile_id: String,
+    display_name: String,
+    has_machine_local: bool,
+) {
+    if has_machine_local {
+        ctx.config_confirm
+            .set(Some(ConfigConfirm::ApplyMachineLocal {
+                profile_id,
+                display_name,
+            }));
+    } else {
+        ctx.request(BackendRequest::ApplyConfigProfile {
+            profile_id,
+            allow_machine_local: false,
+        });
+    }
+}
+
+fn request_export_config(ctx: &UiCtx, profile_id: String, display_name: String, sensitive: bool) {
+    if sensitive {
+        ctx.config_confirm.set(Some(ConfigConfirm::Export {
+            profile_id,
+            display_name,
+        }));
+    } else {
+        ctx.request(BackendRequest::ExportConfigProfile { profile_id });
+    }
+}
+
+fn request_restore_config(
+    ctx: &UiCtx,
+    client_id: String,
+    backup_id: String,
+    has_machine_local: bool,
+) {
+    if has_machine_local {
+        ctx.config_confirm
+            .set(Some(ConfigConfirm::RestoreMachineLocal {
+                client_id,
+                backup_id,
+            }));
+    } else {
+        ctx.request(BackendRequest::RestoreConfigBackup {
+            client_id,
+            backup_id,
+            allow_machine_local: false,
+        });
+    }
 }
 
 fn accounts_empty(ctx: &UiCtx) -> View {

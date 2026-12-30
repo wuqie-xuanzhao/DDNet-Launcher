@@ -13,10 +13,12 @@ use nsh_core::prelude::*;
 mod labels;
 mod layout;
 mod official;
+mod policy;
 use labels::{
     cache_state_label, channel_label, job_status_badge, notice_box, reason_label, source_label,
     status_steps,
 };
+use policy::update_policy_panel;
 
 /// 更新与下载页面。
 pub(crate) fn updates_page(ctx: &UiCtx) -> View {

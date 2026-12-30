@@ -395,7 +395,61 @@ fn maybe_auto_check_update(ctx: &UiCtx) {
     if !snapshot.settings.auto_check_updates {
         return;
     }
-    let Some(client) = snapshot.default_client else {
+    let default_id = snapshot
+        .default_client
+        .as_ref()
+        .map(|client| client.id.clone());
+    let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    if let Some(id) = default_id {
+        if snapshot.clients.iter().any(|client| {
+            client.id == id
+                && client.manager_owned
+                && client.auto_update_policy.check == crate::models::UpdateCheckPolicy::OnStartup
+        }) {
+            queue.push_back(id);
+        }
+    }
+    for client in &snapshot.clients {
+        if client.manager_owned
+            && client.auto_update_policy.check == crate::models::UpdateCheckPolicy::OnStartup
+            && !queue.contains(&client.id)
+        {
+            queue.push_back(client.id.clone());
+        }
+    }
+    STARTUP_CHECK_QUEUE.with(|slot| *slot.borrow_mut() = queue);
+    advance_startup_checks(ctx);
+}
+
+/// 启动后逐个检查剩余 `OnStartup` 实例；由更新检查完成事件推进。
+pub(crate) fn advance_startup_checks(ctx: &UiCtx) {
+    if !ctx.snapshot.get_untracked().settings.auto_check_updates {
+        STARTUP_CHECK_QUEUE.with(|slot| slot.borrow_mut().clear());
+        return;
+    }
+    if ctx.update_checking.get_untracked() || ctx.pending_update_target.get_untracked().is_some() {
+        return;
+    }
+    loop {
+        let next = STARTUP_CHECK_QUEUE.with(|slot| slot.borrow_mut().pop_front());
+        let Some(id) = next else {
+            return;
+        };
+        let snapshot = ctx.snapshot.get_untracked();
+        if let Some(client) = snapshot.clients.into_iter().find(|client| client.id == id) {
+            start_auto_check_update(ctx, &client, "stable");
+            return;
+        }
+    }
+}
+
+/// 进入更新页时对“定时检查”策略的所选客户端补一次检查。
+pub(crate) fn maybe_auto_check_scheduled_update(ctx: &UiCtx) {
+    let snapshot = ctx.snapshot.get_untracked();
+    if !snapshot.settings.auto_check_updates
+        || ctx.update_checking.get_untracked()
+        || ctx.update_result.get_untracked().is_some()
+    {
         return;
     }
     let Some(client) = ctx.selected_updates_client() else {

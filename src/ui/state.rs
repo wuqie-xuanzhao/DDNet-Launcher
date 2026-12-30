@@ -16,11 +16,14 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
+mod active;
 mod drop;
+mod launch_options;
 mod motion;
 mod official;
 mod playtime;
 mod settings_draft;
+pub(crate) use active::{quit_active_app, register_active_ctx, show_active_window};
 mod storage;
 pub(crate) use official::{OfficialProgressUi, OfficialReleasesResult};
 pub(crate) use settings_draft::SettingsDraft;
@@ -35,36 +38,6 @@ pub(crate) enum UiPhase {
     Main,
     /// 后端初始化失败。
     Fatal,
-}
-
-thread_local! {
-    /// 当前 UI 线程的活动上下文，供托盘退出等无 ctx 入口播放出场动画。
-    static ACTIVE_CTX: RefCell<Option<UiCtx>> = const { RefCell::new(None) };
-}
-
-/// 注册当前 UI 上下文，供托盘等入口触发退出动画。
-pub(crate) fn register_active_ctx(ctx: UiCtx) {
-    ACTIVE_CTX.with(|slot| *slot.borrow_mut() = Some(ctx));
-}
-
-/// 播放退出动画后退出应用；没有活动上下文时直接退出。
-pub(crate) fn quit_active_app() {
-    let ctx = ACTIVE_CTX.with(|slot| slot.borrow().clone());
-    if let Some(ctx) = ctx {
-        ctx.quit_with_animation();
-    } else {
-        super::window_ops::quit_app();
-    }
-}
-
-/// 从托盘或任务栏恢复主窗口；隐藏/最小化时播放展开动画。
-pub(crate) fn show_active_window() {
-    let ctx = ACTIVE_CTX.with(|slot| slot.borrow().clone());
-    if let Some(ctx) = ctx {
-        ctx.restore_window();
-    } else {
-        super::window_ops::show_main_window();
-    }
 }
 
 /// 主界面页面。
@@ -181,20 +154,8 @@ pub(crate) struct DiskUi {
     pub mount_point: String,
 }
 
-/// 启动器自更新结果视图模型。
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct AppUpdateUi {
-    /// 当前版本。
-    pub current_version: String,
-    /// 最新版本。
-    pub latest_version: String,
-    /// 是否有更新。
-    pub has_update: bool,
-    /// 发布页地址。
-    pub release_url: String,
-    /// 更新说明。
-    pub release_notes: Option<String>,
-}
+mod app_update;
+pub(crate) use app_update::AppUpdateUi;
 
 /// Locate 页分页。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

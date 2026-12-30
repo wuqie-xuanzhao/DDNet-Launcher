@@ -2,6 +2,7 @@
 
 use super::backend_bridge::{BackendEvent, BackendRequest, UpsertClientTarget};
 use super::state::{AppUpdateUi, DiskUi, OfficialProgressUi, PrepareUi, ToastTone, UiCtx, UiPhase};
+use crate::models::{StartUpdateDownloadRequest, UpdateDownloadPolicy, UpdateInstallPolicy};
 use crate::service::events::AppEvent;
 use crate::service::StorageOutcome;
 use nsh_core::prelude::{set_color_scheme, Appearance};
@@ -243,14 +244,36 @@ impl UiCtx {
                     return;
                 }
                 match &mapped {
+                    Ok(check) if check.phase == AppUpdatePhase::RestartPending => {
+                        self.notify(
+                            ToastTone::Info,
+                            "更新已就绪，正在退出并应用，随后会自动重启。".to_string(),
+                        );
+                    }
+                    Ok(check) if check.phase == AppUpdatePhase::Ready && check.has_update => {
+                        self.notify(
+                            ToastTone::Success,
+                            format!(
+                                "启动器 {} 已下载并校验，点击“安装并重启”应用。",
+                                check.latest_version
+                            ),
+                        );
+                    }
+                    Ok(check) if check.phase == AppUpdatePhase::Failed => {
+                        self.notify(
+                            ToastTone::Error,
+                            format!(
+                                "上次启动器更新失败：{}",
+                                check.error.as_deref().unwrap_or("未知错误")
+                            ),
+                        );
+                    }
                     Ok(check) if check.has_update => self.notify(
                         ToastTone::Info,
                         format!("启动器有新版本 {}。", check.latest_version),
                     ),
                     Ok(_) => self.notify(ToastTone::Success, "启动器已是最新版本。".to_string()),
-                    Err(error) => {
-                        self.notify(ToastTone::Error, format!("检查启动器更新失败：{error}"))
-                    }
+                    Err(error) => self.notify(ToastTone::Error, format!("启动器更新失败：{error}")),
                 }
                 let restart = matches!(
                     &mapped,
@@ -556,28 +579,128 @@ impl UiCtx {
             }
             AppEvent::ClientExited {
                 client_installation_id,
-            } => {
-                self.refresh();
-                let settings = self.snapshot.get_untracked().settings;
-                if settings.exit_game_show_launcher {
-                    self.restore_window();
-                }
-                let name = client_installation_id
-                    .as_deref()
-                    .and_then(|id| {
-                        self.snapshot
-                            .get_untracked()
-                            .clients
-                            .into_iter()
-                            .find(|client| client.id == id)
-                    })
-                    .map(|client| client.display_name)
-                    .unwrap_or_else(|| "游戏".to_string());
-                self.notify(ToastTone::Info, format!("{name} 已退出。"));
-            }
+            } => self.handle_client_exited(client_installation_id),
             AppEvent::PlaytimeChanged => {
                 self.refresh();
             }
         }
+    }
+
+    fn handle_download_completed(&self, job: crate::models::DownloadJob) {
+        if !self.accept_job_event(&job.id) {
+            return;
+        }
+        self.verify_progress.set(None);
+        let job_id = job.id.clone();
+        let client_id = job.client_installation_id.clone();
+        let auto_install = self
+            .snapshot
+            .get_untracked()
+            .clients
+            .into_iter()
+            .find(|client| client.id == client_id)
+            .is_some_and(|client| {
+                client.manager_owned
+                    && client.auto_update_policy.install == UpdateInstallPolicy::Silent
+            });
+        self.download.set(Some(job));
+        // 刷新快照，确保退出时 OnExit 策略能读取到刚校验完成的恢复任务。
+        self.refresh();
+        if auto_install {
+            self.notify(
+                ToastTone::Success,
+                "下载与校验完成，正在按策略自动安装更新。".to_string(),
+            );
+            self.request_install_update(&job_id);
+        } else {
+            self.notify(
+                ToastTone::Success,
+                "下载与校验完成，可以安装更新。".to_string(),
+            );
+        }
+    }
+
+    fn handle_download_failed(&self, job: crate::models::DownloadJob) {
+        if !self.accept_job_event(&job.id) {
+            return;
+        }
+        self.verify_progress.set(None);
+        let canceled = job.status == crate::models::DownloadJobStatus::Canceled;
+        let message = if canceled {
+            "已取消下载，临时文件已清理。".to_string()
+        } else {
+            format!(
+                "下载失败：{}",
+                job.error.as_deref().unwrap_or("未知网络错误")
+            )
+        };
+        self.download.set(Some(job));
+        self.notify(
+            if canceled {
+                ToastTone::Info
+            } else {
+                ToastTone::Error
+            },
+            message,
+        );
+    }
+
+    fn handle_client_exited(&self, client_installation_id: Option<String>) {
+        let exited_client = client_installation_id.as_deref().and_then(|id| {
+            self.snapshot
+                .get_untracked()
+                .clients
+                .into_iter()
+                .find(|client| client.id == id)
+        });
+        self.refresh();
+        let settings = self.snapshot.get_untracked().settings;
+        if settings.exit_game_show_launcher {
+            self.restore_window();
+        }
+        let name = exited_client
+            .as_ref()
+            .map(|client| client.display_name.clone())
+            .unwrap_or_else(|| "游戏".to_string());
+        self.notify(ToastTone::Info, format!("{name} 已退出。"));
+        let install_on_exit = exited_client.as_ref().is_some_and(|client| {
+            client.manager_owned && client.auto_update_policy.install == UpdateInstallPolicy::OnExit
+        });
+        if !install_on_exit {
+            return;
+        }
+        let current_version = exited_client
+            .as_ref()
+            .and_then(|client| client.version.clone());
+        let Some(recovery) = client_installation_id.as_deref().and_then(|id| {
+            let mut best: Option<crate::models::DownloadJobRecovery> = None;
+            for recovery in self.snapshot.get_untracked().recoveries {
+                if !recovery.can_install || recovery.job.client_installation_id != id {
+                    continue;
+                }
+                if current_version.as_deref().is_some_and(|current| {
+                    !crate::version::is_update_needed(Some(current), &recovery.job.version)
+                }) {
+                    continue;
+                }
+                let is_newer = best.as_ref().is_none_or(|existing| {
+                    crate::version::is_update_needed(
+                        Some(&existing.job.version),
+                        &recovery.job.version,
+                    )
+                });
+                if is_newer {
+                    best = Some(recovery);
+                }
+            }
+            best
+        }) else {
+            return;
+        };
+        self.notify(
+            ToastTone::Info,
+            "客户端已退出，正在按策略安装待更新版本。".to_string(),
+        );
+        self.request_install_recovery(&recovery.job);
     }
 }
