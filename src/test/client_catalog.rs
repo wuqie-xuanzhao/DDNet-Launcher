@@ -85,6 +85,51 @@ fn third_party_entry_is_fallback_slot() {
 }
 
 #[test]
+fn qmclient_catalog_declares_preview_channel_and_platform_assets() {
+    use crate::client_catalog::UpdateSourceDescriptor;
+
+    let qmclient = catalog_entry_by_id("qmclient").expect("qmclient catalog entry 应存在");
+    let UpdateSourceDescriptor::GithubRelease {
+        windows_assets,
+        windows_arm64_assets,
+        macos_assets,
+        linux_assets,
+        supports_preview,
+        ..
+    } = qmclient.update_source
+    else {
+        panic!("qmclient 应使用 GitHub Release 更新源");
+    };
+    assert!(supports_preview);
+    assert_eq!(
+        windows_assets,
+        &[
+            "QmClient-windows.7z",
+            "QmClient-windows.zip",
+            "QmClient-Setup.exe"
+        ]
+    );
+    assert_eq!(windows_arm64_assets, &["QmClient-Setup-arm64.exe"]);
+    assert_eq!(macos_assets, &["QmClient-macOS.dmg"]);
+    assert_eq!(
+        linux_assets,
+        &["QmClient-ubuntu-24.04.tar.xz", "QmClient-ubuntu.tar.xz"]
+    );
+
+    let taterclient = catalog_entry_by_id("taterclient").expect("taterclient catalog entry 应存在");
+    let UpdateSourceDescriptor::GithubRelease {
+        windows_arm64_assets,
+        supports_preview,
+        ..
+    } = taterclient.update_source
+    else {
+        panic!("taterclient 应使用 GitHub Release 更新源");
+    };
+    assert!(!supports_preview);
+    assert!(windows_arm64_assets.is_empty());
+}
+
+#[test]
 fn ddnet_steam_url_points_to_steam_store_app() {
     assert!(ddnet_steam_url().contains("412220"));
 }

@@ -32,6 +32,8 @@ fn test_client(id: &str, is_default: bool) -> ClientInstallation {
         manager_owned: false,
         profile_mode: crate::models::ClientProfileMode::Shared,
         update_policy: crate::models::ClientUpdatePolicy::External,
+        auto_update_policy: Default::default(),
+        launch_options: crate::models::LaunchOptions::default(),
         compatibility: ClientCompatibility {
             can_launch: true,
             ..ClientCompatibility::default()
@@ -353,7 +355,7 @@ fn registry_uses_launch_setting_defaults_for_legacy_app_settings_json() {
         serde_json::from_str(&legacy).expect("旧设置 JSON 应兼容新增启动设置字段");
 
     assert!(settings.close_panel_after_launch);
-    assert!(!settings.auto_check_updates);
+    assert!(settings.auto_check_updates);
     assert_eq!(settings.panel_appearance.mode, PanelBackdropMode::Acrylic);
     assert_eq!(settings.panel_appearance.blur_opacity, 55);
     assert_eq!(settings.panel_appearance.acrylic_opacity, 55);

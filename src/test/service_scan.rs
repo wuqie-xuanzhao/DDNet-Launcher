@@ -41,6 +41,8 @@ fn scan_hit_client(id: &str, health: ClientHealth, is_default: bool) -> ClientIn
         manager_owned: false,
         profile_mode: crate::models::ClientProfileMode::Shared,
         update_policy: crate::models::ClientUpdatePolicy::External,
+        auto_update_policy: Default::default(),
+        launch_options: crate::models::LaunchOptions::default(),
         compatibility: ClientCompatibility::default(),
         upstream_url: None,
         pe_company_name: None,

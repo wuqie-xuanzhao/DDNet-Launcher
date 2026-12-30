@@ -173,7 +173,8 @@ impl Backend {
 
 /// 从官方版本索引构造更新检查结果。
 ///
-/// 稳定渠道优先选择非预发布版本；夜间渠道优先选择预发布版本，没有时回退到最新一条。
+/// 稳定渠道（stable）优先选择非预发布版本；预览渠道（preview）优先选择预发布版本，
+/// 没有时回退到最新一条；其他渠道（包括已移除的 nightly）返回无可用版本。
 /// 当前版本缺失时按需要更新处理，与通用更新检查语义一致。
 pub(super) fn official_update_check(
     client_id: &str,
@@ -187,26 +188,32 @@ pub(super) fn official_update_check(
     } else {
         UpdateSourceKind::GithubRelease
     };
-    let selected = select_official_update_release(releases, channel);
-    let Some(release) = selected else {
-        return ClientUpdateCheck {
-            client_id: normalized.to_string(),
-            channel: channel.to_string(),
-            current_version: current_version.map(str::to_string),
-            latest_version: String::new(),
-            asset: UpdateAsset {
-                platform: current_platform_id().to_string(),
-                asset_url: String::new(),
-                sha256: String::new(),
-                size: 0,
+    if channel == "preview" && normalized != "qmclient" {
+        return official_no_release_check(
+            OfficialCheckBase {
+                normalized,
+                channel,
+                current_version,
+                source_kind,
             },
-            needs_update: false,
-            source_kind,
-            action: UpdateAction::None,
-            action_url: None,
-            message: Some("官方版本索引中没有可用版本。".to_string()),
-            reason: UpdateCheckReason::NoReleaseForChannel,
+            "预览版渠道仅支持 QmClient。".to_string(),
+        );
+    }
+    let Some(release) = select_official_update_release(releases, channel) else {
+        let message = if matches!(channel, "stable" | "preview") {
+            "官方版本索引中没有可用版本。".to_string()
+        } else {
+            format!("不支持的更新渠道：{channel}（仅支持 stable / preview）。")
         };
+        return official_no_release_check(
+            OfficialCheckBase {
+                normalized,
+                channel,
+                current_version,
+                source_kind,
+            },
+            message,
+        );
     };
     let Some(asset) = release
         .assets
@@ -214,24 +221,15 @@ pub(super) fn official_update_check(
         .find(|asset| asset.platform == current_platform_id())
         .or_else(|| release.assets.first())
     else {
-        return ClientUpdateCheck {
-            client_id: normalized.to_string(),
-            channel: channel.to_string(),
-            current_version: current_version.map(str::to_string),
-            latest_version: release.version.clone(),
-            asset: UpdateAsset {
-                platform: current_platform_id().to_string(),
-                asset_url: String::new(),
-                sha256: String::new(),
-                size: 0,
+        return official_no_asset_check(
+            OfficialCheckBase {
+                normalized,
+                channel,
+                current_version,
+                source_kind,
             },
-            needs_update: false,
-            source_kind,
-            action: UpdateAction::None,
-            action_url: None,
-            message: Some("该官方版本没有当前平台可用的安装包。".to_string()),
-            reason: UpdateCheckReason::NoAssetForPlatform,
-        };
+            &release.version,
+        );
     };
     let needs_update = crate::version::is_update_needed(current_version, &release.version);
     ClientUpdateCheck {
@@ -258,29 +256,69 @@ pub(super) fn official_update_check(
     }
 }
 
+struct OfficialCheckBase<'a> {
+    normalized: &'a str,
+    channel: &'a str,
+    current_version: Option<&'a str>,
+    source_kind: UpdateSourceKind,
+}
+
+fn official_no_release_check(base: OfficialCheckBase<'_>, message: String) -> ClientUpdateCheck {
+    ClientUpdateCheck {
+        client_id: base.normalized.to_string(),
+        channel: base.channel.to_string(),
+        current_version: base.current_version.map(str::to_string),
+        latest_version: String::new(),
+        asset: empty_official_asset(),
+        needs_update: false,
+        source_kind: base.source_kind,
+        action: UpdateAction::None,
+        action_url: None,
+        message: Some(message),
+        reason: UpdateCheckReason::NoReleaseForChannel,
+    }
+}
+
+fn official_no_asset_check(base: OfficialCheckBase<'_>, latest_version: &str) -> ClientUpdateCheck {
+    ClientUpdateCheck {
+        client_id: base.normalized.to_string(),
+        channel: base.channel.to_string(),
+        current_version: base.current_version.map(str::to_string),
+        latest_version: latest_version.to_string(),
+        asset: empty_official_asset(),
+        needs_update: false,
+        source_kind: base.source_kind,
+        action: UpdateAction::None,
+        action_url: None,
+        message: Some("该官方版本没有当前平台可用的安装包。".to_string()),
+        reason: UpdateCheckReason::NoAssetForPlatform,
+    }
+}
+
+fn empty_official_asset() -> UpdateAsset {
+    UpdateAsset {
+        platform: current_platform_id().to_string(),
+        asset_url: String::new(),
+        sha256: String::new(),
+        size: 0,
+    }
+}
+
 /// 按渠道选出最新官方版本，不依赖上游返回顺序。
 fn select_official_update_release<'a>(
     releases: &'a [OfficialRelease],
     channel: &str,
 ) -> Option<&'a OfficialRelease> {
-    let prefer_prerelease = channel == "nightly";
+    let prefer_prerelease = match channel {
+        "stable" => false,
+        "preview" => true,
+        _ => return None,
+    };
     let mut preferred = releases
         .iter()
         .filter(|release| release.prerelease == prefer_prerelease);
     let mut best = preferred.next();
     for release in preferred {
-        if best.is_none_or(|current| {
-            crate::version::is_update_needed(Some(&current.version), &release.version)
-        }) {
-            best = Some(release);
-        }
-    }
-    if best.is_some() {
-        return best;
-    }
-    let mut fallback = releases.iter();
-    let mut best = fallback.next();
-    for release in fallback {
         if best.is_none_or(|current| {
             crate::version::is_update_needed(Some(&current.version), &release.version)
         }) {

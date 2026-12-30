@@ -26,6 +26,9 @@ pub(super) struct BackupMeta {
     created_at: String,
     /// 创建时是否写入了启动器状态配置文件。
     has_launcher_state: bool,
+    /// 创建时是否写入了配置方案目录（含 QmClient 凭据）。
+    #[serde(default)]
+    has_config_profiles: bool,
 }
 
 /// 恢复前已校验的备份来源。
@@ -36,6 +39,8 @@ pub(super) struct RestoreSource {
     pub(super) database: PathBuf,
     /// 备份中的启动器状态配置。
     pub(super) launcher_state: Option<LauncherState>,
+    /// 备份中的配置方案目录（含凭据文件）。
+    pub(super) config_profiles: Option<PathBuf>,
 }
 
 /// 列出备份目录下全部有效备份，按目录标识倒序排列。
@@ -101,11 +106,13 @@ pub(super) fn write_backup_meta(
     dir: &Path,
     created_at: &str,
     has_launcher_state: bool,
+    has_config_profiles: bool,
 ) -> Result<(), ManagerError> {
     let meta = BackupMeta {
         schema_version: BACKUP_META_SCHEMA_VERSION,
         created_at: created_at.to_string(),
         has_launcher_state,
+        has_config_profiles,
     };
     let meta_json = serde_json::to_string_pretty(&meta)
         .map_err(|error| ManagerError::Internal(format!("序列化备份元数据失败：{error}")))?;
@@ -148,13 +155,22 @@ pub(super) fn load_restore_source(
             "备份 {id} 不存在或元数据已损坏：{error}"
         )));
     }
+    let meta = read_backup_meta(&path)?;
     let database = path.join(paths::DATABASE_FILE_NAME);
     validate_backup_database(&database)?;
     let launcher_state = read_backup_launcher_state(&path)?;
+    let config_profiles_dir = path.join("config_profiles");
+    if meta.has_config_profiles && !config_profiles_dir.is_dir() {
+        return Err(ManagerError::Internal(
+            "备份元数据标记包含配置方案，但配置方案目录缺失。".to_string(),
+        ));
+    }
+    validate_config_profiles_backup(&config_profiles_dir)?;
     Ok(RestoreSource {
         id,
         database,
         launcher_state,
+        config_profiles: config_profiles_dir.is_dir().then_some(config_profiles_dir),
     })
 }
 
@@ -298,7 +314,7 @@ mod tests {
         let dir = root.path().join("20260101-000000");
         fs::create_dir_all(&dir).expect("创建备份目录");
         fs::write(dir.join(paths::DATABASE_FILE_NAME), b"").expect("写入数据库占位");
-        write_backup_meta(&dir, "2026-01-01T00:00:00Z", has_launcher_state)
+        write_backup_meta(&dir, "2026-01-01T00:00:00Z", has_launcher_state, false)
             .expect("写入备份元数据");
         (root, dir)
     }

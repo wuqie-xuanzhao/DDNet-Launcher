@@ -127,6 +127,7 @@ impl Backend {
         request: StartUpdateDownloadRequest,
     ) -> Result<DownloadJob, ManagerError> {
         self.ensure_storage_idle()?;
+        self.ensure_launcher_update_idle()?;
         let client_installation_id = request.client_installation_id.clone();
         let channel = request.channel.clone();
         // 用客户端+渠道作为在途锁键，覆盖 prepare（网络检查）阶段的重复点击。
@@ -226,10 +227,12 @@ impl Backend {
             network_route: network_route.clone(),
             use_manifest_source: request.use_manifest_source,
         };
-        let update = crate::update_source::check_client_update(
+        let preferred_asset = super::preferred_asset_for_installation(&client);
+        let update = crate::update_source::check_client_update_with_preference(
             &update_request,
             client.version,
             Some(&self.cache_dir),
+            preferred_asset,
         )
         .await?;
         if update.action != UpdateAction::Download {

@@ -1,5 +1,5 @@
 use crate::error::ManagerError;
-use crate::models::ClientHealth;
+use crate::models::{ClientHealth, LaunchEnvVar, LaunchOptions};
 use crate::registry::LaunchProbeStatus;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,6 +10,10 @@ pub struct LaunchTarget {
     pub executable_path: PathBuf,
     /// 客户端启动工作目录。
     pub working_dir: PathBuf,
+    /// 传给客户端的额外参数（含临时配置脚本的 `-f`）。
+    pub arguments: Vec<String>,
+    /// 传给客户端的额外环境变量。
+    pub environment: Vec<LaunchEnvVar>,
 }
 
 /// 表示一次受控启动探测的结果。
@@ -55,6 +59,17 @@ pub fn is_install_dir_busy(install_dir: &Path) -> bool {
 
 /// 解析并校验客户端启动目标，确保只启动完整客户端目录内的 DDNet 可执行文件。
 pub fn resolve_launch_target(path: &Path) -> Result<LaunchTarget, ManagerError> {
+    resolve_launch_target_with_options(path, &LaunchOptions::default())
+}
+
+/// 解析并校验带高级启动设置的客户端启动目标。
+///
+/// 参数/工作目录/临时脚本路径均在启动前校验，工作目录与临时脚本的相对路径
+/// 按安装目录解析；任何非法配置都拒绝启动而不是静默忽略。
+pub fn resolve_launch_target_with_options(
+    path: &Path,
+    options: &LaunchOptions,
+) -> Result<LaunchTarget, ManagerError> {
     if !path.is_file() {
         return Err(ManagerError::Internal(format!(
             "launch target is not a file: {}",
@@ -100,9 +115,12 @@ pub fn resolve_launch_target(path: &Path) -> Result<LaunchTarget, ManagerError> 
         )));
     }
 
+    let (working_dir, arguments, environment) = resolve_launch_details(parent, options)?;
     Ok(LaunchTarget {
         executable_path: path.to_path_buf(),
-        working_dir: parent.to_path_buf(),
+        working_dir,
+        arguments,
+        environment,
     })
 }
 
@@ -110,8 +128,7 @@ pub fn resolve_launch_target(path: &Path) -> Result<LaunchTarget, ManagerError> 
 pub fn launch_executable(path: &str) -> Result<(), ManagerError> {
     let target = resolve_launch_target(Path::new(path))?;
 
-    std::process::Command::new(&target.executable_path)
-        .current_dir(&target.working_dir)
+    build_launch_command(&target)
         .spawn()
         .map(|_| ())
         .map_err(|error| ManagerError::Internal(format!("failed to launch {path}: {error}")))
@@ -122,47 +139,55 @@ pub fn launch_executable_with_probe(
     path: &str,
     timeout: Duration,
 ) -> Result<LaunchProbeResult, ManagerError> {
-    let target = resolve_launch_target(Path::new(path))?;
-    let observed_target = normalize_executable_path(&target.executable_path)?;
-    spawn_and_probe(
-        &target.executable_path,
-        &target.working_dir,
-        &observed_target,
-        timeout,
-    )
+    launch_executable_with_options_and_probe(path, &LaunchOptions::default(), timeout)
 }
 
-/// 对已通过 `validate_client_dir` 校验的客户端执行启动探测，避免重复计算 exe sha256。
-pub(crate) fn launch_prevalidated_with_probe(
+/// 按高级启动设置启动客户端并观察进程。
+pub(crate) fn launch_executable_with_options_and_probe(
+    path: &str,
+    options: &LaunchOptions,
+    timeout: Duration,
+) -> Result<LaunchProbeResult, ManagerError> {
+    let target = resolve_launch_target_with_options(Path::new(path), options)?;
+    let observed_target = normalize_executable_path(&target.executable_path)?;
+    spawn_and_probe(&target, &observed_target, timeout)
+}
+
+/// 对已通过 `validate_client_dir` 校验的客户端按高级启动设置执行启动探测。
+pub(crate) fn launch_prevalidated_with_options_and_probe(
     executable_path: &str,
+    options: &LaunchOptions,
     timeout: Duration,
 ) -> Result<LaunchProbeResult, ManagerError> {
     let executable = Path::new(executable_path);
-    let working_dir = executable.parent().ok_or_else(|| {
+    let install_dir = executable.parent().ok_or_else(|| {
         ManagerError::Internal(format!(
             "launch target has no parent directory: {}",
             executable.display()
         ))
     })?;
+    let (working_dir, arguments, environment) = resolve_launch_details(install_dir, options)?;
+    let target = LaunchTarget {
+        executable_path: executable.to_path_buf(),
+        working_dir,
+        arguments,
+        environment,
+    };
     let observed_target = normalize_executable_path(executable)?;
-    spawn_and_probe(executable, working_dir, &observed_target, timeout)
+    spawn_and_probe(&target, &observed_target, timeout)
 }
 
 fn spawn_and_probe(
-    executable_path: &Path,
-    working_dir: &Path,
+    target: &LaunchTarget,
     observed_target: &Path,
     timeout: Duration,
 ) -> Result<LaunchProbeResult, ManagerError> {
-    let mut child = std::process::Command::new(executable_path)
-        .current_dir(working_dir)
-        .spawn()
-        .map_err(|error| {
-            ManagerError::Internal(format!(
-                "failed to launch {}: {error}",
-                executable_path.display()
-            ))
-        })?;
+    let mut child = build_launch_command(target).spawn().map_err(|error| {
+        ManagerError::Internal(format!(
+            "failed to launch {}: {error}",
+            target.executable_path.display()
+        ))
+    })?;
     let started_at = Instant::now();
 
     loop {
@@ -234,6 +259,7 @@ pub(crate) fn is_known_client_process_running(client_id: &str) -> bool {
             "taterclient.exe",
             "taterclient",
         ],
+        "qmclient" => &["ddnet.exe", "ddnet", "qmclient.exe", "qmclient"],
         "teeworlds" => &["teeworlds.exe", "teeworlds"],
         _ => return false,
     };
@@ -244,6 +270,31 @@ pub(crate) fn is_known_client_process_running(client_id: &str) -> bool {
     system.processes().values().any(|process| {
         let name = process.name().to_string_lossy().to_ascii_lowercase();
         names.iter().any(|candidate| name == *candidate)
+    })
+}
+
+/// 判断 QmClient 安装/更新前是否存在需要等待退出的进程。
+///
+/// 覆盖 DDNet、QmClient、QmClient 自带更新器与 DDNet 服务端，避免与客户端
+/// 自带更新器或运行中的客户端并发修改安装目录。
+pub(crate) fn is_qmclient_install_blocked() -> bool {
+    const NAMES: &[&str] = &[
+        "ddnet.exe",
+        "ddnet",
+        "qmclient.exe",
+        "qmclient",
+        "qmclient-updater.exe",
+        "qmclient-updater",
+        "ddnet-server.exe",
+        "ddnet-server",
+    ];
+    let Ok(mut system) = sysinfo::System::new() else {
+        return false;
+    };
+    system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+    system.processes().values().any(|process| {
+        let name = process.name().to_string_lossy().to_ascii_lowercase();
+        NAMES.iter().any(|candidate| name == *candidate)
     })
 }
 

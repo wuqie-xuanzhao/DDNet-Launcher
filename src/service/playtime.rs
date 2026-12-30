@@ -264,6 +264,42 @@ impl Backend {
             if let Err(error) = self.registry.finish_play_session(session.id, ended_at) {
                 eprintln!("failed to settle stale play session: {error}");
             }
+            if let Some(client_id) = session.client_installation_id.as_deref() {
+                self.finish_config_session_on_exit(client_id);
+            }
+        }
+    }
+
+    /// 启动时处理没有对应打开会话的残留临时脚本标志，重试恢复快照并清理
+    /// 崩溃或上次恢复失败留下的状态；仍有运行中会话的客户端跳过，避免覆盖正在进行的会话配置。
+    pub(crate) fn settle_orphan_temp_sessions(&self) {
+        let Ok(open_sessions) = self.registry.list_open_play_sessions() else {
+            return;
+        };
+        let open_ids: std::collections::HashSet<String> = open_sessions
+            .into_iter()
+            .filter_map(|session| session.client_installation_id)
+            .collect();
+        let pending: Vec<String> = self
+            .temp_session_installations
+            .lock()
+            .map(|flags| flags.iter().cloned().collect())
+            .unwrap_or_default();
+        for installation_id in pending {
+            if open_ids.contains(&installation_id) {
+                continue;
+            }
+            // 崩溃窗口内可能已标记临时脚本但尚未写入打开会话；进程仍在运行时不可恢复旧快照。
+            if let Ok(Some(installation)) =
+                self.registry.client_installation_by_id(&installation_id)
+            {
+                if crate::process::is_client_running(Path::new(&installation.executable_path))
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+            }
+            self.restore_stale_temp_session_if_flagged(&installation_id);
         }
     }
 
@@ -281,6 +317,9 @@ impl Backend {
                     .min(current_unix_timestamp().max(session.started_at));
                 if let Err(error) = self.registry.finish_play_session(session.id, ended_at) {
                     eprintln!("failed to settle stale play session: {error}");
+                }
+                if let Some(client_id) = session.client_installation_id.as_deref() {
+                    self.finish_config_session_on_exit(client_id);
                 }
                 continue;
             }
@@ -322,12 +361,20 @@ impl Backend {
                             break;
                         }
                         Ok(false) => {}
-                        Err(_) => return,
+                        Err(_) => {
+                            if let Some(id) = client_installation_id.as_deref() {
+                                backend.restore_stale_temp_session_if_flagged(id);
+                            }
+                            return;
+                        }
                     }
                     tokio::time::sleep(Duration::from_millis(MONITOR_STARTUP_POLL_INTERVAL_MS))
                         .await;
                 }
                 if !observed {
+                    if let Some(id) = client_installation_id.as_deref() {
+                        backend.restore_stale_temp_session_if_flagged(id);
+                    }
                     return;
                 }
                 session_id = backend.begin_play_session(
@@ -400,7 +447,7 @@ impl Backend {
             self.settle_play_session(id).await;
         }
         if let Some(installation_id) = client_installation_id.as_deref() {
-            self.sync_active_config_for_installation(installation_id);
+            self.finish_config_session_on_exit(installation_id);
         }
         self.events.emit(AppEvent::ClientExited {
             client_installation_id,

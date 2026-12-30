@@ -1,10 +1,17 @@
-//! 压缩包安全解压到 staging 目录，处理 zip / tar.xz / dmg 三类安装包。
+//! 压缩包安全解压到 staging 目录，处理 zip / tar.xz / dmg / 7z 四类安装包。
+
+mod sevenz;
 
 use super::PackageKind;
 use crate::error::ManagerError;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+
+/// 安全解压 7z 安装包到 staging 目录。
+pub use sevenz::extract_7z_to_staging;
+#[cfg(test)]
+pub(crate) use sevenz::extract_7z_to_staging_with_limits;
 
 /// 单个压缩包内最多允许的文件数，防止 zip bomb。
 const MAX_ZIP_FILES: usize = 20_000;
@@ -181,8 +188,12 @@ pub fn extract_package_to_staging(
         PackageKind::Zip => extract_zip_to_staging(package_path, staging_dir),
         PackageKind::TarXz => extract_tar_xz_to_staging(package_path, staging_dir),
         PackageKind::Dmg => extract_dmg_to_staging(package_path, staging_dir),
+        PackageKind::SevenZip => extract_7z_to_staging(package_path, staging_dir),
+        PackageKind::SetupExe => Err(ManagerError::Internal(
+            "Setup executable must be installed via the silent setup installer".to_string(),
+        )),
         PackageKind::Unknown => Err(ManagerError::Internal(
-            "automatic install only supports .zip, .tar.xz, and .dmg packages; unknown package type requires manual install"
+            "automatic install only supports .zip, .tar.xz, .dmg, and .7z packages; unknown package type requires manual install"
                 .to_string(),
         )),
     }

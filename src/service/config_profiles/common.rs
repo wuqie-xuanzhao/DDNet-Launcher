@@ -1,10 +1,43 @@
 //! 配置文件的读取与玩家 ID 解析辅助。
 
+use super::{
+    MAX_CONFIG_FILE_BYTES, MAX_PROFILE_FILES, MAX_PROFILE_TOTAL_BYTES, MAX_QM_CONFIG_FILE_BYTES,
+};
 use crate::error::ManagerError;
+use crate::models::ConfigProfileFileCategory;
 use std::fs;
 use std::path::Path;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+use walkdir::WalkDir;
+
+/// QmClient 明确纳入方案的 `cfg` 文件（相对客户端配置根）。
+const QM_CFG_PATHS: &[&str] = &[
+    "qmclient/settings.cfg",
+    "qmclient/config/qmclient_profiles.cfg",
+    "qmclient/config/qmclient_chatbinds.cfg",
+    "qmclient/config/qmclient_warlist.cfg",
+];
+/// QmClient 凭据文件（相对客户端配置根）。
+const QM_CREDENTIAL_PATHS: &[&str] = &[
+    "qmclient/config/credentials/title_token.txt",
+    "qmclient/config/credentials/developer_token.txt",
+    "qmclient/config/credentials/playtime_client_id.txt",
+];
+/// QmClient 与机器绑定的本地标识文件。
+const QM_MACHINE_LOCAL_PATHS: &[&str] = &["qmclient/config/credentials/voice_machine_id.txt"];
+/// QmClient 精确状态文件（相对客户端配置根）。
+const QM_STATE_PATHS: &[&str] = &[
+    "qmclient/state/statistics.json",
+    "qmclient/state/maps/categories.json",
+    "qmclient/state/maps/history.json",
+    "qmclient/state/maps/notes.json",
+    "qmclient/state/maps/local_tags.txt",
+    "ddnet-saves.txt",
+    "input_overlay.json",
+];
+/// QmClient 配置包目录前缀；其下递归 `*.qmconfig` 纳入方案。
+const QM_PACKAGES_PREFIX: &str = "qmclient/config/packages/";
 
 /// 读取配置目录中可纳入方案的 `*.cfg` 文件。
 pub(crate) fn read_cfg_files(config_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, ManagerError> {
@@ -29,7 +62,7 @@ pub(crate) fn read_cfg_files(config_dir: &Path) -> Result<Vec<(String, Vec<u8>)>
             .metadata()
             .map_err(|error| ManagerError::Internal(format!("读取配置文件信息失败：{error}")))?
             .len();
-        if size > super::MAX_CONFIG_FILE_BYTES {
+        if size > MAX_CONFIG_FILE_BYTES {
             continue;
         }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -59,7 +92,10 @@ pub(crate) fn parse_identity(files: &[(String, Vec<u8>)]) -> Option<String> {
     let mut ordered: Vec<&(String, Vec<u8>)> = files.iter().collect();
     ordered.sort_by_key(|(name, _)| {
         let lower = name.to_ascii_lowercase();
-        if lower == "settings_ddnet.cfg" || lower == "settings_tee.cfg" {
+        if lower == "settings_ddnet.cfg"
+            || lower == "settings_tee.cfg"
+            || lower == "qmclient/settings.cfg"
+        {
             0
         } else {
             1

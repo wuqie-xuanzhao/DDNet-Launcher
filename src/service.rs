@@ -2,6 +2,8 @@
 //!
 //! UI 通过 [`Backend`] 调用同步/异步方法，后台任务通过 [`EventBus`] 推送进度事件。
 
+/// 启动器自更新检查、下载、校验与 helper 应用。
+mod app_update;
 /// 配置方案（账号式配置档案）与自动备份。
 pub mod config_profiles;
 /// 下载任务管理与安装流程。
@@ -35,13 +37,15 @@ use crate::models::{
 use crate::registry::ClientRegistry;
 use crate::service::events::{AppEvent, EventBus};
 use crate::service::fresh::PrepareCancelState;
-use crate::service::playtime::PlayClientInfo;
+use crate::service::playtime::{load_temp_session_flags, PlayClientInfo};
 use crate::service::scan::ScanCancelState;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
+/// 启动器自更新状态与结果类型。
+pub use app_update::AppUpdateCheck;
 /// 存储与备份概览、备份条目与操作结果类型。
 pub use storage::{
     BackupEntry, StorageAnalysis, StorageCategory, StorageCategoryKind, StorageItem,
@@ -64,21 +68,6 @@ pub struct StartupInfo {
     pub cache_dir: String,
     /// 是否便携模式。
     pub portable: bool,
-}
-
-/// 软件自身更新检查结果。
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct AppUpdateCheck {
-    /// 当前版本。
-    pub current_version: String,
-    /// 最新版本。
-    pub latest_version: String,
-    /// 是否需要更新。
-    pub has_update: bool,
-    /// 发布页面地址。
-    pub release_url: String,
-    /// 更新说明。
-    pub release_notes: Option<String>,
 }
 
 /// 启动探测超时（秒）。
@@ -143,12 +132,17 @@ impl Backend {
             prepare_cancel: Arc::new(PrepareCancelState::default()),
             official_install_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             storage_maintenance: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            temp_session_installations: Arc::new(std::sync::Mutex::new(load_temp_session_flags(
+                data_root,
+            ))),
+            temp_session_persist_lock: Arc::new(std::sync::Mutex::new(())),
             data_root: data_root.to_path_buf(),
             cache_dir: cache_dir.to_path_buf(),
             events: EventBus::new(),
         };
         startup::run_startup_cleanup(&backend);
         backend.settle_open_play_sessions();
+        backend.settle_orphan_temp_sessions();
         Ok(backend)
     }
 
@@ -209,6 +203,62 @@ impl Backend {
         if let Some(name) = custom_name {
             apply_custom_name(&mut client, name);
         }
+        self.registry.upsert_client_installation(&client)?;
+        Ok(client)
+    }
+
+    /// 更新指定安装记录的高级启动设置。
+    ///
+    /// 保存前按真实客户端目录校验参数、工作目录、环境变量与临时配置脚本路径，
+    /// 避免把无法启动的配置写入注册表。
+    pub fn update_client_launch_options(
+        &self,
+        id: &str,
+        options: crate::models::LaunchOptions,
+    ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
+        let mut client = self
+            .registry
+            .client_installation_by_id(id)?
+            .ok_or_else(|| {
+                ManagerError::NotFound(format!("client installation not found: {id}"))
+            })?;
+        crate::process::resolve_launch_target_with_options(
+            Path::new(&client.executable_path),
+            &options,
+        )?;
+        client.launch_options = options;
+        self.registry.upsert_client_installation(&client)?;
+        Ok(client)
+    }
+
+    /// 更新指定安装记录的自动更新策略。
+    pub fn update_client_update_policy(
+        &self,
+        id: &str,
+        mut policy: crate::models::ClientAutoUpdatePolicy,
+    ) -> Result<ClientInstallation, ManagerError> {
+        self.ensure_storage_idle()?;
+        let mut client = self
+            .registry
+            .client_installation_by_id(id)?
+            .ok_or_else(|| {
+                ManagerError::NotFound(format!("client installation not found: {id}"))
+            })?;
+        policy.skipped_version = policy
+            .skipped_version
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        policy.pinned_version = policy
+            .pinned_version
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        if policy.skipped_version.is_some() && policy.pinned_version.is_some() {
+            return Err(ManagerError::Internal(
+                "skipped_version and pinned_version cannot both be set".to_string(),
+            ));
+        }
+        client.auto_update_policy = policy;
         self.registry.upsert_client_installation(&client)?;
         Ok(client)
     }
@@ -341,21 +391,51 @@ impl Backend {
                     .into_iter()
                     .find(|client| client.executable_path.eq_ignore_ascii_case(path))
             });
-        self.prepare_config_profile_for_launch(matched_client.as_ref(), profile_id)?;
+        let options = matched_client
+            .as_ref()
+            .map(|client| client.launch_options.clone())
+            .unwrap_or_default();
+        let has_temp_script = options
+            .session_config_script
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty());
+        if has_temp_script && profile_id.is_some() {
+            return Err(ManagerError::Internal(
+                "本次启动脚本不能与切换配置方案同时使用，请只选择一种方式。".to_string(),
+            ));
+        }
+        if !has_temp_script {
+            self.prepare_config_profile_for_launch(matched_client.as_ref(), profile_id)?;
+        }
+        if let Some(installation) = matched_client.as_ref() {
+            self.prepare_temp_session_for_launch(installation, &options, has_temp_script)?;
+        }
         if let Some(install_dir) = Path::new(path).parent() {
             self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())?;
         }
-        let probe = crate::process::launch_executable_with_probe(
+        let probe = crate::process::launch_executable_with_options_and_probe(
             path,
+            &options,
             Duration::from_secs(LAUNCH_PROBE_TIMEOUT_SECS),
         )?;
         if probe.status == crate::registry::LaunchProbeStatus::Exited {
+            if let Some(installation) = matched_client.as_ref() {
+                let _ = self.clear_temp_session_snapshot(&installation.id);
+            }
             return Err(ManagerError::Internal(format!(
                 "客户端启动后立即退出：{}",
                 probe.message
             )));
         }
         let client_installation_id = matched_client.as_ref().map(|client| client.id.clone());
+        if let Some(id) = client_installation_id.as_deref() {
+            if has_temp_script {
+                self.mark_temp_session_flag(id);
+            } else {
+                self.clear_temp_session_flag(id);
+            }
+        }
         let play_client = matched_client
             .as_ref()
             .map(PlayClientInfo::from_client)
@@ -375,7 +455,9 @@ impl Backend {
         let client = self.registry.get_default_client()?.ok_or_else(|| {
             ManagerError::NotFound("default client is not configured".to_string())
         })?;
-        let verified = self.validate_client_dir(Path::new(&client.install_dir))?;
+        let mut verified = self.validate_client_dir(Path::new(&client.install_dir))?;
+        // 扫描/校验得到的结构不包含用户持久化的高级启动设置，默认启动需使用注册表记录。
+        verified.launch_options = client.launch_options.clone();
         if verified.health != ClientHealth::Ok {
             return Err(ManagerError::Internal(format!(
                 "default client is not healthy before launch: {:?}",
@@ -398,8 +480,10 @@ impl Backend {
         if let Some(install_dir) = Path::new(&verified.executable_path).parent() {
             self.reapply_steam_override_if_needed(&install_dir.to_string_lossy())?;
         }
-        let probe = crate::process::launch_prevalidated_with_probe(
+        self.prepare_temp_session_for_launch_options(&client, &verified.launch_options)?;
+        let probe = crate::process::launch_prevalidated_with_options_and_probe(
             &verified.executable_path,
+            &verified.launch_options,
             Duration::from_secs(LAUNCH_PROBE_TIMEOUT_SECS),
         )?;
         if let Err(error) =
@@ -414,10 +498,22 @@ impl Backend {
             eprintln!("failed to record launch probe result: {error}");
         }
         if probe.status == crate::registry::LaunchProbeStatus::Exited {
+            let _ = self.clear_temp_session_snapshot(&client.id);
             return Err(ManagerError::Internal(format!(
                 "客户端启动后立即退出：{}",
                 probe.message
             )));
+        }
+        if verified
+            .launch_options
+            .session_config_script
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+        {
+            self.mark_temp_session_flag(&client.id);
+        } else {
+            self.clear_temp_session_flag(&client.id);
         }
         self.monitor_client_exit(
             verified.executable_path.clone(),
@@ -463,43 +559,50 @@ impl Backend {
                 })
             });
         let current_version = selected.and_then(|client| client.version.clone());
-        if !request.use_manifest_source
+        let current_version_for_recheck = current_version.clone();
+        let mut check = if !request.use_manifest_source
             && crate::official_releases::supports_official_version_history(&request.client_id)
         {
             let releases = self.list_official_releases(&request.client_id).await?;
-            return Ok(versions::official_update_check(
+            versions::official_update_check(
                 &request.client_id,
                 &request.channel,
                 current_version.as_deref(),
                 &releases,
-            ));
+            )
+        } else {
+            if download::request_requires_manifest_url(&request) {
+                download::required_manifest_url(request.manifest_url.as_deref())?;
+            }
+            crate::update_source::check_client_update(
+                &request,
+                current_version,
+                Some(&self.cache_dir),
+            )
+            .await?
+        };
+        if let Some(client) = selected {
+            apply_client_update_policy(&mut check, &client.auto_update_policy);
         }
-        if download::request_requires_manifest_url(&request) {
-            download::required_manifest_url(request.manifest_url.as_deref())?;
+        // Setup 形态实例优先获取 Setup 安装包；7z/便携实例继续按 catalog 顺序优先 7z。
+        if let Some(client) = selected {
+            if preferred_asset_for_installation(client).is_some()
+                && check.action == crate::models::UpdateAction::Download
+                && !check.asset.asset_url.to_ascii_lowercase().ends_with(".exe")
+            {
+                let preferred = preferred_asset_for_installation(client);
+                let mut updated = crate::update_source::check_client_update_with_preference(
+                    &request,
+                    current_version_for_recheck,
+                    Some(&self.cache_dir),
+                    preferred,
+                )
+                .await?;
+                apply_client_update_policy(&mut updated, &client.auto_update_policy);
+                check = updated;
+            }
         }
-        crate::update_source::check_client_update(&request, current_version, Some(&self.cache_dir))
-            .await
-    }
-
-    /// 检查启动器自身更新（GitHub Release，仅提示，不自动替换）。
-    pub async fn check_app_update(&self) -> Result<AppUpdateCheck, ManagerError> {
-        let settings = self.load_settings().unwrap_or_default();
-        let release = crate::github_release::fetch_latest_github_release(
-            "wuqie-xuanzhao",
-            "DDNet-Launcher",
-            settings.network_route.as_ref(),
-        )
-        .await?;
-        let current_version = env!("CARGO_PKG_VERSION").to_string();
-        let latest_version = release.tag_name.trim_start_matches(['v', 'V']).to_string();
-        let has_update = crate::version::is_update_needed(Some(&current_version), &latest_version);
-        Ok(AppUpdateCheck {
-            current_version,
-            latest_version,
-            has_update,
-            release_url: release.html_url,
-            release_notes: release.body,
-        })
+        Ok(check)
     }
 
     /// 当前启动器版本。
@@ -574,6 +677,61 @@ fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
+/// Setup 形态的 QmClient 安装目录优先获取 Setup 安装包。
+pub(crate) fn preferred_asset_for_installation(
+    client: &ClientInstallation,
+) -> Option<&'static str> {
+    if crate::client_catalog::normalize_client_id(&client.client_id) == "qmclient"
+        && Path::new(&client.install_dir)
+            .join("QmClient-Setup.ini")
+            .is_file()
+    {
+        if cfg!(target_arch = "aarch64") {
+            Some("QmClient-Setup-arm64.exe")
+        } else {
+            Some("QmClient-Setup.exe")
+        }
+    } else {
+        None
+    }
+}
+
+/// 根据客户端自动更新策略过滤检查结果。
+fn apply_client_update_policy(
+    check: &mut ClientUpdateCheck,
+    policy: &crate::models::ClientAutoUpdatePolicy,
+) {
+    if !check.needs_update {
+        return;
+    }
+    if let Some(skipped) = policy.skipped_version.as_deref() {
+        if skipped == check.latest_version {
+            check.needs_update = false;
+            check.action = crate::models::UpdateAction::None;
+            check.reason = crate::models::UpdateCheckReason::AutoUpdateDisabled;
+            check.message = Some(format!("已跳过版本 {}。", check.latest_version));
+            return;
+        }
+    }
+    if let Some(pinned) = policy.pinned_version.as_deref() {
+        if check.current_version.as_deref() == Some(pinned) {
+            check.needs_update = false;
+            check.action = crate::models::UpdateAction::None;
+            check.reason = crate::models::UpdateCheckReason::AutoUpdateDisabled;
+            check.message = Some(format!("已锁定当前版本 {}。", pinned));
+            return;
+        }
+    }
+    if check.action == crate::models::UpdateAction::Download
+        && (policy.install == crate::models::UpdateInstallPolicy::NotifyOnly
+            || policy.download == crate::models::UpdateDownloadPolicy::Never)
+    {
+        check.action = crate::models::UpdateAction::None;
+        check.reason = crate::models::UpdateCheckReason::AutoUpdateDisabled;
+        check.message = Some("当前更新策略仅提示新版本，不自动下载。".to_string());
+    }
+}
+
 /// 应用用户自定义展示名称。
 fn apply_custom_name(client: &mut ClientInstallation, name: &str) {
     client.custom_name = Some(name.to_string());
@@ -599,6 +757,8 @@ fn merge_existing_client_state(client: &mut ClientInstallation, existing: &Clien
     if existing.update_policy == crate::models::ClientUpdatePolicy::Notify {
         client.update_policy = crate::models::ClientUpdatePolicy::Notify;
     }
+    client.auto_update_policy = existing.auto_update_policy.clone();
+    client.launch_options = existing.launch_options.clone();
     if existing.compatibility.launch_verified {
         client.compatibility.launch_verified = true;
         client.compatibility.last_launch_result = existing.compatibility.last_launch_result.clone();

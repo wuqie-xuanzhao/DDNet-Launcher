@@ -26,6 +26,7 @@ struct CatalogUpdateInput<'a> {
     request: &'a CheckClientUpdateRequest,
     current_version: Option<String>,
     platform: String,
+    preferred_asset: Option<&'a str>,
 }
 
 /// 根据客户端类型和请求配置检查更新。
@@ -36,6 +37,16 @@ pub async fn check_client_update(
     request: &CheckClientUpdateRequest,
     current_version: Option<String>,
     cache_dir: Option<&std::path::Path>,
+) -> Result<ClientUpdateCheck, crate::error::ManagerError> {
+    check_client_update_with_preference(request, current_version, cache_dir, None).await
+}
+
+/// 检查客户端更新，并允许按安装形态指定 GitHub Release 首选资产名。
+pub async fn check_client_update_with_preference(
+    request: &CheckClientUpdateRequest,
+    current_version: Option<String>,
+    cache_dir: Option<&std::path::Path>,
+    preferred_asset: Option<&str>,
 ) -> Result<ClientUpdateCheck, crate::error::ManagerError> {
     // 若用户未配置路由，自动探测并选择最佳网络路径。
     let mut request = request.clone();
@@ -75,6 +86,7 @@ pub async fn check_client_update(
         request: &request,
         current_version,
         platform,
+        preferred_asset,
     })
     .await
 }
@@ -115,15 +127,18 @@ async fn check_catalog_update(
     }
 }
 
-/// GithubRelease 来源的更新检查：拉 release by channel，区分 Download / Manual 两种动作。
+/// GithubRelease 来源的更新检查：按 stable/preview 通道拉 release，区分 Download / Manual。
 async fn check_github_release_update(
     input: CatalogUpdateInput<'_>,
 ) -> Result<ClientUpdateCheck, ManagerError> {
-    let Some(check) = crate::github_release::check_release_by_channel(
-        input.entry,
-        &input.platform,
-        &input.request.channel,
-        input.request.network_route.as_ref(),
+    let Some(check) = crate::github_release::check_release_by_channel_query(
+        crate::github_release::ReleaseChannelQuery {
+            entry: input.entry,
+            platform: &input.platform,
+            channel: &input.request.channel,
+            route: input.request.network_route.as_ref(),
+            preferred_asset: input.preferred_asset,
+        },
     )
     .await?
     else {
@@ -270,8 +285,7 @@ async fn check_manifest_update(
     update.current_version = input.current_version;
     if update.needs_update
         && update.action == UpdateAction::Download
-        && crate::download::package_kind_for_asset_url(&update.asset.asset_url)
-            == crate::download::PackageKind::Unknown
+        && !package_auto_installable(&input.request.client_id, &update.asset.asset_url)
     {
         update.action = UpdateAction::OpenUrl;
         update.action_url = Some(update.asset.asset_url.clone());
@@ -283,8 +297,7 @@ async fn check_manifest_update(
 fn download_update(input: DownloadUpdateInput) -> ClientUpdateCheck {
     let needs_update =
         crate::version::is_update_needed(input.current_version.as_deref(), &input.latest_version);
-    let package_kind = crate::download::package_kind_for_asset_url(&input.asset.asset_url);
-    if needs_update && package_kind == crate::download::PackageKind::Unknown {
+    if needs_update && !package_auto_installable(&input.client_id, &input.asset.asset_url) {
         let action_url = Some(input.asset.asset_url.clone());
         return manual_update(
             ManualUpdateInput {

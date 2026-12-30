@@ -35,12 +35,15 @@ pub mod instance;
 pub mod playtime;
 /// 配置方案（账号式配置档案）与 Steam 第三方覆盖模型。
 pub mod profile;
-/// 重新导出版本实例的配置模式与更新策略。
-pub use instance::{ClientProfileMode, ClientUpdatePolicy};
+/// 重新导出版本实例的配置模式、更新策略与启动设置。
+pub use instance::{
+    ClientAutoUpdatePolicy, ClientProfileMode, ClientUpdatePolicy, LaunchEnvVar, LaunchOptions,
+    UpdateCheckPolicy, UpdateDownloadPolicy, UpdateInstallPolicy,
+};
 /// 导出配置方案与 Steam 覆盖模型。
 pub use profile::{
-    ConfigBackupEntry, ConfigProfile, SteamOverrideInspection, SteamOverrideRecord,
-    SteamOverrideState,
+    ConfigBackupEntry, ConfigProfile, ConfigProfileFile, ConfigProfileFileCategory,
+    SteamOverrideInspection, SteamOverrideRecord, SteamOverrideState,
 };
 
 /// 表示客户端识别结果的可信度。
@@ -140,7 +143,7 @@ pub enum UpdateAction {
 pub enum UpdateCheckReason {
     /// 客户端不在内置 catalog 中（未知 client_id）。
     ClientNotInCatalog,
-    /// 该渠道下无匹配的 release（如配置 nightly 但仓库无 nightly tag）。
+    /// 该渠道下无匹配的 release（如选择 preview 但仓库无预发布版本）。
     NoReleaseForChannel,
     /// release 存在但无当前平台的匹配资产。
     NoAssetForPlatform,
@@ -199,6 +202,12 @@ pub struct ClientInstallation {
     /// 该版本实例的更新策略。
     #[serde(default)]
     pub update_policy: ClientUpdatePolicy,
+    /// 自动检查 / 下载 / 安装策略（逐客户端覆盖）。
+    #[serde(default)]
+    pub auto_update_policy: ClientAutoUpdatePolicy,
+    /// 该版本实例的高级启动设置（参数、环境变量、工作目录、本次启动脚本）。
+    #[serde(default)]
+    pub launch_options: LaunchOptions,
     /// 当前机器对该客户端的启动兼容性诊断。
     #[serde(default)]
     pub compatibility: ClientCompatibility,
@@ -264,7 +273,7 @@ pub struct AppSettings {
     #[serde(default = "default_close_panel_after_launch")]
     pub close_panel_after_launch: bool,
     /// 应用启动后是否自动检查默认客户端更新。
-    #[serde(default)]
+    #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
     /// 是否开机自动启动。
     #[serde(default = "default_autostart")]
@@ -318,7 +327,7 @@ impl Default for AppSettings {
         Self {
             network_route: None,
             close_panel_after_launch: default_close_panel_after_launch(),
-            auto_check_updates: false,
+            auto_check_updates: default_auto_check_updates(),
             autostart: default_autostart(),
             exit_game_show_launcher: default_exit_game_show_launcher(),
             close_behavior: default_close_behavior(),
@@ -331,6 +340,10 @@ impl Default for AppSettings {
 }
 
 fn default_close_panel_after_launch() -> bool {
+    true
+}
+
+fn default_auto_check_updates() -> bool {
     true
 }
 

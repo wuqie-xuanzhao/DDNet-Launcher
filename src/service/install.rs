@@ -51,6 +51,7 @@ impl Backend {
         job_id: &str,
     ) -> Result<DownloadJob, ManagerError> {
         self.ensure_storage_idle()?;
+        self.ensure_launcher_update_idle()?;
         let Some(job) = load_download_job_snapshot(&self.manager, &self.registry, job_id)? else {
             return Err(ManagerError::NotFound(format!(
                 "download job not found: {job_id}"
@@ -160,8 +161,29 @@ fn run_install_blocking(
         &context.attempt_id,
     );
     let package_kind = crate::download::package_kind_for_asset_url(&context.job.asset_url);
+    if package_kind == crate::download::PackageKind::SetupExe {
+        return run_setup_install_transaction(&context, client, &cache_path, &rollback_dir);
+    }
     let install_result: Result<(), ManagerError> =
         crate::download::auto_install_guard(package_kind)
+            .and_then(|()| {
+                let setup_instance = Path::new(&client.install_dir)
+                    .join("QmClient-Setup.ini")
+                    .is_file();
+                if setup_instance
+                    && crate::client_catalog::normalize_client_id(&client.client_id) == "qmclient"
+                    && matches!(
+                        package_kind,
+                        crate::download::PackageKind::SevenZip | crate::download::PackageKind::Zip
+                    )
+                {
+                    return Err(ManagerError::Internal(
+                        "QmClient Setup 安装实例禁止用 7z/zip 覆盖，请使用 Setup 静默安装。"
+                            .to_string(),
+                    ));
+                }
+                Ok(())
+            })
             .and_then(|()| {
                 crate::download::verify_downloaded_file(
                     &cache_path,
@@ -435,3 +457,7 @@ fn apply_rollback_validation(
     }
     Ok(updated)
 }
+
+#[cfg(test)]
+#[path = "../test/service_install.rs"]
+mod tests;

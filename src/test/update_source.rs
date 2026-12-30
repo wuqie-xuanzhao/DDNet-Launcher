@@ -71,3 +71,31 @@ fn unavailable_check_builds_correct_fields() {
     assert!(result.message.is_some());
     assert_eq!(result.reason, UpdateCheckReason::AutoUpdateDisabled);
 }
+
+#[test]
+fn package_auto_installable_allows_only_qmclient_setup_executables() {
+    assert!(super::package_auto_installable(
+        "qmclient",
+        "https://example.test/QmClient-Setup.exe"
+    ));
+    assert!(super::package_auto_installable(
+        "qmclient",
+        "https://example.test/QmClient-Setup-arm64.exe"
+    ));
+    assert!(super::package_auto_installable(
+        "qmclient",
+        "https://example.test/QmClient-windows.7z"
+    ));
+    assert!(!super::package_auto_installable(
+        "ddnet",
+        "https://example.test/QmClient-Setup.exe"
+    ));
+    assert!(!super::package_auto_installable(
+        "qmclient",
+        "https://example.test/other.exe"
+    ));
+    assert!(!super::package_auto_installable(
+        "qmclient",
+        "https://example.test/QmClient.tar.gz"
+    ));
+}

@@ -3,6 +3,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod storage_cfg;
+use storage_cfg::preserve_existing_storage_cfg;
+
 /// 将 staging 中的客户端安装到目标目录，并为旧安装创建回滚目录。
 pub fn install_staged_client(
     staged_client_dir: &Path,
@@ -29,6 +32,10 @@ pub fn install_staged_client(
     }
 
     copy_dir_recursive(staged_client_dir, &replacement_dir)?;
+    if let Err(error) = preserve_existing_storage_cfg(install_dir, &replacement_dir) {
+        let _ = fs::remove_dir_all(&replacement_dir);
+        return Err(error);
+    }
     let replacement_client = crate::client_scan::validate_client_dir(&replacement_dir)
         .map_err(|error| ManagerError::Internal(error.to_string()))?;
     if replacement_client.health != crate::models::ClientHealth::Ok {

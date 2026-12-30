@@ -4,32 +4,49 @@
 //! 中的 `*.cfg` 文件，不触碰 maps / demos / 缓存，也不为版本实例做目录隔离。
 
 use crate::error::ManagerError;
-use crate::models::{ConfigBackupEntry, ConfigProfile};
+use crate::models::{ConfigBackupEntry, ConfigProfile, ConfigProfileFile};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// 每个客户端保留的自动备份数量上限。
 const MAX_BACKUPS_PER_CLIENT: usize = 20;
 /// 单个配置文件大小上限（避免误纳入异常大文件）。
-const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// 单个 QmClient 配置包（`.qmconfig`）大小上限。
+pub(crate) const MAX_QM_CONFIG_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// 单个配置方案可包含的文件数量上限。
+pub(crate) const MAX_PROFILE_FILES: usize = 512;
+/// 单个配置方案文件总大小上限。
+pub(crate) const MAX_PROFILE_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// 导入配置包的最大条目数。
-const MAX_IMPORT_ENTRIES: usize = 128;
+const MAX_IMPORT_ENTRIES: usize = 512;
 /// 导入配置包总解压大小上限。
-const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
 mod backend;
+mod backup;
 mod common;
 mod editor;
+mod export;
+mod operations;
+mod session;
+mod storage;
 pub(crate) use common::now_rfc3339;
-use common::{is_cfg_file, parse_identity, read_cfg_files};
+use common::{collect_profile_files, parse_identity};
+use storage::{
+    build_file_entries, is_supported_client, read_backup_meta, read_json_file, read_profile_files,
+    read_profile_manifest, validate_client_id, validate_profile_manifest, validate_token,
+    write_files_atomic, write_json_atomic,
+};
 
 /// 基于数据根目录与客户端配置根目录的配置方案存储。
 #[derive(Clone, Debug)]
 pub(crate) struct ConfigProfileStore {
     data_root: PathBuf,
     config_root: PathBuf,
+    /// 便携安装解析出的客户端配置根（client_id -> 目录）。
+    portable_roots: BTreeMap<String, PathBuf>,
 }
 
 /// 持久化的活动方案映射。
@@ -43,6 +60,9 @@ struct ActiveProfiles {
 #[derive(Serialize, Deserialize)]
 struct BackupMeta {
     entry: ConfigBackupEntry,
+    /// 备份文件摘要清单；旧备份为空时保持兼容读取。
+    #[serde(default)]
+    file_entries: Vec<ConfigProfileFile>,
 }
 
 impl ConfigProfileStore {
@@ -51,6 +71,7 @@ impl ConfigProfileStore {
         Self {
             data_root: data_root.to_path_buf(),
             config_root: config_root.to_path_buf(),
+            portable_roots: BTreeMap::new(),
         }
     }
 
@@ -80,11 +101,20 @@ impl ConfigProfileStore {
     ///
     /// DDNet 遵循官方行为：优先 `%APPDATA%\DDNet`，仅在该目录不存在且
     /// `%APPDATA%\Teeworlds` 存在时回退到 Teeworlds 目录。
+    /// QmClient 与 DDNet 共用 `%APPDATA%\DDNet`，不回退 Teeworlds。
     pub(crate) fn config_dir(&self, client_id: &str) -> Result<PathBuf, ManagerError> {
         validate_client_id(client_id)?;
+        if let Some(root) = self.portable_roots.get(client_id) {
+            return Ok(root.clone());
+        }
         let name = match client_id {
             "teeworlds" => "Teeworlds",
-            _ => "DDNet",
+            "ddnet" | "qmclient" => "DDNet",
+            _ => {
+                return Err(ManagerError::Internal(format!(
+                    "不支持的配置方案客户端：{client_id}"
+                )))
+            }
         };
         let primary = self.config_root.join(name);
         if client_id == "ddnet" && !primary.is_dir() {
@@ -98,17 +128,32 @@ impl ConfigProfileStore {
 
     /// 自动识别现有 `%APPDATA%\DDNet` / `%APPDATA%\Teeworlds` 配置并生成账号条目。
     ///
-    /// 仅在该客户端尚无任何方案，或尚无生效方案时补充“当前配置”账号；
-    /// 不会覆盖已有账号或改写客户端配置。
+    /// 旧接口保持兼容：等价于不识别 QmClient。仅测试保留该入口。
+    #[cfg(test)]
     pub(crate) fn ensure_detected_profiles(
         &self,
         include_teeworlds: bool,
     ) -> Result<(), ManagerError> {
-        for client_id in ["ddnet", "teeworlds"] {
+        self.ensure_detected_profiles_with_clients(include_teeworlds, false)
+    }
+
+    /// 自动识别现有客户端配置并生成账号条目。
+    ///
+    /// 仅在该客户端尚无任何方案，或尚无生效方案时补充“当前配置”账号；
+    /// 不会覆盖已有账号或改写客户端配置。
+    pub(crate) fn ensure_detected_profiles_with_clients(
+        &self,
+        include_teeworlds: bool,
+        include_qmclient: bool,
+    ) -> Result<(), ManagerError> {
+        for client_id in ["ddnet", "teeworlds", "qmclient"] {
             if client_id == "teeworlds" && !include_teeworlds {
                 continue;
             }
-            let files = read_cfg_files(&self.config_dir(client_id)?)?;
+            if client_id == "qmclient" && !include_qmclient {
+                continue;
+            }
+            let files = collect_profile_files(client_id, &self.config_dir(client_id)?)?;
             if files.is_empty() {
                 continue;
             }
@@ -147,7 +192,9 @@ impl ConfigProfileStore {
         let Ok(profile_dir) = self.profile_dir(&profile.client_id, &profile.id) else {
             return false;
         };
-        let Ok(stored) = read_profile_files(&profile_dir) else {
+        let Ok(stored) =
+            read_profile_files(&profile_dir, &profile.client_id, &profile.file_entries)
+        else {
             return false;
         };
         stored.len() == current_files.len()
@@ -158,6 +205,8 @@ impl ConfigProfileStore {
     }
 
     /// 列出全部配置方案（按客户端、名称排序），并标记当前活动方案。
+    ///
+    /// 单个损坏的 `profile.json` 只跳过并记录错误，不影响其它方案读取。
     pub(crate) fn list_profiles(&self) -> Result<Vec<ConfigProfile>, ManagerError> {
         let active = self.load_active_map()?;
         let mut profiles = Vec::new();
@@ -189,7 +238,23 @@ impl ConfigProfileStore {
                 if !manifest.is_file() {
                     continue;
                 }
-                let mut profile = read_profile_manifest(&manifest)?;
+                let mut profile = match read_profile_manifest(&manifest) {
+                    Ok(profile) => profile,
+                    Err(error) => {
+                        eprintln!(
+                            "skipping invalid config profile manifest {}: {error}",
+                            manifest.display()
+                        );
+                        continue;
+                    }
+                };
+                if let Err(error) = validate_profile_manifest(&profile) {
+                    eprintln!(
+                        "skipping invalid config profile manifest {}: {error}",
+                        manifest.display()
+                    );
+                    continue;
+                }
                 profile.is_active = active
                     .get(&profile.client_id)
                     .is_some_and(|id| id == &profile.id);
@@ -225,7 +290,7 @@ impl ConfigProfileStore {
             return Err(ManagerError::Internal("配置方案名称不能为空。".to_string()));
         }
         let config_dir = self.config_dir(client_id)?;
-        let files = read_cfg_files(&config_dir)?;
+        let files = collect_profile_files(client_id, &config_dir)?;
         if files.is_empty() {
             return Err(ManagerError::Internal(format!(
                 "在 {} 未找到配置文件，无法创建配置方案。",
@@ -237,17 +302,19 @@ impl ConfigProfileStore {
         let profile_dir = self.profile_dir(client_id, &id)?;
         let created_at = now_rfc3339();
         let profile = ConfigProfile {
+            schema_version: 2,
             id,
             client_id: client_id.to_string(),
             display_name: display_name.to_string(),
             identity_summary: parse_identity(&files),
             files: files.iter().map(|(name, _)| name.clone()).collect(),
+            file_entries: build_file_entries(client_id, &files)?,
             created_at: created_at.clone(),
             updated_at: created_at,
             is_active: false,
         };
         let result = (|| -> Result<(), ManagerError> {
-            write_files_atomic(&profile_dir.join("files"), &files)?;
+            write_files_atomic(&profile_dir.join("files"), client_id, &files)?;
             write_json_atomic(&profile_dir.join("profile.json"), &profile)?;
             Ok(())
         })();
@@ -267,49 +334,16 @@ impl ConfigProfileStore {
                 "当前配置目录没有可保存的配置文件。".to_string(),
             ));
         }
+        self.backup_profile_files(&profile, "更新方案前自动备份")?;
         let mut updated = profile.clone();
+        updated.schema_version = 2;
         updated.files = files.iter().map(|(name, _)| name.clone()).collect();
+        updated.file_entries = build_file_entries(&profile.client_id, &files)?;
         updated.identity_summary = parse_identity(&files);
         updated.updated_at = now_rfc3339();
-        self.backup_profile_files(&profile, "更新方案前自动备份")?;
         let profile_dir = self.profile_dir(&profile.client_id, &profile.id)?;
-        write_files_atomic(&profile_dir.join("files"), &files)?;
+        write_files_atomic(&profile_dir.join("files"), &profile.client_id, &files)?;
         write_json_atomic(&profile_dir.join("profile.json"), &updated)?;
-        Ok(updated)
-    }
-
-    /// 把指定方案应用到共享配置目录；应用前先回写活动方案并自动备份当前配置。
-    pub(crate) fn apply(&self, profile_id: &str) -> Result<ConfigProfile, ManagerError> {
-        let profile = self.read_profile(profile_id)?;
-        let active = self.load_active_map()?;
-        if let Some(active_id) = active.get(&profile.client_id) {
-            if active_id != &profile.id {
-                if let Ok(active_profile) = self.read_profile(active_id) {
-                    let _ = self.capture_current_into(&active_profile, "切换方案前自动保存");
-                }
-            }
-        }
-        let source_files = read_profile_files(&self.profile_dir(&profile.client_id, &profile.id)?)?;
-        if source_files.is_empty() {
-            return Err(ManagerError::Internal(
-                "目标配置方案没有配置文件，拒绝应用。".to_string(),
-            ));
-        }
-        let config_dir = self.config_dir(&profile.client_id)?;
-        let current_files = read_cfg_files(&config_dir)?;
-        self.backup_current(
-            &profile.client_id,
-            Some(profile.id.clone()),
-            "应用方案前自动备份",
-            &current_files,
-        )?;
-        if let Err(error) = replace_config_files(&config_dir, &source_files) {
-            let _ = replace_config_files(&config_dir, &current_files);
-            return Err(error);
-        }
-        self.set_active(&profile.client_id, &profile.id)?;
-        let mut updated = profile;
-        updated.is_active = true;
         Ok(updated)
     }
 
@@ -342,11 +376,13 @@ impl ConfigProfileStore {
         }
         self.backup_profile_files(profile, reason)?;
         let mut updated = profile.clone();
+        updated.schema_version = 2;
         updated.files = files.iter().map(|(name, _)| name.clone()).collect();
+        updated.file_entries = build_file_entries(&profile.client_id, &files)?;
         updated.identity_summary = parse_identity(&files);
         updated.updated_at = now_rfc3339();
         let profile_dir = self.profile_dir(&profile.client_id, &profile.id)?;
-        write_files_atomic(&profile_dir.join("files"), &files)?;
+        write_files_atomic(&profile_dir.join("files"), &profile.client_id, &files)?;
         write_json_atomic(&profile_dir.join("profile.json"), &updated)?;
         Ok(updated)
     }
@@ -392,48 +428,6 @@ impl ConfigProfileStore {
         Ok(entries)
     }
 
-    /// 恢复指定配置备份到共享配置目录，并在恢复前自动备份当前配置。
-    pub(crate) fn restore_backup(
-        &self,
-        client_id: &str,
-        backup_id: &str,
-    ) -> Result<(), ManagerError> {
-        validate_client_id(client_id)?;
-        validate_token(backup_id, "配置备份 ID")?;
-        let backup_dir = self.backups_dir(client_id)?.join(backup_id);
-        let meta = read_backup_meta(&backup_dir.join("backup.json"))?;
-        if meta.entry.client_id != client_id {
-            return Err(ManagerError::Internal(
-                "配置备份与客户端类型不匹配。".to_string(),
-            ));
-        }
-        let restore_files = read_profile_files(&backup_dir)?;
-        if restore_files.is_empty() {
-            return Err(ManagerError::Internal(
-                "配置备份中没有可恢复的配置文件。".to_string(),
-            ));
-        }
-        let config_dir = self.config_dir(client_id)?;
-        let current_files = read_cfg_files(&config_dir)?;
-        self.backup_current(
-            client_id,
-            meta.entry.profile_id.clone(),
-            "恢复配置备份前自动备份",
-            &current_files,
-        )?;
-        if let Err(error) = replace_config_files(&config_dir, &restore_files) {
-            let _ = replace_config_files(&config_dir, &current_files);
-            return Err(error);
-        }
-        // 让活动账号跟随恢复后的共享配置，避免界面身份与实际配置不一致。
-        if let Some(profile_id) = self.load_active_map()?.get(client_id).cloned() {
-            if let Ok(profile) = self.read_profile(&profile_id) {
-                let _ = self.capture_current_into(&profile, "恢复备份后同步账号");
-            }
-        }
-        Ok(())
-    }
-
     fn backup_current(
         &self,
         client_id: &str,
@@ -452,34 +446,12 @@ impl ConfigProfileStore {
         profile: &ConfigProfile,
         reason: &str,
     ) -> Result<(), ManagerError> {
-        let files = read_profile_files(&self.profile_dir(&profile.client_id, &profile.id)?)?;
+        let files = read_profile_files(
+            &self.profile_dir(&profile.client_id, &profile.id)?,
+            &profile.client_id,
+            &profile.file_entries,
+        )?;
         self.backup_current(&profile.client_id, Some(profile.id.clone()), reason, &files)
-    }
-
-    fn write_backup(
-        &self,
-        client_id: &str,
-        profile_id: Option<String>,
-        reason: &str,
-        files: &[(String, Vec<u8>)],
-    ) -> Result<(), ManagerError> {
-        let backup_dir = self.backups_dir(client_id)?;
-        fs::create_dir_all(&backup_dir)
-            .map_err(|error| ManagerError::Internal(format!("创建配置备份目录失败：{error}")))?;
-        let id = unique_backup_id(&backup_dir);
-        let dir = backup_dir.join(&id);
-        let entry = ConfigBackupEntry {
-            id,
-            client_id: client_id.to_string(),
-            profile_id,
-            reason: reason.to_string(),
-            created_at: now_rfc3339(),
-            files: files.iter().map(|(name, _)| name.clone()).collect(),
-        };
-        write_files_atomic(&dir.join("files"), files)?;
-        write_json_atomic(&dir.join("backup.json"), &BackupMeta { entry })?;
-        prune_backups(&backup_dir, MAX_BACKUPS_PER_CLIENT);
-        Ok(())
     }
 
     fn load_active_map(&self) -> Result<BTreeMap<String, String>, ManagerError> {
@@ -529,7 +501,6 @@ impl ConfigProfileStore {
         output_path: Option<&str>,
     ) -> Result<String, ManagerError> {
         let profile = self.read_profile(profile_id)?;
-        let files = read_profile_files(&self.profile_dir(&profile.client_id, &profile.id)?)?;
         if files.is_empty() {
             return Err(ManagerError::Internal(
                 "配置方案没有可导出的文件。".to_string(),
@@ -544,7 +515,6 @@ impl ConfigProfileStore {
                 .map_err(|error| ManagerError::Internal(format!("创建导出目录失败：{error}")))?;
         }
         let tmp = output.with_extension("zip.tmp");
-        let result = write_profile_zip(&tmp, &profile, &files);
         match result {
             Ok(()) => {
                 replace_file_atomic(&tmp, &output)?;
@@ -606,7 +576,6 @@ impl ConfigProfileStore {
         profile.identity_summary = parse_identity(&files);
         let dir = self.profile_dir(&profile.client_id, &profile.id)?;
         let result = (|| -> Result<(), ManagerError> {
-            write_files_atomic(&dir.join("files"), &files)?;
             write_json_atomic(&dir.join("profile.json"), &profile)?;
             Ok(())
         })();
@@ -623,13 +592,11 @@ fn validate_client_id(client_id: &str) -> Result<(), ManagerError> {
         Ok(())
     } else {
         Err(ManagerError::Internal(format!(
-            "当前配置方案仅支持 DDNet / Teeworlds，不支持的客户端：{client_id}"
         )))
     }
 }
 
 fn is_supported_client(client_id: &str) -> bool {
-    matches!(client_id, "ddnet" | "teeworlds")
 }
 
 fn validate_token(value: &str, label: &str) -> Result<(), ManagerError> {
@@ -644,31 +611,16 @@ fn validate_token(value: &str, label: &str) -> Result<(), ManagerError> {
     Ok(())
 }
 
-fn read_profile_files(profile_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, ManagerError> {
     let files_dir = profile_dir.join("files");
     if !files_dir.is_dir() {
         return Ok(Vec::new());
     }
     let mut files = Vec::new();
-    for entry in fs::read_dir(&files_dir)
-        .map_err(|error| ManagerError::Internal(format!("读取配置方案文件失败：{error}")))?
-    {
-        let entry = entry.map_err(|error| {
-            ManagerError::Internal(format!("读取配置方案文件条目失败：{error}"))
-        })?;
-        let path = entry.path();
-        if !path.is_file() || !is_cfg_file(&path) {
             continue;
         }
-        let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-        if size > MAX_CONFIG_FILE_BYTES {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().to_string();
-        let bytes = fs::read(&path).map_err(|error| {
-            ManagerError::Internal(format!("读取方案文件 {name} 失败：{error}"))
         })?;
-        files.push((name, bytes));
     }
     files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(files)
@@ -728,7 +680,6 @@ fn replace_file_atomic(tmp: &Path, target: &Path) -> Result<(), ManagerError> {
     Ok(())
 }
 
-fn write_files_atomic(target_dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), ManagerError> {
     let tmp_dir = target_dir.with_extension("tmp");
     if tmp_dir.exists() {
         fs::remove_dir_all(&tmp_dir)
@@ -737,8 +688,6 @@ fn write_files_atomic(target_dir: &Path, files: &[(String, Vec<u8>)]) -> Result<
     fs::create_dir_all(&tmp_dir)
         .map_err(|error| ManagerError::Internal(format!("创建临时配置目录失败：{error}")))?;
     for (name, bytes) in files {
-        validate_file_name(name)?;
-        fs::write(tmp_dir.join(name), bytes).map_err(|error| {
             ManagerError::Internal(format!("写入配置文件 {name} 失败：{error}"))
         })?;
     }
@@ -751,29 +700,10 @@ fn write_files_atomic(target_dir: &Path, files: &[(String, Vec<u8>)]) -> Result<
             .map_err(|error| ManagerError::Internal(format!("替换配置目录前备份失败：{error}")))?;
     }
     if let Err(error) = fs::rename(&tmp_dir, target_dir) {
-        if old_dir.exists() {
-            let _ = fs::rename(&old_dir, target_dir);
-        }
         let _ = fs::remove_dir_all(&tmp_dir);
-        return Err(ManagerError::Internal(format!("写入配置目录失败：{error}")));
     }
     if old_dir.exists() {
         let _ = fs::remove_dir_all(&old_dir);
-    }
-    Ok(())
-}
-
-fn validate_file_name(name: &str) -> Result<(), ManagerError> {
-    let path = Path::new(name);
-    if name.is_empty()
-        || name.len() > 200
-        || path.components().count() != 1
-        || name.contains('/')
-        || name.contains('\\')
-        || name.contains(':')
-        || !name.to_ascii_lowercase().ends_with(".cfg")
-    {
-        return Err(ManagerError::Internal(format!("非法配置文件名：{name}")));
     }
     Ok(())
 }
@@ -784,24 +714,9 @@ fn replace_config_files(
 ) -> Result<(), ManagerError> {
     fs::create_dir_all(config_dir)
         .map_err(|error| ManagerError::Internal(format!("创建客户端配置目录失败：{error}")))?;
-    for entry in fs::read_dir(config_dir)
-        .map_err(|error| ManagerError::Internal(format!("读取客户端配置目录失败：{error}")))?
-    {
-        let entry = entry
-            .map_err(|error| ManagerError::Internal(format!("读取客户端配置条目失败：{error}")))?;
-        let path = entry.path();
-        if path.is_file() && is_cfg_file(&path) {
-            fs::remove_file(&path).map_err(|error| {
-                ManagerError::Internal(format!("替换配置前删除旧文件失败：{error}"))
-            })?;
         }
     }
-    for (name, bytes) in source_files {
-        validate_file_name(name)?;
-        let target = config_dir.join(name);
-        let tmp = config_dir.join(format!(".{name}.writing"));
         fs::write(&tmp, bytes)
-            .map_err(|error| ManagerError::Internal(format!("写入配置 {name} 失败：{error}")))?;
         replace_file_atomic(&tmp, &target)?;
     }
     Ok(())
@@ -861,7 +776,6 @@ fn write_profile_zip(
     zip.write_all(&manifest)
         .map_err(|error| ManagerError::Internal(format!("写入配置清单失败：{error}")))?;
     for (name, bytes) in files {
-        validate_file_name(name)?;
         zip.start_file(format!("files/{name}"), options)
             .map_err(|error| ManagerError::Internal(format!("写入配置导出文件失败：{error}")))?;
         zip.write_all(bytes)
@@ -883,8 +797,6 @@ fn read_profile_zip(archive_path: &Path) -> Result<ImportedProfileBundle, Manage
         return Err(ManagerError::Internal("配置导入包条目过多。".to_string()));
     }
     let mut manifest: Option<ConfigProfile> = None;
-    let mut files = Vec::new();
-    let mut total = 0u64;
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -897,56 +809,24 @@ fn read_profile_zip(archive_path: &Path) -> Result<ImportedProfileBundle, Manage
             continue;
         }
         if name == "manifest.json" {
-            let size = entry.size();
-            if size > MAX_CONFIG_FILE_BYTES {
-                return Err(ManagerError::Internal(
-                    "配置导入包清单文件过大。".to_string(),
-                ));
-            }
-            let mut text = String::new();
-            entry
-                .take(MAX_CONFIG_FILE_BYTES + 1)
-                .read_to_string(&mut text)
-                .map_err(|error| ManagerError::Internal(format!("读取配置清单失败：{error}")))?;
-            if text.len() as u64 > MAX_CONFIG_FILE_BYTES {
-                return Err(ManagerError::Internal(
-                    "配置导入包清单文件过大。".to_string(),
-                ));
-            }
-            manifest =
-                Some(serde_json::from_str(&text).map_err(|error| {
-                    ManagerError::Internal(format!("解析配置清单失败：{error}"))
-                })?);
             continue;
         }
-        let Some(file_name) = name.strip_prefix("files/") else {
             return Err(ManagerError::Internal(format!(
                 "配置导入包包含不支持的条目：{name}"
             )));
         };
-        validate_file_name(file_name)?;
-        let size = entry.size();
-        total = total.saturating_add(size);
-        if size > MAX_CONFIG_FILE_BYTES || total > MAX_IMPORT_BYTES {
-            return Err(ManagerError::Internal("配置导入包内容过大。".to_string()));
         }
-        let mut bytes = Vec::with_capacity(size as usize);
-        entry
             .read_to_end(&mut bytes)
             .map_err(|error| ManagerError::Internal(format!("读取配置导入文件失败：{error}")))?;
-        files.push((file_name.to_string(), bytes));
     }
-    let manifest = manifest
-        .ok_or_else(|| ManagerError::Internal("配置导入包缺少 manifest.json。".to_string()))?;
     if files.is_empty() {
         return Err(ManagerError::Internal(
             "配置导入包没有配置文件。".to_string(),
         ));
-    }
     files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok((manifest, files))
-}
-
 #[cfg(test)]
+#[path = "../test/config_profiles_qmclient.rs"]
+mod qmclient_tests;
 #[path = "../test/config_profiles.rs"]
 mod tests;

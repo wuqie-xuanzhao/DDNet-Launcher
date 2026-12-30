@@ -122,15 +122,13 @@ pub struct GitHubReleaseResponse {
     pub body: Option<String>,
     /// 发布中附带的资产列表。
     pub assets: Vec<GitHubReleaseAsset>,
-    /// 是否为预发布。GitHub `/releases/latest` 自动排除 prerelease，
-    /// 但 `/releases/tags/{tag}` 返回的 nightly release 此字段为 true。
+    /// 是否为预发布。GitHub `/releases/latest` 自动排除 prerelease；
+    /// preview 通道通过 `/releases?per_page=100` 筛选 prerelease 候选。
     #[serde(default)]
     pub prerelease: bool,
-    /// 发布时间（ISO 8601 UTC，如 `2026-06-30T18:46:26Z`）。
-    /// nightly rolling release 的 tag_name 固定为 "nightly"，无法做版本比较，
-    /// 用此字段前 10 位日期生成 `nightly-{YYYY-MM-DD}` 版本号。
+    /// 是否为未发布草稿；预览候选必须过滤 draft。
     #[serde(default)]
-    pub published_at: String,
+    pub draft: bool,
 }
 
 /// 表示 GitHub Release 中的一个资产项。
@@ -167,8 +165,8 @@ pub enum GitHubReleaseCheck {
 
 struct ReleaseSelection {
     platform: String,
-    /// 已规范化的版本号。stable channel 由 `normalize_release_version(tag_name)` 计算，
-    /// nightly channel 由 `nightly_version_from_published_at(published_at)` 计算。
+    /// 已规范化的版本号。stable 与 preview 都保留 tag 规范化后的真实版本
+    /// （如 `4.1` 或 `4.1-preview.3`），不再生成日期版本。
     version: String,
     asset: GitHubReleaseAsset,
 }
@@ -240,82 +238,127 @@ pub async fn fetch_github_releases(
     Ok(response)
 }
 
-/// 从 GitHub 按 tag 拉取单个 release（含 prerelease）。
+/// QmClient 版本比较键：核心段、是否稳定版、预览编号。
+type QmClientVersionKey = ([i32; 4], bool, i32);
+
+/// 解析 QmClient 版本号为可比较的键：核心版本段、是否稳定版、预览编号。
 ///
-/// 与 `/releases/latest` 不同，`/releases/tags/{tag}` 端点会返回该 tag 下的所有
-/// release，包括标记为 prerelease 的 nightly rolling build。用于 nightly channel。
-pub async fn fetch_github_release_by_tag(
-    owner: &str,
-    repo: &str,
-    tag: &str,
-    route: Option<&NetworkRouteConfig>,
-) -> Result<GitHubReleaseResponse, ManagerError> {
-    let url = format!("{GITHUB_API_BASE}/{owner}/{repo}/releases/tags/{tag}");
-    let client = crate::network_route::build_routed_client(
-        route,
-        Some(Duration::from_secs(15)),
-        Some(&user_agent()),
-        true,
-    )?;
-
-    let response = github_api_get(&client, &url)
-        .send()
-        .await
-        .map_err(|error| {
-            ManagerError::ManifestUnreachable(format!(
-                "failed to fetch GitHub release by tag: {error}"
-            ))
-        })?;
-    let response = ensure_github_success(response).await?;
-    let response = response
-        .json::<GitHubReleaseResponse>()
-        .await
-        .map_err(|error| {
-            ManagerError::Internal(format!("failed to parse GitHub release: {error}"))
-        })?;
-
-    Ok(response)
-}
-
-/// 从 GitHub release 的 `published_at` 字段生成 nightly 版本号。
+/// 规则与 QmClient 客户端自身版本解析一致：
+/// - 允许 `X.Y` 或 `X.Y-preview.N`（调用方已去掉 `v` 前缀）；
+/// - 稳定版核心段允许 1..=4 段，预览版必须恰好两段且 N 不含前导零；
+/// - 同核心版本下稳定版大于预览版，预览版之间按 N 数值比较。
 ///
-/// nightly rolling release 的 `tag_name` 固定为 `"nightly"`，无法做版本比较。
-/// 取 `published_at` 前 10 位日期（`YYYY-MM-DD`）生成 `nightly-{date}`，
-/// 供 `is_update_needed` fallback 字符串比较。输入过短或非日期格式时返回
-/// `nightly-unknown`，避免 panic。
-fn nightly_version_from_published_at(published_at: &str) -> String {
-    let date: String = published_at.chars().take(10).collect();
-    // 严格校验 `YYYY-MM-DD` 格式，避免误把短字符串当日期。
-    let valid = date.len() == 10
-        && date.as_bytes()[4] == b'-'
-        && date.as_bytes()[7] == b'-'
-        && date
-            .bytes()
-            .enumerate()
-            .all(|(i, b)| (i == 4 || i == 7) || b.is_ascii_digit());
-    if valid {
-        format!("nightly-{date}")
-    } else {
-        "nightly-unknown".to_string()
+/// 返回 `None` 表示不是可比较的 QmClient 版本。
+fn qmclient_version_key(version: &str) -> Option<QmClientVersionKey> {
+    if version.is_empty() || version.len() >= 32 {
+        return None;
     }
+    let (base, preview) = match version.split_once("-preview.") {
+        Some((base, number)) => {
+            if number.is_empty()
+                || number.starts_with('0')
+                || !number.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            let number = number.parse::<i32>().ok()?;
+            (base, Some(number))
+        }
+        None => (version, None),
+    };
+    let parts: Vec<_> = base.split('.').collect();
+    if parts.is_empty()
+        || parts.len() > 4
+        || (preview.is_some() && parts.len() != 2)
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let mut core = [0_i32; 4];
+    for (index, part) in parts.into_iter().enumerate() {
+        core[index] = part.parse::<i32>().ok()?;
+    }
+    Some((core, preview.is_none(), preview.unwrap_or(0)))
 }
 
-/// 按更新通道（stable/nightly）检查 GitHub Release 并选择当前平台可校验资产。
+/// 从 release 列表中选择版本最高的 QmClient prerelease 候选。
+///
+/// 保留规范化后的真实 tag 版本（如 `4.1-preview.3`），不生成日期版本。
+/// 草稿（draft）与稳定 release 均不进入预览候选。
+fn select_preview_release(
+    releases: Vec<GitHubReleaseResponse>,
+) -> Option<(GitHubReleaseResponse, String)> {
+    let mut best: Option<(QmClientVersionKey, GitHubReleaseResponse, String)> = None;
+    for release in releases {
+        if release.draft || !release.prerelease {
+            continue;
+        }
+        let version = normalize_release_version(&release.tag_name);
+        let Some(key) = qmclient_version_key(&version) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(best_key, _, _)| key > *best_key) {
+            best = Some((key, release, version));
+        }
+    }
+    best.map(|(_, release, version)| (release, version))
+}
+
+/// 按更新通道（stable/preview）检查 GitHub Release 并选择当前平台可校验资产。
 ///
 /// - `stable`：走 `/releases/latest`，版本号用 `normalize_release_version(tag_name)`。
-/// - `nightly`：走 `/releases/tags/{nightly_tag}`，版本号用
-///   `nightly_version_from_published_at(published_at)`。catalog 未配 `nightly_tag`
-///   时返回 `None`（该客户端不支持 nightly）。
+/// - `preview`：仅当 catalog 声明 `supports_preview` 时走
+///   `/releases?per_page=100`，筛选 `prerelease == true` 且版本可解析为
+///   QmClient 版本（`X.Y` 或 `X.Y-preview.N`）的 release，选版本最高者并保留
+///   规范化后的真实版本；没有可用候选时返回 `None`。
+/// - 其他通道（包括已移除的 `nightly`）返回错误。
 pub async fn check_release_by_channel(
     entry: &ClientCatalogEntry,
     platform: &str,
     channel: &str,
     route: Option<&NetworkRouteConfig>,
 ) -> Result<Option<GitHubReleaseCheck>, ManagerError> {
+    check_release_by_channel_query(ReleaseChannelQuery {
+        entry,
+        platform,
+        channel,
+        route,
+        preferred_asset: None,
+    })
+    .await
+}
+
+/// 按渠道检查 GitHub Release 的查询参数。
+pub struct ReleaseChannelQuery<'a> {
+    /// 客户端 catalog 条目。
+    pub entry: &'a ClientCatalogEntry,
+    /// 目标平台标识。
+    pub platform: &'a str,
+    /// 发布渠道（stable / preview）。
+    pub channel: &'a str,
+    /// 可选网络路由。
+    pub route: Option<&'a NetworkRouteConfig>,
+    /// 可选按安装形态指定的优先资产名。
+    pub preferred_asset: Option<&'a str>,
+}
+
+/// 按渠道检查 GitHub Release，并允许按安装形态指定优先资产名。
+pub async fn check_release_by_channel_query(
+    query: ReleaseChannelQuery<'_>,
+) -> Result<Option<GitHubReleaseCheck>, ManagerError> {
+    let ReleaseChannelQuery {
+        entry,
+        platform,
+        channel,
+        route,
+        preferred_asset,
+    } = query;
     let crate::client_catalog::UpdateSourceDescriptor::GithubRelease {
         owner,
         repo,
-        nightly_tag,
+        supports_preview,
         ..
     } = entry.update_source
     else {
@@ -323,23 +366,24 @@ pub async fn check_release_by_channel(
     };
 
     let (release, version) = match channel {
-        "nightly" => {
-            let Some(tag) = nightly_tag else {
-                // 该客户端未配 nightly_tag，不支持 nightly channel。
-                return Ok(None);
-            };
-            let release = fetch_github_release_by_tag(owner, repo, tag, route).await?;
-            let version = nightly_version_from_published_at(&release.published_at);
-            (release, version)
-        }
         "stable" => {
             let release = fetch_latest_github_release(owner, repo, route).await?;
             let version = normalize_release_version(&release.tag_name);
             (release, version)
         }
+        "preview" => {
+            if !supports_preview {
+                return Ok(None);
+            }
+            let releases = fetch_github_releases(owner, repo, route).await?;
+            let Some((release, version)) = select_preview_release(releases) else {
+                return Ok(None);
+            };
+            (release, version)
+        }
         other => {
             // fail-fast：未知 channel 直接报错，避免静默走 stable 掩盖前端契约违规。
-            // 当前前端只产生 "stable"/"nightly"（UpdatePanel.tsx），其他值属于调用方 bug。
+            // 当前后端通道为 "stable"/"preview"，其他值属于调用方 bug。
             return Err(ManagerError::Internal(format!(
                 "unsupported channel: {other}"
             )));
@@ -356,6 +400,7 @@ pub async fn check_release_by_channel(
         release,
         version,
         digests: &digests,
+        preferred_asset,
     })
 }
 
@@ -366,6 +411,7 @@ struct ReleaseAssetSelection<'a> {
     release: GitHubReleaseResponse,
     version: String,
     digests: &'a HashMap<String, String>,
+    preferred_asset: Option<&'a str>,
 }
 
 fn select_release_asset(
@@ -376,12 +422,29 @@ fn select_release_asset(
         return Ok(None);
     }
 
-    let Some(asset) = selection
-        .release
-        .assets
-        .into_iter()
-        .find(|asset| patterns.iter().any(|pattern| asset.name == *pattern))
-    else {
+    // 调用方安装形态指定的首选资产优先，其次按 catalog 声明的顺序查找；
+    // 不依赖 GitHub release.assets 的返回顺序。
+    let preferred = selection
+        .preferred_asset
+        .filter(|name| patterns.contains(name))
+        .and_then(|name| {
+            selection
+                .release
+                .assets
+                .iter()
+                .find(|asset| asset.name == name)
+                .cloned()
+        });
+    let Some(asset) = preferred.or_else(|| {
+        patterns.iter().copied().find_map(|pattern| {
+            selection
+                .release
+                .assets
+                .iter()
+                .find(|asset| asset.name == pattern)
+                .cloned()
+        })
+    }) else {
         return Ok(None);
     };
 
@@ -399,7 +462,7 @@ fn build_update_asset(
     selection: ReleaseSelection,
     digests: &HashMap<String, String>,
 ) -> Result<Option<GitHubReleaseCheck>, ManagerError> {
-    // version 已由调用方规范化（stable: normalize_release_version, nightly: nightly_version_from_published_at）。
+    // version 已由调用方规范化（stable/preview 均保留 release tag 的真实版本）。
     let version = selection.version;
     // 优先用 expanded_assets 的 digest（标准 release API 默认不返回），回退到 asset.digest
     let sha256 = digests.get(&selection.asset.name).cloned().or_else(|| {
@@ -434,6 +497,7 @@ fn asset_patterns_for_platform(
 ) -> &'static [&'static str] {
     let crate::client_catalog::UpdateSourceDescriptor::GithubRelease {
         windows_assets,
+        windows_arm64_assets,
         macos_assets,
         linux_assets,
         ..
@@ -443,7 +507,11 @@ fn asset_patterns_for_platform(
     };
 
     if platform.starts_with("windows") {
-        windows_assets
+        if platform.contains("arm64") || platform.contains("aarch64") {
+            windows_arm64_assets
+        } else {
+            windows_assets
+        }
     } else if platform.starts_with("macos") || platform == "darwin" {
         macos_assets
     } else if platform.starts_with("linux") {

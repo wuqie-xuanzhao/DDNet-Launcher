@@ -1,7 +1,8 @@
 //! 配置账号的创建并使用、重命名与复制操作。
 
 use super::{
-    now_rfc3339, read_profile_files, write_files_atomic, write_json_atomic, ConfigProfileStore,
+    build_file_entries, now_rfc3339, read_profile_files, write_files_atomic, write_json_atomic,
+    ConfigProfileStore,
 };
 use crate::error::ManagerError;
 use crate::models::ConfigProfile;
@@ -52,7 +53,7 @@ impl ConfigProfileStore {
     ) -> Result<ConfigProfile, ManagerError> {
         let source = self.read_profile(profile_id)?;
         let source_dir = self.profile_dir(&source.client_id, &source.id)?;
-        let files = read_profile_files(&source_dir)?;
+        let files = read_profile_files(&source_dir, &source.client_id, &source.file_entries)?;
         if files.is_empty() {
             return Err(ManagerError::Internal(
                 "源配置没有可复制的文件。".to_string(),
@@ -66,18 +67,20 @@ impl ConfigProfileStore {
             .map(str::to_string)
             .unwrap_or_else(|| format!("{} 副本", source.display_name));
         let mut copy = ConfigProfile {
+            schema_version: 2,
             id: id.clone(),
             client_id: source.client_id.clone(),
             display_name: name,
             identity_summary: source.identity_summary.clone(),
             files: files.iter().map(|(name, _)| name.clone()).collect(),
+            file_entries: build_file_entries(&source.client_id, &files)?,
             created_at: now.clone(),
             updated_at: now,
             is_active: false,
         };
         copy.identity_summary = super::parse_identity(&files);
         let dir = self.profile_dir(&copy.client_id, &id)?;
-        write_files_atomic(&dir.join("files"), &files)?;
+        write_files_atomic(&dir.join("files"), &copy.client_id, &files)?;
         write_json_atomic(&dir.join("profile.json"), &copy)?;
         Ok(copy)
     }

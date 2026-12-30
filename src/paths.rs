@@ -80,6 +80,17 @@ pub fn normalize_path_text(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// 返回首次运行安装 QmClient Setup 时的默认目标目录。
+pub fn default_qmclient_client_dir() -> PathBuf {
+    if is_portable() {
+        return data_root().join("clients").join("qmclient");
+    }
+    dirs::data_local_dir()
+        .unwrap_or_else(data_root)
+        .join("DDNetLauncher")
+        .join("qmclient")
+}
+
 /// 返回首次运行下载 DDNet 时的默认目标目录。
 pub fn default_ddnet_client_dir() -> PathBuf {
     if is_portable() {
@@ -116,5 +127,6 @@ mod tests {
     #[test]
     fn default_client_dir_is_absolute() {
         assert!(default_ddnet_client_dir().is_absolute());
+        assert!(default_qmclient_client_dir().is_absolute());
     }
 }

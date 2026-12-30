@@ -102,6 +102,30 @@ async fn download_asset_to_file_rejects_private_hosts_before_network() {
 }
 
 #[tokio::test]
+async fn download_asset_to_file_finalizes_complete_part_file_without_network() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let cache_path = temp_dir.path().join("download.zip");
+    let part_path = crate::download::net::part_file_path(&cache_path);
+    std::fs::write(&part_path, b"done").expect("写入完整部分文件");
+    download_asset_to_file(
+        DownloadFileRequest {
+            asset_url: "https://github.com/example/file.zip",
+            cache_path: &cache_path,
+            expected_size: 4,
+            route: None,
+            candidate_urls: &[],
+            extra_hosts: &[],
+        },
+        None,
+        |_| true,
+    )
+    .await
+    .expect("完整 part 文件应直接完成");
+    assert_eq!(std::fs::read(&cache_path).expect("读取最终缓存"), b"done");
+    assert!(!part_path.exists());
+}
+
+#[tokio::test]
 async fn download_asset_to_file_rejects_untrusted_public_host_before_network() {
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
     let cache_path = temp_dir.path().join("download.zip");

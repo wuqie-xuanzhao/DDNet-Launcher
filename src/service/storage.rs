@@ -11,9 +11,9 @@ use crate::error::ManagerError;
 use crate::onboarding::LauncherState;
 use crate::paths;
 use backup_files::{
-    backup_id_base, is_backup_id_shape, list_backups, load_restore_source, read_backup_meta,
-    unique_backup_id, validate_backup_id, verify_backup_launcher_state, write_backup_meta,
-    BACKUP_META_FILE,
+    backup_id_base, copy_tree, is_backup_id_shape, list_backups, load_restore_source,
+    read_backup_meta, unique_backup_id, validate_backup_id, verify_backup_launcher_state,
+    write_backup_meta, BACKUP_META_FILE,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,6 +41,8 @@ pub struct BackupEntry {
     pub file_count: usize,
     /// 备份中是否包含启动器状态配置文件。
     pub has_launcher_state: bool,
+    /// 备份中是否包含配置方案目录（含 QmClient 凭据）。
+    pub has_config_profiles: bool,
 }
 
 /// 数据目录、缓存与备份仓库的存储概览。
@@ -137,7 +139,7 @@ impl Backend {
             .map_err(|error| ManagerError::Internal(format!("创建备份临时目录失败：{error}")))?;
         let result = self.populate_backup(&tmp_dir, &created_at);
         match result {
-            Ok(has_launcher_state) => {
+            Ok((has_launcher_state, has_config_profiles)) => {
                 let final_dir = backup_root.join(&id);
                 if let Err(error) = fs::rename(&tmp_dir, &final_dir) {
                     let _ = fs::remove_dir_all(&tmp_dir);
@@ -147,10 +149,15 @@ impl Backend {
                 }
                 let mut warnings = Vec::new();
                 let overview = self.overview_or_fallback(&backup_root, &mut warnings);
-                let message = if has_launcher_state {
-                    format!("已创建备份 {id}（数据库与启动器配置）。")
-                } else {
-                    format!("已创建备份 {id}（当前没有启动器配置文件，仅包含数据库）。")
+                let message = match (has_launcher_state, has_config_profiles) {
+                    (true, true) => {
+                        format!("已创建备份 {id}（数据库、启动器配置与配置方案）。")
+                    }
+                    (true, false) => format!("已创建备份 {id}（数据库与启动器配置）。"),
+                    (false, true) => format!("已创建备份 {id}（数据库与配置方案）。"),
+                    (false, false) => {
+                        format!("已创建备份 {id}（当前没有启动器配置或配置方案，仅包含数据库）。")
+                    }
                 };
                 Ok(StorageOutcome {
                     overview,
@@ -173,22 +180,67 @@ impl Backend {
         backup_dir: &str,
         backup_id: &str,
     ) -> Result<StorageOutcome, ManagerError> {
-        let _maintenance = self.begin_storage_maintenance()?;
+        let maintenance = self.begin_storage_maintenance()?;
         let backup_root = self.resolve_backup_dir(backup_dir)?;
         let source = load_restore_source(&backup_root, backup_id)?;
         self.ensure_no_active_operations()?;
         self.ensure_no_running_clients_for_restore()?;
         let previous_autostart = self.load_settings().map(|s| s.autostart).unwrap_or(false);
-        self.registry.restore_database_from(&source.database)?;
+        let rollback_db = self.data_root.join(format!(
+            ".restore-rollback-{}-{}.sqlite",
+            std::process::id(),
+            OffsetDateTime::now_utc().unix_timestamp_nanos()
+        ));
+        self.registry.snapshot_database_to(&rollback_db)?;
+        if let Err(error) = self.registry.restore_database_from(&source.database) {
+            let rollback_result = self.registry.restore_database_from(&rollback_db);
+            let message = match rollback_result {
+                Ok(()) => {
+                    let _ = fs::remove_file(&rollback_db);
+                    format!("恢复数据库失败，已回滚到恢复前数据库：{error}")
+                }
+                Err(rollback_error) => format!(
+                    "恢复数据库失败：{error}；回滚恢复前数据库也失败：{rollback_error}；恢复前数据库快照保留在 {} 以便手动处理。",
+                    rollback_db.display()
+                ),
+            };
+            return Err(ManagerError::Internal(message));
+        }
+        if let Some(config_profiles) = &source.config_profiles {
+            if let Err(error) = restore_config_profiles_dir(
+                config_profiles,
+                &self.data_root.join("config_profiles"),
+            ) {
+                let rollback_result = self.registry.restore_database_from(&rollback_db);
+                let message = match rollback_result {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&rollback_db);
+                        format!(
+                            "配置方案目录恢复失败，已回滚数据库：{error}；备份 {} 仍保留。",
+                            source.id
+                        )
+                    }
+                    Err(rollback_error) => format!(
+                        "配置方案目录恢复失败：{error}；数据库回滚也失败：{rollback_error}；恢复前数据库快照保留在 {} 以便手动处理；备份 {} 仍保留。",
+                        rollback_db.display(),
+                        source.id
+                    ),
+                };
+                return Err(ManagerError::Internal(message));
+            }
+        }
+        let _ = fs::remove_file(&rollback_db);
         let mut warnings = Vec::new();
-        // 备份中可能残留打开中的游玩会话；先按当前进程状态结算，避免把旧会话误当正在游玩。
-        self.settle_open_play_sessions();
         if let Err(error) = self.reload_recovered_download_jobs() {
             warnings.push(format!("重新加载下载恢复列表失败：{error}"));
         }
         let restored_launcher_state =
             self.apply_restored_launcher_state(source.launcher_state, &mut warnings);
         self.reconcile_autostart_after_restore(previous_autostart, &mut warnings);
+        drop(maintenance);
+        // 备份中可能残留打开中的游玩会话；维护锁释放后再结算，允许配置收尾正常执行。
+        self.settle_open_play_sessions();
+        self.settle_orphan_temp_sessions();
         let overview = self.overview_or_fallback(&backup_root, &mut warnings);
         Ok(StorageOutcome {
             overview,
@@ -373,8 +425,12 @@ impl Backend {
         Ok(())
     }
 
-    /// 把数据库快照与启动器状态配置写入备份临时目录，返回是否包含状态配置。
-    fn populate_backup(&self, target_dir: &Path, created_at: &str) -> Result<bool, ManagerError> {
+    /// 把数据库快照、启动器状态与配置方案目录写入备份临时目录。
+    fn populate_backup(
+        &self,
+        target_dir: &Path,
+        created_at: &str,
+    ) -> Result<(bool, bool), ManagerError> {
         let database_target = target_dir.join(paths::DATABASE_FILE_NAME);
         self.registry.snapshot_database_to(&database_target)?;
         let state_source = self.data_root.join(paths::LAUNCHER_STATE_FILE_NAME);
@@ -388,8 +444,18 @@ impl Backend {
                 ManagerError::Internal(format!("复制启动器配置到备份失败：{error}"))
             })?;
         }
-        write_backup_meta(target_dir, created_at, has_launcher_state)?;
-        Ok(has_launcher_state)
+        let config_profiles_source = self.data_root.join("config_profiles");
+        let has_config_profiles = config_profiles_source.is_dir();
+        if has_config_profiles {
+            copy_tree(&config_profiles_source, &target_dir.join("config_profiles"))?;
+        }
+        write_backup_meta(
+            target_dir,
+            created_at,
+            has_launcher_state,
+            has_config_profiles,
+        )?;
+        Ok((has_launcher_state, has_config_profiles))
     }
 
     /// 清空内存任务并从恢复后的注册表重新加载下载恢复项。

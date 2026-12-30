@@ -21,18 +21,20 @@ pub enum UpdateSourceDescriptor {
         owner: &'static str,
         /// GitHub repo。
         repo: &'static str,
-        /// Windows 资产名模式。
+        /// Windows 资产名模式（按优先顺序匹配）。
         windows_assets: &'static [&'static str],
+        /// Windows ARM64 资产名模式（按优先顺序匹配）。
+        windows_arm64_assets: &'static [&'static str],
         /// macOS 资产名模式。
         macos_assets: &'static [&'static str],
         /// Linux 资产名模式。
         linux_assets: &'static [&'static str],
-        /// nightly channel 的 rolling release tag 名（如 `"nightly"`）。
+        /// 是否支持 `preview` 预览渠道。
         ///
-        /// `Some` 表示该客户端支持 nightly channel，启动器按此 tag 拉
-        /// `/releases/tags/{nightly_tag}` 获取最新预发布构建；`None` 表示不支持
-        /// nightly，前端选 nightly 时返回无可用更新。
-        nightly_tag: Option<&'static str>,
+        /// `true` 表示该客户端支持从 GitHub `/releases?per_page=100` 中选择
+        /// 符合 QmClient 版本规则的 prerelease；`false` 表示不支持，前端选择
+        /// preview 时返回无可用更新。
+        supports_preview: bool,
     },
     /// DDNet 官方下载页更新源。
     DdnetOfficial,
@@ -146,10 +148,15 @@ const CATALOG: &[ClientCatalogEntry] = &[
         update_source: UpdateSourceDescriptor::GithubRelease {
             owner: "wxj881027",
             repo: "QmClient",
-            windows_assets: &["QmClient-windows.zip", "QmClient-windows.7z"],
+            windows_assets: &[
+                "QmClient-windows.7z",
+                "QmClient-windows.zip",
+                "QmClient-Setup.exe",
+            ],
+            windows_arm64_assets: &["QmClient-Setup-arm64.exe"],
             macos_assets: &["QmClient-macOS.dmg"],
-            linux_assets: &["QmClient-ubuntu.tar.xz"],
-            nightly_tag: Some("nightly"),
+            linux_assets: &["QmClient-ubuntu-24.04.tar.xz", "QmClient-ubuntu.tar.xz"],
+            supports_preview: true,
         },
         upstream_url: Some("https://github.com/wxj881027/QmClient/releases"),
     },
@@ -170,9 +177,10 @@ const CATALOG: &[ClientCatalogEntry] = &[
             owner: "TaterClient",
             repo: "TClient",
             windows_assets: &["TClient-windows.zip"],
+            windows_arm64_assets: &[],
             macos_assets: &["TClient-macOS.dmg"],
             linux_assets: &["TClient-ubuntu.tar.xz"],
-            nightly_tag: None,
+            supports_preview: false,
         },
         upstream_url: Some("https://github.com/TaterClient/TClient/releases"),
     },

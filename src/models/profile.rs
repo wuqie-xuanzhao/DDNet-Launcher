@@ -2,21 +2,60 @@
 
 use serde::{Deserialize, Serialize};
 
+fn default_profile_schema_version() -> u32 {
+    1
+}
+
+/// 配置方案文件分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigProfileFileCategory {
+    /// 根级或客户端配置文件（`*.cfg`）。
+    Cfg,
+    /// 凭据文件（如 token / client id），属于敏感数据。
+    Credential,
+    /// 用户状态与统计文件。
+    State,
+    /// 配置包等用户内容文件。
+    Content,
+    /// 与机器绑定的本地标识，默认不应跨机恢复。
+    MachineLocal,
+}
+
+/// 配置方案 v2 文件清单条目。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigProfileFile {
+    /// 相对客户端配置根的 POSIX 路径。
+    pub path: String,
+    /// 文件字节数。
+    pub size: u64,
+    /// 文件内容小写十六进制 SHA-256 摘要。
+    pub sha256: String,
+    /// 文件分类。
+    pub category: ConfigProfileFileCategory,
+}
+
 /// 配置方案（账号式配置档案）摘要。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigProfile {
+    /// 方案存储格式版本：1 为旧平铺配置，2 为相对路径 + 摘要清单。
+    #[serde(default = "default_profile_schema_version")]
+    pub schema_version: u32,
     /// 方案稳定 ID。
     pub id: String,
-    /// 所属客户端类型（目前支持 ddnet / teeworlds）。
+    /// 所属客户端类型（支持 ddnet / teeworlds / qmclient）。
     pub client_id: String,
     /// 玩家自定义方案名。
     pub display_name: String,
     /// 从配置文件解析出的玩家身份摘要（name / clan）。
     #[serde(default)]
     pub identity_summary: Option<String>,
-    /// 方案包含的配置文件名（仅配置文件，不含 maps / demos）。
+    /// 方案包含的配置文件相对路径（仅配置文件，不含 maps / demos）。
     #[serde(default)]
     pub files: Vec<String>,
+    /// 方案文件摘要清单（v2）；旧 v1 方案为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_entries: Vec<ConfigProfileFile>,
     /// 创建时间（UTC RFC3339）。
     pub created_at: String,
     /// 最近更新时间（UTC RFC3339）。

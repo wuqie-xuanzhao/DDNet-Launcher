@@ -1,8 +1,12 @@
-//! 压缩包解压的测试：zip / tar.xz / dmg。
+//! 压缩包解压的测试：zip / tar.xz / dmg / 7z。
 
 use super::{write_tar_xz, write_zip};
-use crate::download::{extract_package_to_staging, extract_zip_to_staging, PackageKind};
+use crate::download::extract::extract_7z_to_staging_with_limits;
+use crate::download::{
+    extract_7z_to_staging, extract_package_to_staging, extract_zip_to_staging, PackageKind,
+};
 use std::fs;
+use std::path::Path;
 
 #[test]
 fn extract_zip_to_staging_extracts_safe_zip() {
@@ -118,6 +122,29 @@ fn extract_dmg_to_staging_has_platform_specific_manager_owned_boundary() {
             "automatic .dmg install requires macOS hdiutil and app bundle copy support"
         );
     }
+}
+
+fn write_7z(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut writer = sevenz_rust2::ArchiveWriter::create(path).expect("测试 7z 文件应创建成功");
+    for (name, bytes) in entries {
+        let entry = sevenz_rust2::ArchiveEntry::new_file(name);
+        writer
+            .push_archive_entry(entry, Some(std::io::Cursor::new(bytes.to_vec())))
+            .expect("测试 7z entry 应写入成功");
+    }
+    writer.finish().expect("测试 7z 应写入完成");
+}
+
+fn write_7z_symlink(path: &Path, name: &str, target: &[u8]) {
+    let mut writer = sevenz_rust2::ArchiveWriter::create(path).expect("测试 7z 文件应创建成功");
+    let mut entry = sevenz_rust2::ArchiveEntry::new_file(name);
+    entry.has_windows_attributes = true;
+    // Windows 属性高 16 位保存 Unix mode；S_IFLNK = 0o120000。
+    entry.windows_attributes = 0x8000 | (0o120777_u32 << 16) | 0x20;
+    writer
+        .push_archive_entry(entry, Some(std::io::Cursor::new(target.to_vec())))
+        .expect("测试 symlink entry 应写入成功");
+    writer.finish().expect("测试 7z 应写入完成");
 }
 
 #[test]

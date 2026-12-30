@@ -520,6 +520,7 @@ mod tests {
             size_bytes,
             file_count: 1,
             has_launcher_state: false,
+            has_config_profiles: false,
         }
     }
 

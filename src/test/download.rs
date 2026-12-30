@@ -4,7 +4,7 @@
 //! 子模块按主题分文件存放：
 //! - [`net`]：URL 校验与流式下载
 //! - [`verify`]：SHA-256 校验与恢复摘要
-//! - [`extract`]：zip / tar.xz / dmg 解压
+//! - [`extract`]：zip / tar.xz / dmg / 7z 解压
 //! - [`install`]：staged 替换与回滚
 
 use crate::download::{
@@ -70,6 +70,20 @@ fn create_download_job_preserves_dmg_suffix_in_cache_path() {
 }
 
 #[test]
+fn create_download_job_preserves_7z_suffix_in_cache_path() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let update =
+        sample_update("https://github.com/ddnet/ddnet/releases/download/v1/QmClient-windows.7z");
+    let job = create_download_job("../evil", &update, temp_dir.path());
+    let cache_path = std::path::PathBuf::from(job.cache_path);
+
+    assert!(cache_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".7z")));
+}
+
+#[test]
 fn create_download_job_uses_download_suffix_for_unknown_asset_kind() {
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
     let update =
@@ -98,6 +112,20 @@ fn package_kind_for_asset_url_detects_supported_suffixes() {
         PackageKind::Dmg
     );
     assert_eq!(
+        package_kind_for_asset_url("https://example.com/QmClient-windows.7z"),
+        PackageKind::SevenZip
+    );
+    assert_eq!(
+        package_kind_for_asset_url("https://example.com/QmClient-windows.7Z"),
+        PackageKind::SevenZip
+    );
+    assert_eq!(PackageKind::SevenZip.as_str(), "7z");
+    assert_eq!(
+        package_kind_for_asset_url("https://example.com/QmClient-Setup.exe"),
+        PackageKind::SetupExe
+    );
+    assert_eq!(PackageKind::SetupExe.as_str(), "setup-exe");
+    assert_eq!(
         package_kind_for_asset_url("https://example.com/QmClient.unknown"),
         PackageKind::Unknown
     );
@@ -108,6 +136,8 @@ fn auto_install_guard_accepts_manager_owned_package_kinds() {
     assert!(auto_install_guard(PackageKind::Zip).is_ok());
     assert!(auto_install_guard(PackageKind::TarXz).is_ok());
     assert!(auto_install_guard(PackageKind::Dmg).is_ok());
+    assert!(auto_install_guard(PackageKind::SevenZip).is_ok());
+    assert!(auto_install_guard(PackageKind::SetupExe).is_ok());
     assert!(auto_install_guard(PackageKind::Unknown).is_err());
 }
 
@@ -165,7 +195,7 @@ fn find_active_update_job_matches_client_and_channel() {
         .expect("应找到活跃任务");
     assert_eq!(found.id, "job-active");
     assert!(manager
-        .find_active_update_job("client-a", "nightly")
+        .find_active_update_job("client-a", "preview")
         .expect("查询应成功")
         .is_none());
     assert!(manager

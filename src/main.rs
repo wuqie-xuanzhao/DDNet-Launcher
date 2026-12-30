@@ -5,5 +5,8 @@
 fn main() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
         .try_init();
+    if ddnet_launcher::app_update::run_helper_if_requested() {
+        return;
+    }
     ddnet_launcher::ui::run();
 }

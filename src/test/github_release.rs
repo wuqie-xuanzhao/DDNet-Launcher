@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 
 use super::{
-    build_update_asset, github_http_error_message, nightly_version_from_published_at,
-    normalize_release_version, parse_expanded_assets_digests, parse_github_sha256_digest,
-    select_release_asset, GitHubHttpFailure, GitHubReleaseAsset, GitHubReleaseCheck,
-    GitHubReleaseResponse, ReleaseAssetSelection, ReleaseSelection,
+    asset_patterns_for_platform, build_update_asset, check_release_by_channel,
+    github_http_error_message, normalize_release_version, parse_expanded_assets_digests,
+    parse_github_sha256_digest, select_preview_release, select_release_asset, GitHubHttpFailure,
+    GitHubReleaseAsset, GitHubReleaseCheck, GitHubReleaseResponse, ReleaseAssetSelection,
+    ReleaseSelection,
 };
+use crate::client_catalog::catalog_entry_by_id;
 
 #[test]
 fn parses_github_sha256_digest() {
@@ -130,9 +132,56 @@ fn missing_digest_returns_manual_release_action() {
 }
 
 #[test]
-fn select_release_asset_prefers_expanded_digest_over_missing_api_digest() {
-    use crate::client_catalog::catalog_entry_by_id;
+fn select_release_asset_honors_preferred_setup_asset_for_setup_instance() {
+    let entry = catalog_entry_by_id("qmclient").expect("qmclient catalog entry 应存在");
+    let release = GitHubReleaseResponse {
+        tag_name: "v4.1".to_string(),
+        html_url: "https://example.test/releases/v4.1".to_string(),
+        body: None,
+        assets: vec![
+            GitHubReleaseAsset {
+                name: "QmClient-windows.7z".to_string(),
+                browser_download_url: "https://example.test/QmClient-windows.7z".to_string(),
+                size: 10,
+                digest: Some(
+                    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        .to_string(),
+                ),
+            },
+            GitHubReleaseAsset {
+                name: "QmClient-Setup.exe".to_string(),
+                browser_download_url: "https://example.test/QmClient-Setup.exe".to_string(),
+                size: 20,
+                digest: Some(
+                    "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                        .to_string(),
+                ),
+            },
+        ],
+        prerelease: false,
+        draft: false,
+    };
+    let digests = HashMap::new();
+    let preferred = select_release_asset(ReleaseAssetSelection {
+        entry,
+        platform: "windows-x86_64",
+        release,
+        version: "4.1".to_string(),
+        digests: &digests,
+        preferred_asset: Some("QmClient-Setup.exe"),
+    })
+    .expect("应返回更新检查结果")
+    .expect("应存在匹配资产");
+    match preferred {
+        GitHubReleaseCheck::Download { asset, .. } => {
+            assert!(asset.asset_url.ends_with("QmClient-Setup.exe"));
+        }
+        GitHubReleaseCheck::Manual { .. } => panic!("Setup 资产应可下载"),
+    }
+}
 
+#[test]
+fn select_release_asset_prefers_expanded_digest_over_missing_api_digest() {
     // 模拟真实场景：标准 release API 不返回 asset.digest，digest 来自 expanded_assets。
     let entry = catalog_entry_by_id("qmclient").expect("qmclient catalog entry 应存在");
     let release = GitHubReleaseResponse {
@@ -148,7 +197,6 @@ fn select_release_asset_prefers_expanded_digest_over_missing_api_digest() {
             digest: None,
         }],
         prerelease: false,
-        published_at: String::new(),
     };
     let mut digests = HashMap::new();
     digests.insert(
@@ -162,6 +210,7 @@ fn select_release_asset_prefers_expanded_digest_over_missing_api_digest() {
         release,
         version: "2.62.4".to_string(),
         digests: &digests,
+        preferred_asset: None,
     })
     .expect("应返回更新检查结果")
     .expect("应存在匹配资产");
@@ -182,44 +231,155 @@ fn select_release_asset_prefers_expanded_digest_over_missing_api_digest() {
     }
 }
 
-#[test]
-fn nightly_version_from_published_at_extracts_date_prefix() {
-    // GitHub API 的 published_at 是 ISO 8601 UTC：2026-06-30T18:46:26Z
-    // nightly 版本号取日期前缀，形成 nightly-2026-06-30，供 is_update_needed fallback 比较
-    assert_eq!(
-        nightly_version_from_published_at("2026-06-30T18:46:26Z"),
-        "nightly-2026-06-30"
-    );
-    assert_eq!(
-        nightly_version_from_published_at("2026-07-01T00:00:00Z"),
-        "nightly-2026-07-01"
-    );
+fn preview_release(tag_name: &str, prerelease: bool) -> GitHubReleaseResponse {
+    GitHubReleaseResponse {
+        tag_name: tag_name.to_string(),
+        html_url: format!("https://github.com/example/example/releases/tag/{tag_name}"),
+        body: None,
+        assets: Vec::new(),
+        prerelease,
+    }
 }
 
 #[test]
-fn nightly_version_from_published_at_handles_short_input() {
-    // 异常兜底：published_at 过短无法取到 10 位日期时返回 nightly-unknown，避免 panic
-    assert_eq!(nightly_version_from_published_at(""), "nightly-unknown");
-    assert_eq!(nightly_version_from_published_at("2026"), "nightly-unknown");
+fn select_preview_release_picks_highest_parseable_prerelease_version() {
+    let releases = vec![
+        preview_release("v4.0-preview.99", true),
+        preview_release("v4.1-preview.2", true),
+        preview_release("v4.1-preview.10", true),
+        // 稳定版不是 preview 候选，即使版本更高。
+        preview_release("v5.0", false),
+        // 不可解析版本应被跳过。
+        preview_release("nightly-2026-06-30", true),
+        preview_release("v4.2-preview.0", true),
+        preview_release("v4.2.0-preview.1", true),
+    ];
+
+    let (release, version) = select_preview_release(releases).expect("应选出最高预览版本");
+    assert_eq!(release.tag_name, "v4.1-preview.10");
+    assert_eq!(version, "4.1-preview.10");
 }
 
 #[test]
-fn nightly_version_from_published_at_rejects_non_date_format() {
-    // 长度够 10 但不符合 YYYY-MM-DD 结构（位置 4/7 非 '-' 或其余位非数字）→ nightly-unknown
+fn select_preview_release_prefers_stable_candidate_over_preview_same_core() {
+    let releases = vec![
+        preview_release("v4.1-preview.99", true),
+        // 正式 tag 标记为 prerelease 的人工候选版，同核心版本下高于预览版。
+        preview_release("v4.1", true),
+    ];
+
+    let (_, version) = select_preview_release(releases).expect("应选出同核心稳定候选");
+    assert_eq!(version, "4.1");
+}
+
+#[test]
+fn select_preview_release_returns_none_without_eligible_release() {
+    let mut draft = preview_release("v4.2-preview.9", true);
+    draft.draft = true;
+    let releases = vec![
+        preview_release("v4.1", false),
+        preview_release("nightly", true),
+        preview_release("v4.1-preview.0", true),
+        preview_release("v4.1.0-preview.1", true),
+        draft,
+    ];
+
+    assert!(select_preview_release(releases).is_none());
+}
+
+#[test]
+fn asset_patterns_for_platform_cover_qmclient_archives_and_arm64() {
+    let qmclient = catalog_entry_by_id("qmclient").expect("qmclient catalog entry 应存在");
     assert_eq!(
-        nightly_version_from_published_at("garbage-2026-06-30"),
-        "nightly-unknown"
+        asset_patterns_for_platform(qmclient, "windows-x86_64"),
+        &[
+            "QmClient-windows.7z",
+            "QmClient-windows.zip",
+            "QmClient-Setup.exe"
+        ]
     );
     assert_eq!(
-        nightly_version_from_published_at("20260630ABC"),
-        "nightly-unknown"
+        asset_patterns_for_platform(qmclient, "windows-arm64"),
+        &["QmClient-Setup-arm64.exe"]
     );
-    // 合法日期格式但语义非法（月份 13、日 45）仍会通过——只做格式校验不校验日历合法性，
-    // nightly 版本号只需可比较，无需语义合法的日期。
     assert_eq!(
-        nightly_version_from_published_at("2026-13-45T00:00:00Z"),
-        "nightly-2026-13-45"
+        asset_patterns_for_platform(qmclient, "windows-aarch64"),
+        &["QmClient-Setup-arm64.exe"]
     );
+    assert_eq!(
+        asset_patterns_for_platform(qmclient, "linux-x86_64"),
+        &["QmClient-ubuntu-24.04.tar.xz", "QmClient-ubuntu.tar.xz"]
+    );
+    assert_eq!(
+        asset_patterns_for_platform(qmclient, "macos"),
+        &["QmClient-macOS.dmg"]
+    );
+
+    let taterclient = catalog_entry_by_id("taterclient").expect("taterclient catalog entry 应存在");
+    assert!(asset_patterns_for_platform(taterclient, "windows-arm64").is_empty());
+}
+
+#[test]
+fn select_release_asset_respects_catalog_pattern_priority() {
+    let entry = catalog_entry_by_id("qmclient").expect("qmclient catalog entry 应存在");
+    let release = GitHubReleaseResponse {
+        tag_name: "v4.1".to_string(),
+        html_url: "https://github.com/example/example/releases/tag/v4.1".to_string(),
+        body: None,
+        assets: vec![
+            GitHubReleaseAsset {
+                name: "QmClient-windows.zip".to_string(),
+                browser_download_url: "https://example.com/QmClient-windows.zip".to_string(),
+                size: 1,
+                digest: Some(TEST_DIGEST.to_string()),
+            },
+            GitHubReleaseAsset {
+                name: "QmClient-windows.7z".to_string(),
+                browser_download_url: "https://example.com/QmClient-windows.7z".to_string(),
+                size: 2,
+                digest: Some(TEST_DIGEST.to_string()),
+            },
+        ],
+        prerelease: false,
+    };
+
+    let result = select_release_asset(ReleaseAssetSelection {
+        entry,
+        platform: "windows-x86_64",
+        release,
+        version: "4.1".to_string(),
+        digests: &HashMap::new(),
+        preferred_asset: None,
+    })
+    .expect("应返回更新检查结果")
+    .expect("应存在匹配资产");
+
+    match result {
+        GitHubReleaseCheck::Download { asset, .. } => {
+            assert!(asset.asset_url.ends_with("QmClient-windows.7z"));
+            assert_eq!(asset.size, 2);
+        }
+        GitHubReleaseCheck::Manual { .. } => panic!("asset 带 digest 时应返回 Download"),
+    }
+}
+
+#[tokio::test]
+async fn check_release_by_channel_rejects_nightly_channel() {
+    let entry = catalog_entry_by_id("taterclient").expect("taterclient catalog entry 应存在");
+    let error = match check_release_by_channel(entry, "windows-x86_64", "nightly", None).await {
+        Ok(_) => panic!("nightly 不应再是有效渠道"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("unsupported channel"));
+}
+
+#[tokio::test]
+async fn check_release_by_channel_returns_none_for_preview_when_unsupported() {
+    let entry = catalog_entry_by_id("taterclient").expect("taterclient catalog entry 应存在");
+    let result = check_release_by_channel(entry, "windows-x86_64", "preview", None)
+        .await
+        .expect("不支持 preview 的客户端应直接返回 None");
+    assert!(result.is_none());
 }
 
 #[test]

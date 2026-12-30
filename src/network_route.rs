@@ -47,11 +47,13 @@ pub fn build_routed_client(
     user_agent: Option<&str>,
     follow_redirects: bool,
 ) -> Result<reqwest::Client, ManagerError> {
-    let mut builder = reqwest::Client::builder().redirect(if follow_redirects {
-        reqwest::redirect::Policy::default()
-    } else {
-        reqwest::redirect::Policy::none()
-    });
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(if follow_redirects {
+            reqwest::redirect::Policy::default()
+        } else {
+            reqwest::redirect::Policy::none()
+        });
     if let Some(timeout) = timeout {
         builder = builder.timeout(timeout);
     }

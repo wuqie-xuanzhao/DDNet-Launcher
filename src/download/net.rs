@@ -14,6 +14,10 @@ use tokio_util::sync::CancellationToken;
 const MAX_DOWNLOAD_REDIRECTS: usize = 5;
 /// 下载流空闲超时：服务端长时间不下发数据时主动失败，避免任务永久挂起。
 const DOWNLOAD_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// 等待响应头/总任务/DNS 解析超时。
+const DOWNLOAD_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const DOWNLOAD_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const DNS_RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 受信任的下载资产 host 白名单；其他 host 一律拒绝直连。
 const TRUSTED_DOWNLOAD_HOSTS: &[&str] = &[
@@ -98,7 +102,7 @@ pub(crate) fn is_host_trusted(host: &str, extra_hosts: &[String]) -> bool {
 /// 跟随 HTTP 重定向（上限 [`MAX_DOWNLOAD_REDIRECTS`]）并发起下载请求。
 ///
 /// `start_offset > 0` 时附加 `Range: bytes={start_offset}-` header，用于从竞速测速
-/// 字节之后续传。`extra_hosts` 透传给 [`validate_download_url`] 校验每个重定向跳。
+/// 字节之后续传。`extra_hosts` 透传给 [`validate_download_url_resolved`] 校验每个重定向跳。
 pub(crate) async fn send_download_request(
     client: &reqwest::Client,
     asset_url: &str,
@@ -109,7 +113,7 @@ pub(crate) async fn send_download_request(
         .map_err(|error| ManagerError::Internal(format!("invalid download url: {error}")))?;
 
     for _ in 0..=MAX_DOWNLOAD_REDIRECTS {
-        validate_download_url(current_url.as_str(), extra_hosts)?;
+        validate_download_url_resolved(current_url.as_str(), extra_hosts).await?;
         let mut request = client.get(current_url.clone());
         if start_offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={start_offset}-"));
@@ -137,9 +141,7 @@ pub(crate) async fn send_download_request(
             continue;
         }
 
-        return response.error_for_status().map_err(|error| {
-            ManagerError::Internal(format!("failed to download update asset: {error}"))
-        });
+        return Ok(response);
     }
 
     Err(ManagerError::Internal(format!(
@@ -167,6 +169,39 @@ pub(crate) async fn send_download_request(
 pub async fn download_asset_to_file<F>(
     request: super::DownloadFileRequest<'_>,
     cancel: Option<CancellationToken>,
+    on_progress: F,
+) -> Result<(), ManagerError>
+where
+    F: FnMut(u64) -> bool + Send,
+{
+    let cancel_path = part_file_path(request.cache_path);
+    let cancel_watch = cancel.clone();
+    let total = async {
+        tokio::time::timeout(
+            DOWNLOAD_TOTAL_TIMEOUT,
+            download_asset_to_file_inner(request, cancel, on_progress),
+        )
+        .await
+        .map_err(|_| ManagerError::Internal("download exceeded total timeout".to_string()))?
+    };
+    match cancel_watch {
+        Some(token) => {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => {
+                    let _ = fs::remove_file(&cancel_path);
+                    Err(ManagerError::Internal("download canceled".to_string()))
+                }
+                result = total => result,
+            }
+        }
+        None => total.await,
+    }
+}
+
+async fn download_asset_to_file_inner<F>(
+    request: super::DownloadFileRequest<'_>,
+    cancel: Option<CancellationToken>,
     mut on_progress: F,
 ) -> Result<(), ManagerError>
 where
@@ -178,23 +213,27 @@ where
             ManagerError::Internal(format!("failed to create download cache dir: {error}"))
         })?;
     }
-    if part_path.exists() {
-        fs::remove_file(&part_path).map_err(|error| {
-            ManagerError::Internal(format!("failed to clear partial download file: {error}"))
-        })?;
+    // 保留可续传的 `.part`：长度合法时从已有字节继续；损坏或超长部分丢弃。
+    let existing_bytes = existing_part_bytes(&part_path, request.expected_size);
+    if existing_bytes > 0 && existing_bytes == request.expected_size {
+        return finalize_download_cache(request.cache_path, &part_path);
     }
-
-    // 阶段1：竞速选源（安全候选 >1 时）或单源直连退化
-    let winner = select_download_winner(&request, cancel.as_ref()).await?;
-
-    // 阶段2：对胜出 URL 做 SSRF 校验
-    validate_download_url(&winner.url, request.extra_hosts)?;
-
+    let winner = if existing_bytes > 0 {
+        crate::download::race::RaceWinner {
+            url: select_resume_url(&request).await,
+            head_start: Vec::new(),
+        }
+    } else {
+        // 阶段1：竞速选源（安全候选 >1 时）或单源直连退化
+        select_download_winner(&request, cancel.as_ref()).await?
+    };
+    // 阶段2：对胜出 URL 做 DNS 与 SSRF 校验
+    validate_download_url_resolved(&winner.url, request.extra_hosts).await?;
     check_cancel_or_cleanup(cancel.as_ref(), &part_path)?;
-
-    // 阶段3：写入 head_start（测速字节复用为 .partial 首段）
-    let start_offset = winner.head_start.len() as u64;
-    {
+    // 阶段3：写入竞速 head_start；已有 .part 则不回退。
+    let mut start_offset = if existing_bytes > 0 {
+        existing_bytes
+    } else {
         let mut file = fs::File::create(&part_path).map_err(|error| {
             ManagerError::Internal(format!("failed to create download cache file: {error}"))
         })?;
@@ -203,18 +242,14 @@ where
                 ManagerError::Internal(format!("failed to write race head start: {error}"))
             })?;
         }
-    }
-
-    // head_start 已是完整文件（小文件场景）：直接 finalize
+        winner.head_start.len() as u64
+    };
     if start_offset >= request.expected_size {
         return finalize_download_cache(request.cache_path, &part_path);
     }
-
     // 阶段4：用 follow_redirects=false 的 client 做 Range 续传
     let download_client =
         crate::network_route::build_routed_client(request.route, None, None, false)?;
-    // review C2：send_download_request 失败（连接/TLS/重定向超限/4xx5xx）时
-    // 清理已写入 head_start 的 .part 文件，避免临时文件泄漏。
     let mut response = send_download_request(
         &download_client,
         &winner.url,
@@ -238,6 +273,22 @@ where
     finalize_download_cache(request.cache_path, &part_path)
 }
 
+/// 读取可续传的 `.part` 长度；不存在、非文件、超长或不可读时清理并返回 0。
+fn existing_part_bytes(part_path: &Path, expected_size: u64) -> u64 {
+    match fs::metadata(part_path) {
+        Ok(meta) if meta.is_file() && meta.len() <= expected_size => meta.len(),
+        Ok(_) => {
+            let _ = fs::remove_file(part_path);
+            0
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(_) => {
+            let _ = fs::remove_file(part_path);
+            0
+        }
+    }
+}
+
 /// 检查 cancel 信号；已取消时清理 `.part` 文件并返回 `"download canceled"` 错误。
 fn check_cancel_or_cleanup(
     cancel: Option<&CancellationToken>,
@@ -252,9 +303,8 @@ fn check_cancel_or_cleanup(
 
 /// 校验下载响应：续传场景必须返回 206，非续传场景 Content-Length 必须匹配 expected_size。
 ///
-/// review C7：续传场景服务器必须返回 206 Partial Content；若忽略 Range 返回 200（整个
-/// 文件），继续写入会导致 head_start + 完整文件超出 expected_size。校验失败时清理
-/// `.part` 文件并返回错误。
+/// 续传场景忽略 Range 返回 200 时由调用方重置 `.part` 后整包重下；其他不匹配响应
+/// 清理 `.part` 并返回错误。
 fn validate_download_response(
     response: &reqwest::Response,
     start_offset: u64,
@@ -280,6 +330,24 @@ fn validate_download_response(
     Ok(())
 }
 
+/// 已有 `.part` 续传时按候选列表选择第一个通过 DNS/公网校验的 URL；全部失败则回退原始 URL。
+async fn select_resume_url(request: &super::DownloadFileRequest<'_>) -> String {
+    for url in request
+        .candidate_urls
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(request.asset_url))
+    {
+        if validate_download_url_resolved(url, request.extra_hosts)
+            .await
+            .is_ok()
+        {
+            return url.to_string();
+        }
+    }
+    request.asset_url.to_string()
+}
+
 /// 阶段1：对候选 URL 做 SSRF 前置过滤，安全候选 >1 时竞速选源，否则单源退化。
 ///
 /// review S1/C4：SSRF 校验在调用方完成而非 race 模块内部，避免 race 模块依赖
@@ -290,19 +358,22 @@ fn validate_download_response(
 /// 手动逐跳校验）。
 ///
 /// - 安全候选 >1：调 [`race::select_best_source`] 竞速，失败时 fallback 到 `asset_url`。
-/// - 安全候选 <=1 或全部被 SSRF 拒绝：直接用 `asset_url`，无竞速、无 head_start。
-///   单候选不竞速是因为无择优意义，且 `send_download_request` 手动逐跳重定向比
-///   竞速 client 的 `follow_redirects=false` 更适合单源场景（GitHub 302 → 最终资产）。
+/// - 安全候选 ==1：直接使用该唯一安全候选，无竞速、无 head_start；单候选不竞速是因为无择优意义，
+///   且 `send_download_request` 手动逐跳重定向比竞速 client 的 `follow_redirects=false` 更适合单源场景。
+/// - 安全候选 ==0（全部被 SSRF 拒绝）：回退 `asset_url`，由阶段2校验返回明确错误。
 async fn select_download_winner(
     request: &super::DownloadFileRequest<'_>,
     cancel: Option<&CancellationToken>,
 ) -> Result<crate::download::race::RaceWinner, ManagerError> {
-    let safe_candidates: Vec<String> = request
-        .candidate_urls
-        .iter()
-        .filter(|url| validate_download_url(url, request.extra_hosts).is_ok())
-        .cloned()
-        .collect();
+    let mut safe_candidates: Vec<String> = Vec::new();
+    for url in request.candidate_urls {
+        if validate_download_url_resolved(url, request.extra_hosts)
+            .await
+            .is_ok()
+        {
+            safe_candidates.push(url.clone());
+        }
+    }
 
     if safe_candidates.len() > 1 {
         let race_client =
@@ -318,9 +389,14 @@ async fn select_download_winner(
             url: request.asset_url.to_string(),
             head_start: Vec::new(),
         }))
+    } else if let Some(url) = safe_candidates.into_iter().next() {
+        // 只有一个安全候选（例如仅配置了一个可用镜像）时直接使用它，不能退回原始 URL。
+        Ok(crate::download::race::RaceWinner {
+            url,
+            head_start: Vec::new(),
+        })
     } else {
-        // 安全候选 <= 1 或全部被 SSRF 拒绝：直接用 asset_url，无竞速、无 head_start。
-        // asset_url 仍会在阶段2 经过 validate_download_url 校验，不可信时返回错误。
+        // 全部候选被 SSRF 拒绝：仍让阶段2 对原始 URL 返回明确错误。
         Ok(crate::download::race::RaceWinner {
             url: request.asset_url.to_string(),
             head_start: Vec::new(),
@@ -386,13 +462,12 @@ where
         let next_chunk = match chunk_outcome {
             Ok(Ok(chunk)) => chunk,
             Ok(Err(error)) => {
-                let _ = fs::remove_file(part_path);
+                // 网络错误/超时保留 `.part`，下次启动按 Range 续传。
                 return Err(ManagerError::Internal(format!(
                     "failed to read download stream: {error}"
                 )));
             }
             Err(_) => {
-                let _ = fs::remove_file(part_path);
                 return Err(ManagerError::Internal(
                     "download stream timed out while waiting for data".to_string(),
                 ));
@@ -426,7 +501,7 @@ where
             ));
         }
         if let Err(error) = file.write_all(&chunk) {
-            let _ = fs::remove_file(part_path);
+            // 写盘失败保留已有 `.part`，便于排查或重新续传。
             return Err(ManagerError::Internal(format!(
                 "failed to write download cache file: {error}"
             )));

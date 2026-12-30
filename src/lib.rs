@@ -2,6 +2,8 @@
 //!
 //! 领域与服务层统一放在库里，二进制入口只负责装配界面与运行时。
 
+/// 启动器自更新事务与 CLI apply helper。
+pub mod app_update;
 /// 内置与第三方客户端目录。
 pub mod client_catalog;
 /// 本机客户端扫描编排。

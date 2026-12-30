@@ -25,6 +25,8 @@ fn client(id: &str) -> ClientInstallation {
         manager_owned: false,
         profile_mode: ClientProfileMode::Shared,
         update_policy: ClientUpdatePolicy::External,
+        auto_update_policy: Default::default(),
+        launch_options: crate::models::LaunchOptions::default(),
         compatibility: ClientCompatibility {
             can_launch: true,
             ..ClientCompatibility::default()

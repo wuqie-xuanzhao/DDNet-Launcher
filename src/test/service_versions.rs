@@ -106,15 +106,39 @@ fn official_update_check_honors_channel_and_missing_releases() {
 
     let stable_check = official_update_check("teeworlds", "stable", Some("0.7.4"), &releases);
     assert_eq!(stable_check.latest_version, "0.7.5");
-    let nightly_check = official_update_check("teeworlds", "nightly", Some("0.7.5"), &releases);
-    assert_eq!(nightly_check.latest_version, "0.7.6-rc1");
-    assert!(nightly_check.needs_update);
+    // 预览通道仅 QmClient 可用；其他客户端必须返回原因且不回退稳定版。
+    let preview_check = official_update_check("teeworlds", "preview", Some("0.7.5"), &releases);
+    assert_eq!(preview_check.reason, UpdateCheckReason::NoReleaseForChannel);
+    assert_eq!(preview_check.action, UpdateAction::None);
+    assert!(!preview_check.needs_update);
+    assert!(preview_check
+        .message
+        .as_deref()
+        .is_some_and(|message| message.contains("预览版渠道仅支持 QmClient")));
 
     let empty = official_update_check("ddnet", "stable", Some("20.3"), &[]);
     assert_eq!(empty.reason, UpdateCheckReason::NoReleaseForChannel);
     assert_eq!(empty.action, UpdateAction::None);
     assert!(!empty.needs_update);
     assert_eq!(empty.source_kind, UpdateSourceKind::DdnetOfficial);
+}
+
+#[test]
+fn official_update_check_rejects_removed_nightly_channel() {
+    let mut pre = teeworlds_release("0.7.6-rc1");
+    pre.prerelease = true;
+    pre.assets
+        .push(teeworlds_win64_asset("0.7.6-rc1", Some(21), None));
+    let releases = vec![pre];
+
+    let check = official_update_check("teeworlds", "nightly", Some("0.7.5"), &releases);
+    assert_eq!(check.reason, UpdateCheckReason::NoReleaseForChannel);
+    assert_eq!(check.action, UpdateAction::None);
+    assert!(!check.needs_update);
+    assert!(check
+        .message
+        .as_deref()
+        .is_some_and(|message| message.contains("不支持的更新渠道")));
 }
 
 fn teeworlds_release(version: &str) -> OfficialRelease {

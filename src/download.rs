@@ -4,7 +4,7 @@
 //! - 当前文件：[`DownloadManager`] 状态容器、[`PackageKind`] 枚举、下载任务构造
 //!   与自动安装前置守卫。
 //! - [`verify`]：缓存文件 SHA-256 校验、恢复摘要构建。
-//! - [`extract`]：zip / tar.xz / dmg 安全解压到 staging。
+//! - [`extract`]：zip / tar.xz / dmg / 7z 安全解压到 staging。
 //! - [`net`]：下载 URL 校验、HTTP 重定向跟随、流式写入与缓存清理。
 //! - [`install`]：客户端目录替换、回滚与残留清理。
 
@@ -28,16 +28,20 @@ pub mod verify;
 
 // 重导出公共入口，让旧调用路径 `crate::download::verify_downloaded_file` 等保持有效。
 // 标记为 doc(hidden)，因为这些项的实现与文档已在子模块中提供，rustdoc 不必重复列出。
-/// 解压相关入口（zip / tar.xz / dmg）。
+/// 解压相关入口（zip / tar.xz / dmg / 7z）。
 #[doc(hidden)]
-pub use extract::{extract_package_to_staging, extract_zip_to_staging, find_staged_client_dir};
+pub use extract::{
+    extract_7z_to_staging, extract_package_to_staging, extract_zip_to_staging,
+    find_staged_client_dir,
+};
 /// 网络下载入口（流式写入、缓存清理）。
 #[doc(hidden)]
 pub use net::{cleanup_expired_cache_files, download_asset_to_file};
 /// 缓存校验与恢复入口。
 #[doc(hidden)]
 pub use verify::{
-    build_download_job_recovery, sha256_hex, verify_downloaded_file, DownloadJobRecoveryDecision,
+    build_download_job_recovery, compute_file_sha256_hex, sha256_hex, verify_downloaded_file,
+    DownloadJobRecoveryDecision,
 };
 
 /// 测试辅助：暴露 net 内部 URL 校验，让旧测试路径继续可用。
@@ -53,6 +57,10 @@ pub enum PackageKind {
     TarXz,
     /// macOS dmg 镜像包，仅在 macOS hdiutil 可用时支持自动安装。
     Dmg,
+    /// 7z 压缩包，支持安全解压到 staging。
+    SevenZip,
+    /// Windows Setup 静默安装器（当前仅 QmClient Setup 形态使用）。
+    SetupExe,
     /// 未识别后缀，保守禁止自动安装。
     Unknown,
 }
@@ -64,6 +72,8 @@ impl PackageKind {
             PackageKind::Zip => "zip",
             PackageKind::TarXz => "tar.xz",
             PackageKind::Dmg => "dmg",
+            PackageKind::SevenZip => "7z",
+            PackageKind::SetupExe => "setup-exe",
             PackageKind::Unknown => "unknown",
         }
     }
@@ -73,6 +83,8 @@ impl PackageKind {
             PackageKind::Zip => ".zip",
             PackageKind::TarXz => ".tar.xz",
             PackageKind::Dmg => ".dmg",
+            PackageKind::SevenZip => ".7z",
+            PackageKind::SetupExe => ".exe",
             PackageKind::Unknown => ".download",
         }
     }
@@ -492,8 +504,15 @@ pub fn create_download_job(
 ) -> DownloadJob {
     let now = OffsetDateTime::now_utc().unix_timestamp_nanos();
     let id = format!("download-{now}");
+    // 缓存文件名由客户端/版本/摘要确定，进程重启后重试同一资产可命中残留 `.part` 续传。
+    let cache_key = format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        client_installation_id, update.latest_version, update.asset.sha256, update.asset.asset_url
+    );
+    let digest = verify::sha256_hex(cache_key.as_bytes());
     let cache_path = downloads_dir.join(format!(
-        "{id}{}",
+        "download-{}{}",
+        &digest[..24],
         package_kind_for_asset_url(&update.asset.asset_url).cache_suffix()
     ));
     DownloadJob {
@@ -521,6 +540,10 @@ pub fn package_kind_for_asset_url(asset_url: &str) -> PackageKind {
         PackageKind::Dmg
     } else if asset_url.ends_with(".zip") {
         PackageKind::Zip
+    } else if asset_url.ends_with(".7z") {
+        PackageKind::SevenZip
+    } else if asset_url.ends_with(".exe") {
+        PackageKind::SetupExe
     } else {
         PackageKind::Unknown
     }
@@ -529,9 +552,13 @@ pub fn package_kind_for_asset_url(asset_url: &str) -> PackageKind {
 /// 校验当前自动安装链路是否支持该安装包类型。
 pub fn auto_install_guard(package_kind: PackageKind) -> Result<(), ManagerError> {
     match package_kind {
-        PackageKind::Zip | PackageKind::TarXz | PackageKind::Dmg => Ok(()),
+        PackageKind::Zip
+        | PackageKind::TarXz
+        | PackageKind::Dmg
+        | PackageKind::SevenZip
+        | PackageKind::SetupExe => Ok(()),
         PackageKind::Unknown => Err(ManagerError::Internal(
-            "automatic install only supports .zip, .tar.xz, and .dmg packages; unknown package type requires manual install"
+            "automatic install only supports .zip, .tar.xz, .dmg, .7z, and QmClient Setup packages; unknown package type requires manual install"
                 .to_string(),
         )),
     }
