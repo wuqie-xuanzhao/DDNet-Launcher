@@ -27,6 +27,8 @@ pub(crate) struct AppSnapshot {
     pub config_profiles: Vec<ConfigProfile>,
     /// 自动配置备份列表（按时间倒序汇总）。
     pub config_backups: Vec<ConfigBackupEntry>,
+    /// 各客户端解析出的真实配置根路径（client_id, 路径）。
+    pub config_roots: Vec<(String, String)>,
 }
 
 /// `UpsertClient` 请求来源，用于结果返回后决定关闭弹窗还是推进引导。

@@ -78,7 +78,7 @@ pub(super) fn notice_box(
 /// 更新渠道显示名。
 pub(super) fn channel_label(channel: &str) -> &'static str {
     match channel {
-        "nightly" => "夜间构建",
+        "preview" => "预览版",
         _ => "稳定版",
     }
 }

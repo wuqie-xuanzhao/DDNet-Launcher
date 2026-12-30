@@ -28,7 +28,7 @@ pub(super) fn build_snapshot(backend: &Backend) -> AppSnapshot {
         .unwrap_or(false);
     let config_profiles = backend.list_config_profiles().unwrap_or_default();
     let mut config_backups = Vec::new();
-    for client_id in ["ddnet", "teeworlds"] {
+    for client_id in ["ddnet", "qmclient", "teeworlds"] {
         if let Ok(backups) = backend.list_config_backups(client_id) {
             config_backups.extend(backups);
         }
@@ -44,6 +44,7 @@ pub(super) fn build_snapshot(backend: &Backend) -> AppSnapshot {
         playtime,
         config_profiles,
         config_backups,
+        config_roots: backend.config_profile_roots().unwrap_or_default(),
     }
 }
 
@@ -90,12 +91,15 @@ pub(super) fn dispatch_profile_request(
             });
             None
         }
-        BackendRequest::ApplyConfigProfile { profile_id } => {
+        BackendRequest::ApplyConfigProfile {
+            profile_id,
+            allow_machine_local,
+        } => {
             let backend = backend.clone();
             let out = out.clone();
             runtime.spawn_blocking(move || {
                 let result = backend
-                    .apply_config_profile(&profile_id)
+                    .apply_config_profile_with_options(&profile_id, allow_machine_local)
                     .map(|profile| format!("已应用配置方案：{}", profile.display_name))
                     .map_err(|error| error_text(&error));
                 send_profile_operation(&backend, &out, result);
@@ -153,6 +157,7 @@ pub(super) fn dispatch_profile_request(
         BackendRequest::RestoreConfigBackup {
             client_id,
             backup_id,
+            allow_machine_local,
         } => {
             let backend = backend.clone();
             let out = out.clone();

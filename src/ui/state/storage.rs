@@ -30,6 +30,7 @@ pub(super) fn on_page_enter(ctx: &UiCtx, page: Page) {
     }
     if page == Page::Updates {
         ctx.maybe_auto_load_official_releases();
+        crate::ui::app::maybe_auto_check_scheduled_update(ctx);
     }
 }
 

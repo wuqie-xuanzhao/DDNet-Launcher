@@ -38,7 +38,7 @@ fn storage_body(ctx: &UiCtx) -> Vec<AnyElement> {
             items.push(data_directories_group(&overview).into_element());
             items.push(
                 setting_note(
-                    "恢复备份会覆盖当前客户端记录、应用设置、安装历史、游玩记录与启动器配置；不会删除磁盘上的客户端目录。",
+                    "恢复备份会覆盖当前客户端记录、应用设置、安装历史、游玩记录、启动器配置与配置方案（包含 QmClient 凭据文件）；不会删除磁盘上的客户端目录。",
                 )
                 .into_element(),
             );
@@ -190,7 +190,7 @@ fn backup_repository_group(
         rows.push(setting_stack_row_layout(
             setting_label(
                 "已有备份",
-                "还没有备份。点击「立即备份」创建第一份包含数据库与启动器配置的备份。",
+                "还没有备份。点击「立即备份」创建第一份包含数据库、启动器配置与配置方案（含 QmClient 凭据）的备份。",
             ),
             view(),
         ));
@@ -264,7 +264,7 @@ fn backup_action_row(ctx: &UiCtx, busy: Option<StorageBusy>) -> View {
     setting_row_layout(
         setting_label(
             "立即备份当前数据",
-            "将数据库一致快照（客户端记录、设置、安装历史、游玩记录）与启动器状态配置打包到备份位置；不包含客户端目录与下载缓存。",
+            "将数据库一致快照（客户端记录、设置、安装历史、游玩记录）、启动器状态配置与配置方案目录（含 QmClient 明文凭据）打包到备份位置；不包含客户端目录与下载缓存。",
         ),
         button,
     )

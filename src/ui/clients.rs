@@ -97,11 +97,15 @@ fn clients_actions(ctx: &UiCtx) -> AnyElement {
         } else {
             let ctx_scan = ctx_actions.clone();
             let ctx_add = ctx_actions.clone();
+            let ctx_qm = ctx_actions.clone();
             vec![view()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
+                .child(btn_secondary(text("安装 QmClient"), move || {
+                    ctx_qm.request(BackendRequest::InstallQmClientSetup);
+                }))
                 .child(btn_secondary(text("添加客户端"), move || {
                     ctx_add.open_add_dialog()
                 }))
@@ -577,14 +581,15 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
     let ctx_pick_profile = ctx.clone();
     let ctx_remove = ctx.clone();
     let ctx_rename = ctx.clone();
+    let ctx_options = ctx.clone();
     let client_id = client.id.clone();
     let executable = client.executable_path.clone();
     let can_launch = healthy && client.compatibility.can_launch;
     let launching = ctx.launching.get();
-    let family = if crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds" {
-        "teeworlds"
-    } else {
-        "ddnet"
+    let family = match crate::client_catalog::normalize_client_id(&client.client_id) {
+        "qmclient" => "qmclient",
+        "teeworlds" => "teeworlds",
+        _ => "ddnet",
     };
     let has_profiles = ctx
         .snapshot
@@ -642,6 +647,12 @@ fn client_actions(ctx: &UiCtx, client: &ClientInstallation, healthy: bool) -> Vi
         } else {
             view().into_element()
         })
+        .child(btn_quiet(text("高级启动"), {
+            let target = client.clone();
+            move || {
+                ctx_options.open_launch_options_dialog(&target);
+            }
+        }))
         .child(btn_quiet(text("重命名"), {
             let target = client.clone();
             move || {

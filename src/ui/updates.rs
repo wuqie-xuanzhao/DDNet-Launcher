@@ -44,7 +44,15 @@ pub(super) fn updates_content(ctx: &UiCtx) -> View {
 
 fn update_check_panel(ctx: &UiCtx, selected: Option<&ClientInstallation>) -> View {
     let checking = ctx.update_checking.get();
-    let channel = ctx.channel.get();
+    let is_qmclient = selected.is_some_and(|client| {
+        crate::client_catalog::normalize_client_id(&client.client_id) == "qmclient"
+    });
+    // 预览通道仅用于 QmClient；其它客户端固定按稳定版检查，避免误把旧选择带入别的更新源。
+    let channel = if is_qmclient {
+        ctx.channel.get()
+    } else {
+        "stable".to_string()
+    };
     let result = ctx.update_result.get();
     let launcher = ctx.launcher.get();
     let mut children: Vec<AnyElement> = Vec::new();
@@ -57,7 +65,11 @@ fn update_check_panel(ctx: &UiCtx, selected: Option<&ClientInstallation>) -> Vie
             .w_full()
             .gap_3()
             .child(t_section("客户端更新"))
-            .child(channel_selector(ctx, &channel))
+            .child(if is_qmclient {
+                channel_selector(ctx, &channel)
+            } else {
+                view().child(t_dim(channel_label(&channel), 11.0))
+            })
             .into_element(),
     );
     if launcher.use_manifest_source {
@@ -154,6 +166,7 @@ fn update_check_panel(ctx: &UiCtx, selected: Option<&ClientInstallation>) -> Vie
                     .child(check_button)
                     .into_element(),
             );
+            children.push(update_policy_panel(ctx, &client.id).into_element());
             if let Some(outcome) = result {
                 children.push(update_result_view(ctx, client, outcome).into_element());
             }
@@ -168,7 +181,7 @@ fn update_check_panel(ctx: &UiCtx, selected: Option<&ClientInstallation>) -> Vie
 
 fn channel_selector(ctx: &UiCtx, current: &str) -> View {
     let ctx_stable = ctx.clone();
-    let ctx_nightly = ctx.clone();
+    let ctx_preview = ctx.clone();
     segmented_control(
         204.0,
         vec![
@@ -185,15 +198,15 @@ fn channel_selector(ctx: &UiCtx, current: &str) -> View {
                 }),
             ),
             (
-                "夜间构建",
-                current == "nightly",
+                "预览版",
+                current == "preview",
                 Box::new(move || {
-                    if ctx_nightly.update_checking.get_untracked() {
-                        ctx_nightly.update_checking.set(false);
-                        ctx_nightly.pending_update_target.set(None);
+                    if ctx_preview.update_checking.get_untracked() {
+                        ctx_preview.update_checking.set(false);
+                        ctx_preview.pending_update_target.set(None);
                     }
-                    ctx_nightly.channel.set("nightly".to_string());
-                    ctx_nightly.update_result.set(None);
+                    ctx_preview.channel.set("preview".to_string());
+                    ctx_preview.update_result.set(None);
                 }),
             ),
         ],

@@ -89,73 +89,11 @@ pub(super) fn about_section(ctx: &UiCtx) -> View {
 fn app_update_result(ctx: &UiCtx) -> AnyElement {
     let ctx = ctx.clone();
     dynamic(move || -> Vec<AnyElement> {
+        let busy = ctx.app_update_checking.get();
         match ctx.app_update.get() {
             None => vec![],
-            Some(Err(error)) => vec![view()
-                .w_full()
-                .p(px(14.0))
-                .rounded_xl()
-                .bg(RED_TINT)
-                .border(px(BORDER_WIDTH))
-                .border_color(RED_LINE)
-                .child(t_body(format!("检查启动器更新失败：{error}"), 12.0).text_color(RED))
-                .into_element()],
-            Some(Ok(update)) => {
-                let mut items: Vec<AnyElement> = Vec::new();
-                items.push(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            t_body(
-                                format!(
-                                    "当前 {} · 最新 {}",
-                                    update.current_version, update.latest_version
-                                ),
-                                12.5,
-                            )
-                            .text_color(TEXT),
-                        )
-                        .child(if update.has_update {
-                            badge("有新版本", ACCENT, ACCENT_TINT).into_element()
-                        } else {
-                            badge("已是最新", GREEN, GREEN_TINT).into_element()
-                        })
-                        .into_element(),
-                );
-                if let Some(notes) = update.release_notes.clone() {
-                    if !notes.trim().is_empty() {
-                        items.push(t_dim(notes, 11.0).number_of_lines(4u32).into_element());
-                    }
-                }
-                if update.has_update {
-                    let url = update.release_url.clone();
-                    items.push(
-                        view()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .child(btn_primary(text("打开发布页"), move || {
-                                drop(open_url(url.clone()));
-                            }))
-                            .child(t_dim(
-                                "当前仅提示新版本，不会自动替换正在运行的启动器。",
-                                11.0,
-                            ))
-                            .into_element(),
-                    );
-                }
-                vec![panel()
-                    .w_full()
-                    .bg(TINT_07)
-                    .p(px(16.0))
-                    .gap_3()
-                    .children(items)
-                    .into_element()]
-            }
+            Some(Err(error)) => vec![app_update_error(&error)],
+            Some(Ok(update)) => vec![app_update_card(&ctx, &update, busy)],
         }
     })
     .into_element()

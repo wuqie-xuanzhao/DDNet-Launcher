@@ -5,6 +5,7 @@ mod app;
 mod backend_bridge;
 mod client_presentation;
 mod clients;
+mod config_confirm;
 mod dialogs;
 mod event_handler;
 mod fatal;

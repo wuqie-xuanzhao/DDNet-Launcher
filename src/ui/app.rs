@@ -348,6 +348,7 @@ fn drain_events(ctx: &UiCtx, events: &Rc<RefCell<Receiver<BackendEvent>>>) {
                 ctx.handle_event(event);
                 if is_snapshot && !ctx.snapshot_seen.with(|seen| *seen) {
                     ctx.snapshot_seen.with(|seen| *seen = true);
+                    ctx.request(BackendRequest::LoadAppUpdateState);
                     if ctx.phase.get_untracked() == UiPhase::Main {
                         maybe_auto_check_update(ctx);
                     }
@@ -383,6 +384,12 @@ fn expire_toast(ctx: &UiCtx) {
     }
 }
 
+thread_local! {
+    /// 启动自动检查队列：按安装记录 ID 顺序逐个检查所有 `OnStartup` 受管实例。
+    static STARTUP_CHECK_QUEUE: std::cell::RefCell<std::collections::VecDeque<String>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
 fn maybe_auto_check_update(ctx: &UiCtx) {
     let snapshot = ctx.snapshot.get_untracked();
     if !snapshot.settings.auto_check_updates {
@@ -390,22 +397,37 @@ fn maybe_auto_check_update(ctx: &UiCtx) {
     }
     let Some(client) = snapshot.default_client else {
         return;
+    }
+    let Some(client) = ctx.selected_updates_client() else {
+        return;
     };
+    if client.auto_update_policy.check != crate::models::UpdateCheckPolicy::Scheduled {
+        return;
+    }
+    let channel = if crate::client_catalog::normalize_client_id(&client.client_id) == "qmclient" {
+        ctx.channel.get_untracked()
+    } else {
+        "stable".to_string()
+    };
+    start_auto_check_update(ctx, &client, &channel);
+}
+
+fn start_auto_check_update(ctx: &UiCtx, client: &crate::models::ClientInstallation, channel: &str) {
+    let snapshot = ctx.snapshot.get_untracked();
     let launcher = ctx.launcher.get_untracked();
     let request_id = ctx.client_update_seq.with(|seq| {
         *seq += 1;
         *seq
     });
-    ctx.channel.set("stable".to_string());
     ctx.pending_update_target
-        .set(Some((client.id.clone(), "stable".to_string())));
+        .set(Some((client.id.clone(), channel.to_string())));
     ctx.update_checking.set(true);
     ctx.request(BackendRequest::CheckClientUpdate {
         request_id,
         request: CheckClientUpdateRequest {
             client_id: client.client_id.clone(),
             client_installation_id: Some(client.id.clone()),
-            channel: "stable".to_string(),
+            channel: channel.to_string(),
             manifest_url: if launcher.manifest_url.trim().is_empty() {
                 None
             } else {

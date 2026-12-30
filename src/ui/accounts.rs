@@ -4,7 +4,8 @@ use super::backend_bridge::BackendRequest;
 use super::shell::PAGE_TOP_PADDING;
 use super::state::{ToastTone, UiCtx};
 use super::theme::*;
-use crate::models::{ConfigBackupEntry, ConfigProfile};
+use crate::models::{ConfigBackupEntry, ConfigProfile, ConfigProfileFileCategory};
+use crate::ui::config_confirm::ConfigConfirm;
 use nsh_base::button;
 use nsh_core::prelude::*;
 
@@ -170,6 +171,15 @@ fn profile_client_options(ctx: &UiCtx) -> Vec<ProfileClientOption> {
             installed: ddnet_family_installed,
         });
     }
+    let qmclient_installed = installed("qmclient");
+    if qmclient_installed || has_profiles("qmclient") {
+        options.push(ProfileClientOption {
+            id: "qmclient",
+            title: "QmClient",
+            subtitle: "QmClient 配置、凭据与状态",
+            installed: qmclient_installed,
+        });
+    }
     if installed("teeworlds") {
         options.push(ProfileClientOption {
             id: "teeworlds",
@@ -288,7 +298,7 @@ fn client_column(
             ),
         )
         .child(t_dim(
-            "只显示已安装或已识别配置的客户端；未安装 Teeworlds 时不会显示。",
+            "只显示已安装或已识别配置的客户端；QmClient 与 DDNet 共享配置根，但分别管理配置方案。",
             10.5,
         ))
 }
@@ -300,6 +310,26 @@ fn account_list_column(
     profiles: &[ConfigProfile],
     selected: Option<&ConfigProfile>,
 ) -> View {
+    let config_root = ctx
+        .snapshot
+        .get()
+        .config_roots
+        .into_iter()
+        .find(|(id, _)| id == client_id)
+        .map(|(_, path)| path)
+        .unwrap_or_default();
+    let mut content = view()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .w_full()
+        .child(current_account_card(client_title, profiles));
+    if !config_root.is_empty() {
+        content = content.child(t_dim(format!("配置根目录：{config_root}"), 10.5));
+    }
+    let content = content
+        .child(create_account_row(ctx, client_id))
+        .child(account_rows(ctx, profiles, selected));
     panel()
         .flex_1()
         .min_w(px(0.0))
@@ -307,16 +337,11 @@ fn account_list_column(
         .p(px(16.0))
         .gap(px(12.0))
         .child(
-            scroll().scrollbar(false).flex_1().min_h(px(0.0)).child(
-                view()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .w_full()
-                    .child(current_account_card(client_title, profiles))
-                    .child(create_account_row(ctx, client_id))
-                    .child(account_rows(ctx, profiles, selected)),
-            ),
+            scroll()
+                .scrollbar(false)
+                .flex_1()
+                .min_h(px(0.0))
+                .child(content),
         )
 }
 
@@ -598,6 +623,7 @@ fn profile_detail_elements(ctx: &UiCtx, profile: &ConfigProfile) -> Vec<AnyEleme
                 format!("更新时间：{}", short_time(&profile.updated_at)),
                 10.5,
             ))
+            .child(t_dim(credential_summary(profile), 10.5))
             .into_element(),
     );
     out.push(detail_action_buttons(ctx, profile));
@@ -648,6 +674,8 @@ fn detail_action_buttons(ctx: &UiCtx, profile: &ConfigProfile) -> AnyElement {
     if !profile.is_active {
         let ctx_apply = ctx.clone();
         let id = profile.id.clone();
+        let name = profile.display_name.clone();
+        let has_machine_local = profile_has_machine_local(profile);
         row = row.child(btn_primary(text("切换到此配置"), move || {
             ctx_apply.request(BackendRequest::ApplyConfigProfile {
                 profile_id: id.clone(),
@@ -672,6 +700,8 @@ fn detail_action_buttons(ctx: &UiCtx, profile: &ConfigProfile) -> AnyElement {
     }));
     let ctx_export = ctx.clone();
     let id_export = profile.id.clone();
+    let name_export = profile.display_name.clone();
+    let sensitive = profile_contains_sensitive(profile);
     row = row.child(btn_quiet(text("导出"), move || {
         ctx_export.request(BackendRequest::ExportConfigProfile {
             profile_id: id_export.clone(),
@@ -710,6 +740,10 @@ fn backup_section(
         let ctx_restore = ctx.clone();
         let client_id = client_id.to_string();
         let backup_id = backup.id.clone();
+        let has_machine_local = backup
+            .files
+            .iter()
+            .any(|path| path.ends_with("voice_machine_id.txt"));
         children.push(
             view()
                 .flex()
@@ -738,10 +772,12 @@ fn backup_section(
                         )),
                 )
                 .child(btn_quiet(text("恢复"), move || {
-                    ctx_restore.request(BackendRequest::RestoreConfigBackup {
-                        client_id: client_id.clone(),
-                        backup_id: backup_id.clone(),
-                    });
+                    request_restore_config(
+                        &ctx_restore,
+                        client_id.clone(),
+                        backup_id.clone(),
+                        has_machine_local,
+                    );
                 }))
                 .into_element(),
         );
@@ -770,7 +806,7 @@ fn accounts_empty(ctx: &UiCtx) -> View {
         .child(t_title("尚未检测到可管理配置的客户端", 20.0))
         .child(
             t_body(
-                "安装或登记 DDNet / Teeworlds 后，配置页会自动识别 %APPDATA% 下的现有配置；Teeworlds 未安装时不会显示。",
+                "安装或登记 DDNet / QmClient / Teeworlds 后，配置页会自动识别 %APPDATA% 下的现有配置；未安装的 Teeworlds 不会显示。",
                 12.5,
             )
             .text_center(),

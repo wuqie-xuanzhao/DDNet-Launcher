@@ -3,13 +3,7 @@
 //! 后端在独立线程的 tokio runtime 上运行，通过标准库 channel 把事件送回
 //! nsh 引擎线程；UI 不直接持有数据库或网络连接。
 
-use crate::models::{
-    AppSettings, CheckClientUpdateRequest, ClientInstallation, ClientUpdateCheck, DownloadJob,
-    StartUpdateDownloadRequest, SteamOverrideInspection,
-};
-use crate::official_releases::OfficialRelease;
-use crate::service::events::AppEvent;
-use crate::service::{AppUpdateCheck, Backend, CreateShortcutsRequest, DiskProbe, StorageOutcome};
+use crate::service::{Backend, StorageOutcome};
 use std::path::Path;
 use std::sync::mpsc::Sender;
 
@@ -737,6 +731,38 @@ fn dispatch(
                 }
             });
         }
+        BackendRequest::InstallQmClientSetup => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                match backend.install_latest_qmclient_setup().await {
+                    Ok(client) => {
+                        send(
+                            &out,
+                            BackendEvent::OperationSucceeded {
+                                message: format!(
+                                    "已安装 QmClient {}，目录：{}",
+                                    client.version.as_deref().unwrap_or("未知"),
+                                    client.install_dir
+                                ),
+                            },
+                        );
+                        send(
+                            &out,
+                            BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                        );
+                    }
+                    Err(error) => {
+                        send(
+                            &out,
+                            BackendEvent::OperationFailed {
+                                message: format!("安装 QmClient Setup 失败：{error}"),
+                            },
+                        );
+                    }
+                }
+            });
+        }
         BackendRequest::CheckClientUpdate {
             request,
             request_id,
@@ -754,6 +780,16 @@ fn dispatch(
                 );
             });
         }
+        BackendRequest::LoadAppUpdateState => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .load_app_update_state()
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::AppUpdateFinished { result });
+            });
+        }
         BackendRequest::CheckAppUpdate => {
             let backend = backend.clone();
             let out = out.clone();
@@ -761,6 +797,27 @@ fn dispatch(
                 let result = backend
                     .check_app_update()
                     .await
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::AppUpdateFinished { result });
+            });
+        }
+        BackendRequest::DownloadAppUpdate => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn(async move {
+                let result = backend
+                    .download_app_update()
+                    .await
+                    .map_err(|error| error_text(&error));
+                send(&out, BackendEvent::AppUpdateFinished { result });
+            });
+        }
+        BackendRequest::ApplyAppUpdate => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || {
+                let result = backend
+                    .apply_app_update()
                     .map_err(|error| error_text(&error));
                 send(&out, BackendEvent::AppUpdateFinished { result });
             });
@@ -945,11 +1002,11 @@ fn dispatch(
                     .map_err(|error| error_text(&error));
                 let restored = result.is_ok();
                 send(&out, BackendEvent::StorageUpdated { result });
+                send(
+                    &out,
+                    BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
+                );
                 if restored {
-                    send(
-                        &out,
-                        BackendEvent::Snapshot(Box::new(build_snapshot(&backend))),
-                    );
                     // 备份中若保留了外部仍在运行客户端的打开会话，恢复后继续监控其退出。
                     let resume_backend = backend.clone();
                     handle.spawn(async move {

@@ -1,5 +1,6 @@
 //! 全局弹窗与提示条：添加客户端、移除确认、回滚确认、关闭确认与 Toast。
 
+mod config_confirm;
 mod instance_picker;
 mod storage;
 
@@ -123,6 +124,32 @@ fn modal_layer(ctx: &UiCtx) -> AnyElement {
                 rename_dialog(&ctx, &client),
                 move || {
                     ctx_backdrop.rename_target.set(None);
+                },
+            )
+            .into_element()];
+        }
+        if let Some(confirm) = ctx.config_confirm.get() {
+            let ctx_backdrop = ctx.clone();
+            return vec![modal_backdrop(
+                &ctx,
+                "确认配置操作",
+                config_confirm::config_confirm_dialog(&ctx, &confirm),
+                move || {
+                    ctx_backdrop.config_confirm.set(None);
+                },
+            )
+            .into_element()];
+        }
+        if let Some(client) = ctx.launch_options_target.get() {
+            let ctx_backdrop = ctx.clone();
+            return vec![modal_backdrop(
+                &ctx,
+                "高级启动设置",
+                launch_options_dialog(&ctx, &client),
+                move || {
+                    if !ctx_backdrop.launch_options_saving.get_untracked() {
+                        ctx_backdrop.launch_options_target.set(None);
+                    }
                 },
             )
             .into_element()];
@@ -604,10 +631,10 @@ fn rename_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> Vie
 
 fn launch_profile_dialog(ctx: &UiCtx, client: &crate::models::ClientInstallation) -> View {
     let path = client.executable_path.clone();
-    let family = if crate::client_catalog::normalize_client_id(&client.client_id) == "teeworlds" {
-        "teeworlds"
-    } else {
-        "ddnet"
+    let family = match crate::client_catalog::normalize_client_id(&client.client_id) {
+        "qmclient" => "qmclient",
+        "teeworlds" => "teeworlds",
+        _ => "ddnet",
     };
     let snapshot = ctx.snapshot.get();
     let profiles: Vec<_> = snapshot

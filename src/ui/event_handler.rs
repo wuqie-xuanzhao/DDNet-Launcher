@@ -1,6 +1,6 @@
 //! UI 顶层事件与业务事件处理。
 
-use super::backend_bridge::{BackendEvent, UpsertClientTarget};
+use super::backend_bridge::{BackendEvent, BackendRequest, UpsertClientTarget};
 use super::state::{AppUpdateUi, DiskUi, OfficialProgressUi, PrepareUi, ToastTone, UiCtx, UiPhase};
 use crate::service::events::AppEvent;
 use crate::service::StorageOutcome;
@@ -103,49 +103,80 @@ impl UiCtx {
             }
             BackendEvent::ClientUpdateFinished { request_id, result } => {
                 if self.client_update_seq.with(|seq| *seq) != request_id {
+                    crate::ui::app::advance_startup_checks(self);
                     return;
                 }
                 let Some((target_client_id, target_channel)) =
                     self.pending_update_target.get_untracked()
                 else {
                     // 用户已切换客户端/渠道，旧请求结果直接丢弃。
+                    crate::ui::app::advance_startup_checks(self);
                     return;
                 };
-                let current_client_id = self.selected_updates_client().map(|client| client.id);
-                if current_client_id.as_deref() != Some(target_client_id.as_str())
-                    || self.channel.get_untracked() != target_channel
-                {
-                    self.pending_update_target.set(None);
-                    self.update_checking.set(false);
-                    return;
-                }
                 self.pending_update_target.set(None);
                 self.update_checking.set(false);
-                match &result {
-                    Ok(check) => {
-                        if check.needs_update {
-                            self.notify(
-                                ToastTone::Info,
-                                format!(
-                                    "发现新版本 {}（当前 {}）。",
-                                    check.latest_version,
-                                    check.current_version.as_deref().unwrap_or("未知")
-                                ),
-                            );
-                        } else if check.is_up_to_date() {
-                            self.notify(ToastTone::Success, "当前已是最新版本。".to_string());
-                        } else if let Some(message) = &check.message {
-                            self.notify(ToastTone::Info, message.clone());
-                        } else {
-                            self.notify(
-                                ToastTone::Info,
-                                "无法自动更新，请查看检查结果。".to_string(),
-                            );
+                let selected = self.selected_updates_client();
+                let current_client_id = selected.as_ref().map(|client| client.id.clone());
+                let current_channel = if selected.is_some_and(|client| {
+                    crate::client_catalog::normalize_client_id(&client.client_id) == "qmclient"
+                }) {
+                    self.channel.get_untracked()
+                } else {
+                    "stable".to_string()
+                };
+                let matches_selected = current_client_id.as_deref()
+                    == Some(target_client_id.as_str())
+                    && current_channel == target_channel;
+                let auto_download = matches!(
+                    &result,
+                    Ok(check)
+                        if check.needs_update
+                            && check.action == crate::models::UpdateAction::Download
+                );
+                if matches_selected {
+                    match &result {
+                        Ok(check) => {
+                            if check.needs_update {
+                                self.notify(
+                                    ToastTone::Info,
+                                    format!(
+                                        "发现新版本 {}（当前 {}）。",
+                                        check.latest_version,
+                                        check.current_version.as_deref().unwrap_or("未知")
+                                    ),
+                                );
+                            } else if check.is_up_to_date() {
+                                self.notify(ToastTone::Success, "当前已是最新版本。".to_string());
+                            } else if let Some(message) = &check.message {
+                                self.notify(ToastTone::Info, message.clone());
+                            } else {
+                                self.notify(
+                                    ToastTone::Info,
+                                    "无法自动更新，请查看检查结果。".to_string(),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            self.notify(ToastTone::Error, format!("检查更新失败：{error}"))
                         }
                     }
-                    Err(error) => self.notify(ToastTone::Error, format!("检查更新失败：{error}")),
+                    self.update_result.set(Some(result));
+                } else if let Ok(check) = &result {
+                    if check.needs_update {
+                        self.notify(
+                            ToastTone::Info,
+                            format!(
+                                "后台检查发现新版本 {}（当前 {}）。",
+                                check.latest_version,
+                                check.current_version.as_deref().unwrap_or("未知")
+                            ),
+                        );
+                    }
                 }
-                self.update_result.set(Some(result));
+                if auto_download {
+                    self.maybe_start_auto_update_download(&target_client_id, &target_channel);
+                }
+                crate::ui::app::advance_startup_checks(self);
             }
             BackendEvent::OfficialReleasesFinished { client_id, result } => {
                 if self.official_loading.get_untracked().as_deref() == Some(client_id.as_str()) {
@@ -194,7 +225,23 @@ impl UiCtx {
                     has_update: check.has_update,
                     release_url: check.release_url,
                     release_notes: check.release_notes,
+                    phase: check.phase,
+                    install_mode: check.install_mode,
+                    asset_kind: check.asset_kind,
+                    asset_name: check.asset_name,
+                    expected_size: check.expected_size,
+                    downloaded_bytes: check.downloaded_bytes,
+                    error: check.error,
                 });
+                use crate::app_update::AppUpdatePhase;
+                if matches!(
+                    &mapped,
+                    Ok(check) if check.phase == AppUpdatePhase::Idle
+                        && !check.has_update
+                        && check.latest_version.trim().is_empty()
+                ) {
+                    return;
+                }
                 match &mapped {
                     Ok(check) if check.has_update => self.notify(
                         ToastTone::Info,
@@ -205,7 +252,30 @@ impl UiCtx {
                         self.notify(ToastTone::Error, format!("检查启动器更新失败：{error}"))
                     }
                 }
+                let restart = matches!(
+                    &mapped,
+                    Ok(check) if check.phase == AppUpdatePhase::RestartPending
+                ) && self.app_update_apply_pending.get_untracked();
+                self.app_update_apply_pending.set(false);
                 self.app_update.set(Some(mapped));
+                if restart {
+                    self.quit_with_animation();
+                }
+            }
+            BackendEvent::LaunchOptionsSaved { result } => {
+                self.launch_options_saving.set(false);
+                match result {
+                    Ok(client) => {
+                        self.launch_options_target.set(None);
+                        self.notify(
+                            ToastTone::Success,
+                            format!("已保存 {} 的高级启动设置。", client.display_name),
+                        );
+                    }
+                    Err(error) => {
+                        self.notify(ToastTone::Error, format!("保存启动设置失败：{error}"));
+                    }
+                }
             }
             BackendEvent::DiskProbeFinished { result } => {
                 if let Ok(probe) = result {
@@ -352,6 +422,65 @@ impl UiCtx {
         }
     }
 
+    /// 检查结果满足自动下载策略时，直接发起后台下载。
+    fn maybe_start_auto_update_download(&self, client_id: &str, channel: &str) {
+        let snapshot = self.snapshot.get_untracked();
+        let Some(client) = snapshot
+            .clients
+            .iter()
+            .find(|client| client.id == client_id)
+            .cloned()
+        else {
+            return;
+        };
+        if !client.manager_owned || !snapshot.settings.auto_check_updates {
+            return;
+        }
+        if self.download_starting.get_untracked() {
+            return;
+        }
+        let policy = &client.auto_update_policy;
+        if policy.download != UpdateDownloadPolicy::Automatic
+            || policy.install == UpdateInstallPolicy::NotifyOnly
+        {
+            return;
+        }
+        if self.download.get_untracked().is_some_and(|job| {
+            matches!(
+                job.status,
+                crate::models::DownloadJobStatus::Pending
+                    | crate::models::DownloadJobStatus::Downloading
+                    | crate::models::DownloadJobStatus::Installing
+            )
+        }) {
+            return;
+        }
+        let launcher = self.launcher.get_untracked();
+        self.download_starting.set(true);
+        self.download.set(None);
+        self.notify(
+            ToastTone::Info,
+            format!(
+                "已按自动更新策略开始下载 {} 的新版本。",
+                client.display_name
+            ),
+        );
+        self.request(BackendRequest::StartUpdateDownload {
+            request: StartUpdateDownloadRequest {
+                client_installation_id: client.id,
+                channel: channel.to_string(),
+                manifest_url: if launcher.manifest_url.trim().is_empty() {
+                    None
+                } else {
+                    Some(launcher.manifest_url.trim().to_string())
+                },
+                platform: None,
+                network_route: snapshot.settings.network_route.clone(),
+                use_manifest_source: launcher.use_manifest_source,
+            },
+        });
+    }
+
     /// 处理业务事件总线事件。
     fn handle_app_event(&self, event: AppEvent) {
         match event {
@@ -361,40 +490,8 @@ impl UiCtx {
                     self.download.set(Some(job));
                 }
             }
-            AppEvent::DownloadCompleted(job) => {
-                if self.accept_job_event(&job.id) {
-                    self.verify_progress.set(None);
-                    self.download.set(Some(job));
-                    self.notify(
-                        ToastTone::Success,
-                        "下载与校验完成，可以安装更新。".to_string(),
-                    );
-                }
-            }
-            AppEvent::DownloadFailed(job) => {
-                if !self.accept_job_event(&job.id) {
-                    return;
-                }
-                self.verify_progress.set(None);
-                let canceled = job.status == crate::models::DownloadJobStatus::Canceled;
-                let message = if canceled {
-                    "已取消下载，临时文件已清理。".to_string()
-                } else {
-                    format!(
-                        "下载失败：{}",
-                        job.error.as_deref().unwrap_or("未知网络错误")
-                    )
-                };
-                self.download.set(Some(job));
-                self.notify(
-                    if canceled {
-                        ToastTone::Info
-                    } else {
-                        ToastTone::Error
-                    },
-                    message,
-                );
-            }
+            AppEvent::DownloadCompleted(job) => self.handle_download_completed(job),
+            AppEvent::DownloadFailed(job) => self.handle_download_failed(job),
             AppEvent::VerifyProgress {
                 client_installation_id,
                 bytes_read,

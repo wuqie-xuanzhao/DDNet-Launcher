@@ -242,6 +242,8 @@ pub(crate) struct UiCtx {
     pub app_update: Signal<Option<Result<AppUpdateUi, String>>>,
     /// 是否正在检查启动器更新。
     pub app_update_checking: Signal<bool>,
+    /// 是否由当前界面会话发起了“安装并重启”请求。
+    pub app_update_apply_pending: Signal<bool>,
     /// 目录校验结果（Locate 页）。
     pub validate_result: Signal<Option<Result<ClientInstallation, String>>>,
     /// 是否正在校验目录。
@@ -298,6 +300,8 @@ pub(crate) struct UiCtx {
     pub storage_analysis_notes_open: Signal<bool>,
     /// 待确认恢复的备份。
     pub confirm_restore_backup: Signal<Option<BackupEntry>>,
+    /// 配置方案敏感操作确认。
+    pub config_confirm: Signal<Option<crate::ui::config_confirm::ConfigConfirm>>,
     /// 待确认删除的备份。
     pub confirm_delete_backup: Signal<Option<BackupEntry>>,
     /// 是否正在执行启动动作。
@@ -334,6 +338,20 @@ pub(crate) struct UiCtx {
     pub rename_target: Signal<Option<ClientInstallation>>,
     /// 重命名弹窗名称输入。
     pub rename_name: Signal<String>,
+    /// 待编辑高级启动设置的客户端。
+    pub launch_options_target: Signal<Option<ClientInstallation>>,
+    /// 高级启动设置：每行一个参数。
+    pub launch_options_arguments: Signal<String>,
+    /// 高级启动设置：每行一个 KEY=VALUE 环境变量。
+    pub launch_options_env: Signal<String>,
+    /// 高级启动设置：工作目录。
+    pub launch_options_working_dir: Signal<String>,
+    /// 高级启动设置：本次启动配置脚本。
+    pub launch_options_script: Signal<String>,
+    /// 临时启动脚本退出后恢复启动前配置快照。
+    pub launch_options_restore_snapshot: Signal<bool>,
+    /// 高级启动设置是否正在保存。
+    pub launch_options_saving: Signal<bool>,
     /// Locate 页分页。
     pub locate_tab: Signal<LocateTab>,
     /// Locate 已有目录输入。
@@ -407,6 +425,7 @@ impl UiCtx {
             update_checking: signal(false),
             app_update: signal(None),
             app_update_checking: signal(false),
+            app_update_apply_pending: signal(false),
             validate_result: signal(None),
             validating: signal(false),
             upsert_pending: signal(None),
@@ -435,6 +454,7 @@ impl UiCtx {
             storage_analysis_expanded: signal(Vec::new()),
             storage_analysis_notes_open: signal(false),
             confirm_restore_backup: signal(None),
+            config_confirm: signal(None),
             confirm_delete_backup: signal(None),
             launching: signal(false),
             playtime_month: signal(String::new()),
@@ -453,6 +473,13 @@ impl UiCtx {
             picking_directory: signal(false),
             rename_target: signal(None),
             rename_name: signal(String::new()),
+            launch_options_target: signal(None),
+            launch_options_arguments: signal(String::new()),
+            launch_options_env: signal(String::new()),
+            launch_options_working_dir: signal(String::new()),
+            launch_options_script: signal(String::new()),
+            launch_options_restore_snapshot: signal(false),
+            launch_options_saving: signal(false),
             locate_tab: signal(LocateTab::Download),
             locate_path: signal(String::new()),
             prepare_target: signal(default_target),
@@ -964,6 +991,8 @@ impl UiCtx {
             || self.show_add_dialog.get()
             || self.rename_target.get().is_some()
             || self.launch_profile_target.get().is_some()
+            || self.launch_options_target.get().is_some()
+            || self.config_confirm.get().is_some()
             || self.confirm_remove.get().is_some()
             || self.confirm_rollback.get().is_some()
             || self.confirm_restore_backup.get().is_some()
