@@ -10,6 +10,29 @@ fn write(path: &std::path::Path, content: &str) {
     fs::write(path, content).expect("write test config");
 }
 
+fn write_zip(path: &std::path::Path, manifest: &serde_json::Value, files: &[(&str, &[u8])]) {
+    use std::io::Write as _;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create zip parent");
+    }
+    let file = fs::File::create(path).expect("create zip");
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+    writer
+        .start_file("manifest.json", options)
+        .expect("manifest entry");
+    writer
+        .write_all(manifest.to_string().as_bytes())
+        .expect("write manifest");
+    for (name, bytes) in files {
+        writer
+            .start_file(format!("files/{name}"), options)
+            .expect("file entry");
+        writer.write_all(bytes).expect("write file");
+    }
+    writer.finish().expect("finish zip");
+}
+
 #[test]
 fn config_profile_create_apply_and_auto_backup() {
     let temp = tempdir().expect("temp dir");

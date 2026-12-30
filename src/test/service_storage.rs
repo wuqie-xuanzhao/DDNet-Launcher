@@ -38,6 +38,46 @@ fn active_download_job() -> DownloadJob {
 }
 
 #[test]
+fn backup_round_trip_includes_config_profiles_directory() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let data_root = dir.path().join("data");
+    let cache_dir = dir.path().join("cache");
+    let backup_dir = dir.path().join("backups");
+    let backup_dir_text = backup_dir.to_string_lossy().to_string();
+    let credential = data_root.join(
+        "config_profiles/qmclient/profiles/p1/files/qmclient/config/credentials/title_token.txt",
+    );
+    std::fs::create_dir_all(credential.parent().expect("凭据父目录")).expect("创建目录");
+    std::fs::write(&credential, b"backup-token").expect("写入凭据");
+    let backend = Backend::open(&data_root, &cache_dir).expect("打开后端");
+
+    let created = backend.create_backup(&backup_dir_text).expect("创建备份");
+    let backup_id = created
+        .overview
+        .backups
+        .first()
+        .expect("备份条目")
+        .id
+        .clone();
+    let backed_up = backup_dir.join(&backup_id).join(
+        "config_profiles/qmclient/profiles/p1/files/qmclient/config/credentials/title_token.txt",
+    );
+    assert_eq!(
+        std::fs::read(&backed_up).expect("读取备份凭据"),
+        b"backup-token"
+    );
+
+    std::fs::write(&credential, b"changed-token").expect("修改凭据");
+    backend
+        .restore_backup(&backup_dir_text, &backup_id)
+        .expect("恢复备份");
+    assert_eq!(
+        std::fs::read(&credential).expect("读取恢复凭据"),
+        b"backup-token"
+    );
+}
+
+#[test]
 fn backup_round_trip_restores_database_and_launcher_state() {
     let dir = tempfile::tempdir().expect("临时目录");
     let data_root = dir.path().join("data");

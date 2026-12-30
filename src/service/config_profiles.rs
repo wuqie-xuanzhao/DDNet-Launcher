@@ -75,6 +75,12 @@ impl ConfigProfileStore {
         }
     }
 
+    /// 追加便携客户端解析出的配置根目录。
+    pub(crate) fn with_portable_roots(mut self, roots: BTreeMap<String, PathBuf>) -> Self {
+        self.portable_roots = roots;
+        self
+    }
+
     fn root(&self) -> PathBuf {
         self.data_root.join("config_profiles")
     }
@@ -328,7 +334,8 @@ impl ConfigProfileStore {
     /// 用当前共享配置覆盖指定方案，覆盖前自动备份旧方案内容。
     pub(crate) fn save_current(&self, profile_id: &str) -> Result<ConfigProfile, ManagerError> {
         let profile = self.read_profile(profile_id)?;
-        let files = read_cfg_files(&self.config_dir(&profile.client_id)?)?;
+        let files =
+            collect_profile_files(&profile.client_id, &self.config_dir(&profile.client_id)?)?;
         if files.is_empty() {
             return Err(ManagerError::Internal(
                 "当前配置目录没有可保存的配置文件。".to_string(),
@@ -368,7 +375,8 @@ impl ConfigProfileStore {
         profile: &ConfigProfile,
         reason: &str,
     ) -> Result<ConfigProfile, ManagerError> {
-        let files = read_cfg_files(&self.config_dir(&profile.client_id)?)?;
+        let files =
+            collect_profile_files(&profile.client_id, &self.config_dir(&profile.client_id)?)?;
         if files.is_empty() {
             return Err(ManagerError::Internal(
                 "当前配置目录没有可回写的配置文件。".to_string(),
@@ -493,337 +501,11 @@ impl ConfigProfileStore {
             "无法生成唯一配置方案 ID。".to_string(),
         ))
     }
-
-    /// 导出配置方案到 zip 文件；`output_path` 为空时写到默认导出目录。
-    pub(crate) fn export_profile(
-        &self,
-        profile_id: &str,
-        output_path: Option<&str>,
-    ) -> Result<String, ManagerError> {
-        let profile = self.read_profile(profile_id)?;
-        if files.is_empty() {
-            return Err(ManagerError::Internal(
-                "配置方案没有可导出的文件。".to_string(),
-            ));
-        }
-        let output = match output_path.map(str::trim).filter(|path| !path.is_empty()) {
-            Some(path) => PathBuf::from(path),
-            None => self.default_export_path(&profile),
-        };
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| ManagerError::Internal(format!("创建导出目录失败：{error}")))?;
-        }
-        let tmp = output.with_extension("zip.tmp");
-        match result {
-            Ok(()) => {
-                replace_file_atomic(&tmp, &output)?;
-                Ok(output.to_string_lossy().replace('\\', "/"))
-            }
-            Err(error) => {
-                let _ = fs::remove_file(&tmp);
-                Err(error)
-            }
-        }
-    }
-
-    fn default_export_path(&self, profile: &ConfigProfile) -> PathBuf {
-        let safe_name: String = profile
-            .display_name
-            .chars()
-            .map(|ch| {
-                if ch.is_alphanumeric() || ch == '-' || ch == '_' {
-                    ch
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        self.data_root
-            .join("exports")
-            .join("config_profiles")
-            .join(format!(
-                "{}-{}-{}.zip",
-                profile.client_id, safe_name, profile.id
-            ))
-    }
-
-    /// 从配置方案 zip 导入为新方案；不自动应用，不覆盖当前配置。
-    pub(crate) fn import_profile(
-        &self,
-        archive_path: &str,
-        display_name_override: Option<&str>,
-    ) -> Result<ConfigProfile, ManagerError> {
-        let archive_path = Path::new(archive_path.trim());
-        let (mut profile, files) = read_profile_zip(archive_path)?;
-        validate_client_id(&profile.client_id)?;
-        if let Some(name) = display_name_override
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            profile.display_name = name.to_string();
-        }
-        if profile.display_name.trim().is_empty() {
-            profile.display_name = "导入的配置方案".to_string();
-        }
-        let id = self.unique_profile_id(&profile.client_id)?;
-        let now = now_rfc3339();
-        profile.id = id;
-        profile.created_at = now.clone();
-        profile.updated_at = now;
-        profile.is_active = false;
-        profile.files = files.iter().map(|(name, _)| name.clone()).collect();
-        profile.identity_summary = parse_identity(&files);
-        let dir = self.profile_dir(&profile.client_id, &profile.id)?;
-        let result = (|| -> Result<(), ManagerError> {
-            write_json_atomic(&dir.join("profile.json"), &profile)?;
-            Ok(())
-        })();
-        if let Err(error) = result {
-            let _ = fs::remove_dir_all(&dir);
-            return Err(error);
-        }
-        Ok(profile)
-    }
 }
 
-fn validate_client_id(client_id: &str) -> Result<(), ManagerError> {
-    if is_supported_client(client_id) {
-        Ok(())
-    } else {
-        Err(ManagerError::Internal(format!(
-        )))
-    }
-}
-
-fn is_supported_client(client_id: &str) -> bool {
-}
-
-fn validate_token(value: &str, label: &str) -> Result<(), ManagerError> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    {
-        return Err(ManagerError::Internal(format!("{label}非法：{value}")));
-    }
-    Ok(())
-}
-
-    let files_dir = profile_dir.join("files");
-    if !files_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut files = Vec::new();
-            continue;
-        }
-            continue;
-        }
-        })?;
-    }
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(files)
-}
-
-fn read_profile_manifest(path: &Path) -> Result<ConfigProfile, ManagerError> {
-    let value: ConfigProfile = read_json_file(path)?;
-    Ok(value)
-}
-
-fn read_backup_meta(path: &Path) -> Result<BackupMeta, ManagerError> {
-    read_json_file(path)
-}
-
-fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ManagerError> {
-    let text = fs::read_to_string(path)
-        .map_err(|error| ManagerError::Internal(format!("读取 JSON 失败：{error}")))?;
-    serde_json::from_str(&text)
-        .map_err(|error| ManagerError::Internal(format!("解析 JSON 失败：{error}")))
-}
-
-fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), ManagerError> {
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| ManagerError::Internal(format!("序列化 JSON 失败：{error}")))?;
-    write_bytes_atomic(path, &bytes)
-}
-
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), ManagerError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| ManagerError::Internal(format!("创建目录失败：{error}")))?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)
-        .map_err(|error| ManagerError::Internal(format!("写入临时文件失败：{error}")))?;
-    replace_file_atomic(&tmp, path)
-}
-
-fn replace_file_atomic(tmp: &Path, target: &Path) -> Result<(), ManagerError> {
-    let backup = target.with_extension("old");
-    let had_target = target.exists();
-    if had_target {
-        let _ = fs::remove_file(&backup);
-        fs::rename(target, &backup)
-            .map_err(|error| ManagerError::Internal(format!("替换文件前备份失败：{error}")))?;
-    }
-    if let Err(error) = fs::rename(tmp, target) {
-        if had_target {
-            let _ = fs::rename(&backup, target);
-        }
-        let _ = fs::remove_file(tmp);
-        return Err(ManagerError::Internal(format!("写入文件失败：{error}")));
-    }
-    if had_target {
-        let _ = fs::remove_file(&backup);
-    }
-    Ok(())
-}
-
-    let tmp_dir = target_dir.with_extension("tmp");
-    if tmp_dir.exists() {
-        fs::remove_dir_all(&tmp_dir)
-            .map_err(|error| ManagerError::Internal(format!("清理临时配置目录失败：{error}")))?;
-    }
-    fs::create_dir_all(&tmp_dir)
-        .map_err(|error| ManagerError::Internal(format!("创建临时配置目录失败：{error}")))?;
-    for (name, bytes) in files {
-            ManagerError::Internal(format!("写入配置文件 {name} 失败：{error}"))
-        })?;
-    }
-    let old_dir = target_dir.with_extension("old");
-    if old_dir.exists() {
-        let _ = fs::remove_dir_all(&old_dir);
-    }
-    if target_dir.exists() {
-        fs::rename(target_dir, &old_dir)
-            .map_err(|error| ManagerError::Internal(format!("替换配置目录前备份失败：{error}")))?;
-    }
-    if let Err(error) = fs::rename(&tmp_dir, target_dir) {
-        let _ = fs::remove_dir_all(&tmp_dir);
-    }
-    if old_dir.exists() {
-        let _ = fs::remove_dir_all(&old_dir);
-    }
-    Ok(())
-}
-
-fn replace_config_files(
-    config_dir: &Path,
-    source_files: &[(String, Vec<u8>)],
-) -> Result<(), ManagerError> {
-    fs::create_dir_all(config_dir)
-        .map_err(|error| ManagerError::Internal(format!("创建客户端配置目录失败：{error}")))?;
-        }
-    }
-        fs::write(&tmp, bytes)
-        replace_file_atomic(&tmp, &target)?;
-    }
-    Ok(())
-}
-
-fn unique_backup_id(backup_dir: &Path) -> String {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    for suffix in 0..1000u32 {
-        let id = if suffix == 0 {
-            format!("{millis:013}")
-        } else {
-            format!("{millis:013}-{suffix:03}")
-        };
-        if !backup_dir.join(&id).exists() {
-            return id;
-        }
-    }
-    format!("{millis:013}-overflow")
-}
-
-fn prune_backups(backup_dir: &Path, keep: usize) {
-    let Ok(entries) = fs::read_dir(backup_dir) else {
-        return;
-    };
-    let mut ids: Vec<String> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
-        .filter(|name| !name.starts_with('.'))
-        .collect();
-    ids.sort();
-    if ids.len() <= keep {
-        return;
-    }
-    let remove_count = ids.len() - keep;
-    for id in ids.into_iter().take(remove_count) {
-        let _ = fs::remove_dir_all(backup_dir.join(id));
-    }
-}
-
-fn write_profile_zip(
-    path: &Path,
-    profile: &ConfigProfile,
-    files: &[(String, Vec<u8>)],
-) -> Result<(), ManagerError> {
-    let file = fs::File::create(path)
-        .map_err(|error| ManagerError::Internal(format!("创建配置导出包失败：{error}")))?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let manifest = serde_json::to_vec_pretty(profile)
-        .map_err(|error| ManagerError::Internal(format!("序列化配置方案失败：{error}")))?;
-    zip.start_file("manifest.json", options)
-        .map_err(|error| ManagerError::Internal(format!("写入配置清单失败：{error}")))?;
-    zip.write_all(&manifest)
-        .map_err(|error| ManagerError::Internal(format!("写入配置清单失败：{error}")))?;
-    for (name, bytes) in files {
-        zip.start_file(format!("files/{name}"), options)
-            .map_err(|error| ManagerError::Internal(format!("写入配置导出文件失败：{error}")))?;
-        zip.write_all(bytes)
-            .map_err(|error| ManagerError::Internal(format!("写入配置导出文件失败：{error}")))?;
-    zip.finish()
-        .map_err(|error| ManagerError::Internal(format!("完成配置导出失败：{error}")))?;
-    Ok(())
-type ImportedProfileBundle = (ConfigProfile, Vec<(String, Vec<u8>)>);
-
-fn read_profile_zip(archive_path: &Path) -> Result<ImportedProfileBundle, ManagerError> {
-    let file = fs::File::open(archive_path)
-        .map_err(|error| ManagerError::Internal(format!("打开配置导入包失败：{error}")))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|error| ManagerError::Internal(format!("读取配置导入包失败：{error}")))?;
-    if archive.len() > MAX_IMPORT_ENTRIES {
-        return Err(ManagerError::Internal("配置导入包条目过多。".to_string()));
-    }
-    let mut manifest: Option<ConfigProfile> = None;
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|error| ManagerError::Internal(format!("读取配置导入条目失败：{error}")))?;
-        let name = entry
-            .name()
-            .map_err(|error| ManagerError::Internal(format!("读取配置条目名称失败：{error}")))?
-            .to_string();
-        if entry.is_dir() {
-            continue;
-        }
-        if name == "manifest.json" {
-            continue;
-        }
-            return Err(ManagerError::Internal(format!(
-                "配置导入包包含不支持的条目：{name}"
-            )));
-        };
-        }
-            .read_to_end(&mut bytes)
-            .map_err(|error| ManagerError::Internal(format!("读取配置导入文件失败：{error}")))?;
-    }
-    if files.is_empty() {
-        return Err(ManagerError::Internal(
-            "配置导入包没有配置文件。".to_string(),
-        ));
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok((manifest, files))
 #[cfg(test)]
 #[path = "../test/config_profiles_qmclient.rs"]
 mod qmclient_tests;
+#[cfg(test)]
 #[path = "../test/config_profiles.rs"]
 mod tests;

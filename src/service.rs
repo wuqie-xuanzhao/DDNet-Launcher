@@ -18,6 +18,8 @@ pub mod install;
 mod instances;
 /// 游玩时长计时与历史聚合。
 mod playtime;
+/// QmClient Setup 首次安装流程。
+mod qmclient_setup;
 /// 客户端扫描服务。
 pub mod scan;
 mod startup;
@@ -86,6 +88,10 @@ pub struct Backend {
     pub(crate) official_install_busy: Arc<std::sync::atomic::AtomicBool>,
     /// 存储恢复/清理等维护操作进行中标记，阻止并发写入被恢复的数据。
     pub(crate) storage_maintenance: Arc<std::sync::atomic::AtomicBool>,
+    /// 本次启动使用临时配置脚本的安装记录 ID；退出后跳过活动方案回写。
+    pub(crate) temp_session_installations: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// 序列化临时会话标记文件写入，避免并发覆盖。
+    pub(crate) temp_session_persist_lock: Arc<std::sync::Mutex<()>>,
     pub(crate) data_root: PathBuf,
     pub(crate) cache_dir: PathBuf,
     pub(crate) events: EventBus,

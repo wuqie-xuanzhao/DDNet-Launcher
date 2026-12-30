@@ -85,6 +85,60 @@ fn install_staged_client_creates_rollback_and_activates_replacement() {
 }
 
 #[test]
+fn install_staged_client_preserves_existing_storage_cfg() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let staged_dir = temp_dir.path().join("staged");
+    let install_dir = temp_dir.path().join("QmClient");
+    let rollback_dir = temp_dir.path().join("rollback");
+    create_client_dir(&staged_dir, b"new");
+    create_client_dir(&install_dir, b"old");
+    fs::write(install_dir.join("storage.cfg"), "add_path user_profile")
+        .expect("旧 storage.cfg 应写入成功");
+    fs::write(staged_dir.join("storage.cfg"), "add_path staged_default")
+        .expect("staged storage.cfg 应写入成功");
+    fs::write(staged_dir.join("DDNet-Server.exe"), b"server").expect("staged 其他文件应写入成功");
+
+    install_staged_client(&staged_dir, &install_dir, &rollback_dir).expect("安装应成功");
+
+    assert_eq!(
+        fs::read_to_string(install_dir.join("storage.cfg")).expect("新安装的 storage.cfg 应可读取"),
+        "add_path user_profile"
+    );
+    assert_eq!(
+        fs::read(install_dir.join("DDNet.exe")).expect("新可执行文件应存在"),
+        b"new"
+    );
+    assert_eq!(
+        fs::read(install_dir.join("DDNet-Server.exe")).expect("staged 其他文件应保留"),
+        b"server"
+    );
+    assert_eq!(
+        fs::read_to_string(rollback_dir.join("storage.cfg")).expect("回滚点应保留旧 storage.cfg"),
+        "add_path user_profile"
+    );
+}
+
+#[test]
+fn install_staged_client_keeps_staged_storage_cfg_when_install_has_none() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let staged_dir = temp_dir.path().join("staged");
+    let install_dir = temp_dir.path().join("QmClient");
+    let rollback_dir = temp_dir.path().join("rollback");
+    create_client_dir(&staged_dir, b"new");
+    create_client_dir(&install_dir, b"old");
+    fs::remove_file(install_dir.join("storage.cfg")).expect("移除旧 storage.cfg 应成功");
+    fs::write(staged_dir.join("storage.cfg"), "add_path staged_default")
+        .expect("staged storage.cfg 应写入成功");
+
+    install_staged_client(&staged_dir, &install_dir, &rollback_dir).expect("安装应成功");
+
+    assert_eq!(
+        fs::read_to_string(install_dir.join("storage.cfg")).expect("staged storage.cfg 应保留"),
+        "add_path staged_default"
+    );
+}
+
+#[test]
 fn install_staged_client_keeps_existing_install_when_staging_is_unhealthy() {
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
     let staged_dir = temp_dir.path().join("staged");

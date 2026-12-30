@@ -82,6 +82,7 @@ pub(super) fn list_backups(backup_root: &Path) -> Result<Vec<BackupEntry>, Manag
             file_count: stats.files,
             has_launcher_state: meta.has_launcher_state
                 && path.join(paths::LAUNCHER_STATE_FILE_NAME).is_file(),
+            has_config_profiles: meta.has_config_profiles && path.join("config_profiles").is_dir(),
         });
     }
     backups.sort_by(|left, right| right.id.cmp(&left.id));
@@ -172,6 +173,60 @@ pub(super) fn load_restore_source(
         launcher_state,
         config_profiles: config_profiles_dir.is_dir().then_some(config_profiles_dir),
     })
+}
+
+/// 递归复制目录（拒绝符号链接与特殊文件），用于备份和恢复配置方案。
+pub(super) fn copy_tree(source: &Path, destination: &Path) -> Result<(), ManagerError> {
+    for entry in walkdir::WalkDir::new(source).follow_links(false) {
+        let entry = entry
+            .map_err(|error| ManagerError::Internal(format!("读取备份源目录失败：{error}")))?;
+        let relative = entry
+            .path()
+            .strip_prefix(source)
+            .map_err(|error| ManagerError::Internal(format!("解析备份相对路径失败：{error}")))?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let target = destination.join(relative);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target)
+                .map_err(|error| ManagerError::Internal(format!("创建备份目录失败：{error}")))?;
+        } else if entry.file_type().is_file() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    ManagerError::Internal(format!("创建备份目录失败：{error}"))
+                })?;
+            }
+            fs::copy(entry.path(), &target)
+                .map_err(|error| ManagerError::Internal(format!("复制备份文件失败：{error}")))?;
+        } else {
+            return Err(ManagerError::Internal(format!(
+                "备份源包含不支持的符号链接或特殊文件：{}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 校验备份中的配置方案目录只包含普通文件/目录且可读。
+fn validate_config_profiles_backup(dir: &Path) -> Result<(), ManagerError> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in walkdir::WalkDir::new(dir).follow_links(false) {
+        let entry = entry.map_err(|error| {
+            ManagerError::Internal(format!("读取备份配置方案目录失败：{error}"))
+        })?;
+        let file_type = entry.file_type();
+        if !file_type.is_dir() && !file_type.is_file() {
+            return Err(ManagerError::Internal(format!(
+                "备份配置方案包含不支持的符号链接或特殊文件：{}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// 以只读方式打开备份数据库并执行 SQLite 完整性检查。

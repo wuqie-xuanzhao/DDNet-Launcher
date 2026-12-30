@@ -124,6 +124,153 @@ pub fn resolve_launch_target_with_options(
     })
 }
 
+/// 校验并解析高级启动设置，返回工作目录、最终参数与环境变量。
+fn resolve_launch_details(
+    install_dir: &Path,
+    options: &LaunchOptions,
+) -> Result<(PathBuf, Vec<String>, Vec<LaunchEnvVar>), ManagerError> {
+    let working_dir = resolve_launch_workdir(install_dir, options)?;
+    let arguments = resolve_launch_arguments(install_dir, options)?;
+    let environment = resolve_launch_environment(options)?;
+    Ok((working_dir, arguments, environment))
+}
+
+fn resolve_relative_to(install_dir: &Path, value: &str) -> PathBuf {
+    let candidate = Path::new(value);
+    if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        install_dir.join(candidate)
+    }
+}
+
+fn resolve_launch_workdir(
+    install_dir: &Path,
+    options: &LaunchOptions,
+) -> Result<PathBuf, ManagerError> {
+    let Some(value) = options
+        .working_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(install_dir.to_path_buf());
+    };
+    let resolved = resolve_relative_to(install_dir, value);
+    if !resolved.is_dir() {
+        return Err(ManagerError::Internal(format!(
+            "launch working directory does not exist or is not a directory: {}",
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+fn resolve_launch_arguments(
+    install_dir: &Path,
+    options: &LaunchOptions,
+) -> Result<Vec<String>, ManagerError> {
+    let mut arguments = Vec::with_capacity(options.arguments.len() + 2);
+    for argument in &options.arguments {
+        if argument.contains('\0') {
+            return Err(ManagerError::Internal(
+                "launch argument contains NUL byte".to_string(),
+            ));
+        }
+        if argument == "-f" {
+            return Err(ManagerError::Internal(
+                "launch arguments already contain -f; use session_config_script instead"
+                    .to_string(),
+            ));
+        }
+        arguments.push(argument.clone());
+    }
+    if let Some(script) = options
+        .session_config_script
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let resolved = resolve_session_script(install_dir, script)?;
+        arguments.push("-f".to_string());
+        arguments.push(resolved.to_string_lossy().to_string());
+    }
+    Ok(arguments)
+}
+
+fn resolve_session_script(install_dir: &Path, script: &str) -> Result<PathBuf, ManagerError> {
+    let resolved = resolve_relative_to(install_dir, script);
+    if !resolved.is_file() {
+        return Err(ManagerError::Internal(format!(
+            "session config script does not exist: {}",
+            resolved.display()
+        )));
+    }
+    let is_cfg = resolved
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cfg"));
+    if !is_cfg {
+        return Err(ManagerError::Internal(format!(
+            "session config script must be a .cfg file: {}",
+            resolved.display()
+        )));
+    }
+    Ok(resolved)
+}
+
+fn resolve_launch_environment(options: &LaunchOptions) -> Result<Vec<LaunchEnvVar>, ManagerError> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut environment = Vec::with_capacity(options.environment.len());
+    for item in &options.environment {
+        let key = item.key.trim();
+        if key.is_empty() || key.contains('=') || key.contains('\0') || item.value.contains('\0') {
+            return Err(ManagerError::Internal(format!(
+                "invalid launch environment variable: {:?}",
+                item.key
+            )));
+        }
+        // Windows 环境变量名大小写不敏感，必须按规范化键判重，避免 PATH 与 Path 同时存在。
+        let dedupe_key = if cfg!(windows) {
+            key.to_ascii_lowercase()
+        } else {
+            key.to_string()
+        };
+        if !seen.insert(dedupe_key) {
+            return Err(ManagerError::Internal(format!(
+                "duplicate launch environment variable: {key}"
+            )));
+        }
+        environment.push(LaunchEnvVar {
+            key: key.to_string(),
+            value: item.value.clone(),
+        });
+    }
+    environment.sort_by(|left, right| left.key.cmp(&right.key));
+    Ok(environment)
+}
+
+/// 构造实际启动命令（供探测、启动与测试复用）。
+fn build_launch_command(target: &LaunchTarget) -> std::process::Command {
+    let mut command = std::process::Command::new(&target.executable_path);
+    command
+        .current_dir(&target.working_dir)
+        .args(&target.arguments);
+    for variable in &target.environment {
+        command.env(&variable.key, &variable.value);
+    }
+    #[cfg(windows)]
+    hide_console_window(&mut command);
+    command
+}
+
+#[cfg(windows)]
+fn hide_console_window(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
 /// 启动指定路径的客户端可执行文件。
 pub fn launch_executable(path: &str) -> Result<(), ManagerError> {
     let target = resolve_launch_target(Path::new(path))?;

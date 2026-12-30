@@ -149,8 +149,9 @@ async fn check_github_release_update(
             platform: &input.platform,
             reason: UpdateCheckReason::NoReleaseForChannel,
             source_kind: UpdateSourceKind::GithubRelease,
-            message: "该渠道下无匹配的 release（可能未配置 nightly tag 或仓库无该 tag）。"
-                .to_string(),
+            message:
+                "该渠道下没有可用 release（preview 仅匹配可解析为 QmClient 版本的预发布版本）。"
+                    .to_string(),
         }));
     };
     match check {
@@ -292,6 +293,22 @@ async fn check_manifest_update(
         update.message = Some("该安装包格式暂不支持自动安装，请手动下载安装包。".to_string());
     }
     Ok(update)
+}
+
+/// 判断资产是否允许进入启动器自动下载安装链路。
+fn package_auto_installable(client_id: &str, asset_url: &str) -> bool {
+    let kind = crate::download::package_kind_for_asset_url(asset_url);
+    match kind {
+        crate::download::PackageKind::Unknown => false,
+        crate::download::PackageKind::SetupExe => {
+            crate::client_catalog::normalize_client_id(client_id) == "qmclient"
+                && asset_url.rsplit('/').next().is_some_and(|name| {
+                    let name = name.to_ascii_lowercase();
+                    name.starts_with("qmclient-setup") && name.ends_with(".exe")
+                })
+        }
+        _ => true,
+    }
 }
 
 fn download_update(input: DownloadUpdateInput) -> ClientUpdateCheck {

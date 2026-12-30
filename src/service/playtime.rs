@@ -239,6 +239,21 @@ fn date_key(date: Date) -> String {
     )
 }
 
+const TEMP_SESSION_FLAGS_FILE: &str = "temp-sessions.json";
+
+pub(crate) fn temp_session_flags_path(data_root: &Path) -> PathBuf {
+    data_root.join(TEMP_SESSION_FLAGS_FILE)
+}
+
+/// 读取持久化的临时配置脚本会话标记；缺失或损坏时回退为空集合。
+pub(crate) fn load_temp_session_flags(data_root: &Path) -> std::collections::HashSet<String> {
+    std::fs::read_to_string(temp_session_flags_path(data_root))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+        .map(|ids| ids.into_iter().collect())
+        .unwrap_or_default()
+}
+
 impl Backend {
     /// 读取首页游玩历史聚合数据。
     pub fn playtime_history(&self) -> Result<PlaytimeHistory, ManagerError> {
@@ -452,6 +467,99 @@ impl Backend {
         self.events.emit(AppEvent::ClientExited {
             client_installation_id,
         });
+    }
+
+    /// 客户端退出后的配置收尾：临时脚本会话恢复快照（失败时保留标志与快照以便重试），
+    /// 普通会话则把当前共享配置回写到活动方案。
+    fn finish_config_session_on_exit(&self, installation_id: &str) {
+        if !self.temp_session_flagged(installation_id) {
+            self.sync_active_config_for_installation(installation_id);
+            return;
+        }
+        match self.restore_temp_session_snapshot(installation_id) {
+            Ok(_) => self.clear_temp_session_flag(installation_id),
+            Err(error) => {
+                eprintln!("failed to restore temp session config snapshot: {error}");
+            }
+        }
+    }
+
+    /// 启动器重启或未观测到进程时的临时会话收尾：只处理已标记临时脚本的会话。
+    fn restore_stale_temp_session_if_flagged(&self, installation_id: &str) {
+        if !self.temp_session_flagged(installation_id) {
+            return;
+        }
+        match self.restore_temp_session_snapshot(installation_id) {
+            Ok(_) => self.clear_temp_session_flag(installation_id),
+            Err(error) => {
+                eprintln!("failed to restore stale temp session config snapshot: {error}");
+            }
+        }
+    }
+
+    fn temp_session_flagged(&self, installation_id: &str) -> bool {
+        self.temp_session_installations
+            .lock()
+            .map(|flags| flags.contains(installation_id))
+            .unwrap_or(false)
+    }
+
+    /// 标记该安装记录本次启动使用临时配置脚本，并持久化到数据目录。
+    pub(crate) fn mark_temp_session_flag(&self, installation_id: &str) {
+        let inserted = self
+            .temp_session_installations
+            .lock()
+            .map(|mut set| set.insert(installation_id.to_string()))
+            .unwrap_or(false);
+        if inserted {
+            self.persist_temp_session_flags();
+        }
+    }
+
+    /// 清除安装记录的“本次启动脚本”标记并持久化。
+    pub(crate) fn clear_temp_session_flag(&self, installation_id: &str) {
+        let removed = self
+            .temp_session_installations
+            .lock()
+            .map(|mut set| set.remove(installation_id))
+            .unwrap_or(false);
+        if removed {
+            self.persist_temp_session_flags();
+        }
+    }
+
+    fn persist_temp_session_flags(&self) {
+        let Ok(_io_guard) = self.temp_session_persist_lock.lock() else {
+            return;
+        };
+        let Ok(mut ids): Result<Vec<String>, _> = self
+            .temp_session_installations
+            .lock()
+            .map(|set| set.iter().cloned().collect())
+        else {
+            return;
+        };
+        ids.sort();
+        let path = temp_session_flags_path(&self.data_root);
+        let Ok(bytes) = serde_json::to_vec_pretty(&ids) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                eprintln!("failed to create temp session flag dir: {error}");
+                return;
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_extension(format!("json.tmp-{}-{nanos}", std::process::id()));
+        if let Err(error) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path))
+        {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("failed to persist temp session flags: {error}");
+        }
     }
 
     /// 结算游玩会话；SQLite 短暂失败时指数退避重试。

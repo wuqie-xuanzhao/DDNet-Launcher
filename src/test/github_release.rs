@@ -9,6 +9,8 @@ use super::{
 };
 use crate::client_catalog::catalog_entry_by_id;
 
+const TEST_DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
 #[test]
 fn parses_github_sha256_digest() {
     let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -197,6 +199,7 @@ fn select_release_asset_prefers_expanded_digest_over_missing_api_digest() {
             digest: None,
         }],
         prerelease: false,
+        draft: false,
     };
     let mut digests = HashMap::new();
     digests.insert(
@@ -238,6 +241,7 @@ fn preview_release(tag_name: &str, prerelease: bool) -> GitHubReleaseResponse {
         body: None,
         assets: Vec::new(),
         prerelease,
+        draft: false,
     }
 }
 
@@ -341,6 +345,7 @@ fn select_release_asset_respects_catalog_pattern_priority() {
             },
         ],
         prerelease: false,
+        draft: false,
     };
 
     let result = select_release_asset(ReleaseAssetSelection {

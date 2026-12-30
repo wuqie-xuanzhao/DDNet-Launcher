@@ -212,8 +212,11 @@ impl Backend {
                 "客户端正在运行，不能恢复配置备份。".to_string(),
             ));
         }
-        self.config_profile_store()?
-            .restore_backup(client_id, backup_id)
+        self.config_profile_store()?.restore_backup_with_options(
+            client_id,
+            backup_id,
+            include_machine_local,
+        )
     }
 
     /// 根据启动设置中的临时脚本与恢复选项准备或清理启动前配置快照。

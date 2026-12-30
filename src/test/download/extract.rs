@@ -148,6 +148,131 @@ fn write_7z_symlink(path: &Path, name: &str, target: &[u8]) {
 }
 
 #[test]
+fn extract_7z_to_staging_extracts_safe_archive() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let archive_path = temp_dir.path().join("client.7z");
+    let staging_dir = temp_dir.path().join("staging");
+    write_7z(
+        &archive_path,
+        &[
+            ("DDNet.exe", b"exe".as_slice()),
+            ("storage.cfg", b"cfg".as_slice()),
+            ("data/maps/a.map", b"map".as_slice()),
+        ],
+    );
+
+    extract_package_to_staging(&archive_path, &staging_dir, PackageKind::SevenZip)
+        .expect("安全 7z 应解压成功");
+
+    assert_eq!(
+        fs::read(staging_dir.join("DDNet.exe")).expect("DDNet.exe 应可读取"),
+        b"exe"
+    );
+    assert_eq!(
+        fs::read(staging_dir.join("data").join("maps").join("a.map")).expect("嵌套文件应可读取"),
+        b"map"
+    );
+}
+
+#[test]
+fn extract_7z_to_staging_rejects_path_traversal() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let archive_path = temp_dir.path().join("evil.7z");
+    let staging_dir = temp_dir.path().join("staging");
+    write_7z(&archive_path, &[("../evil.txt", b"nope".as_slice())]);
+
+    let error =
+        extract_7z_to_staging(&archive_path, &staging_dir).expect_err("7z 路径穿越应被拒绝");
+
+    assert!(
+        extract_7z_error_is_safety_rejection(&error),
+        "unexpected 7z traversal error: {error}"
+    );
+    assert!(!temp_dir.path().join("evil.txt").exists());
+    assert!(!staging_dir.exists());
+}
+
+fn extract_7z_error_is_safety_rejection(error: &crate::error::ManagerError) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("unsafe")
+        || text.contains("limit")
+        || text.contains("path")
+        || text.contains("entry")
+        || text.contains("symbolic")
+        || text.contains("link")
+}
+
+#[test]
+fn extract_7z_to_staging_rejects_absolute_and_drive_paths() {
+    for evil_name in ["/abs.txt", "C:/evil.txt", "dir\\evil.txt"] {
+        let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+        let archive_path = temp_dir.path().join("evil.7z");
+        let staging_dir = temp_dir.path().join("staging");
+        write_7z(&archive_path, &[(evil_name, b"nope".as_slice())]);
+
+        let error = extract_7z_to_staging(&archive_path, &staging_dir)
+            .expect_err("绝对路径/盘符/反斜杠应被拒绝");
+
+        assert!(
+            extract_7z_error_is_safety_rejection(&error),
+            "{evil_name} 应返回安全拒绝，实际错误：{error}"
+        );
+    }
+}
+
+#[test]
+fn extract_7z_to_staging_rejects_symlink_entry() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let archive_path = temp_dir.path().join("symlink.7z");
+    let staging_dir = temp_dir.path().join("staging");
+    write_7z_symlink(&archive_path, "evil_link", b"/etc/passwd");
+
+    let error =
+        extract_7z_to_staging(&archive_path, &staging_dir).expect_err("7z symlink entry 应被拒绝");
+
+    assert!(error.to_string().contains("unsafe 7z symlink entry"));
+    assert!(!staging_dir.join("evil_link").exists());
+}
+
+#[test]
+fn extract_7z_to_staging_enforces_file_count_limit() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let archive_path = temp_dir.path().join("many.7z");
+    let staging_dir = temp_dir.path().join("staging");
+    write_7z(
+        &archive_path,
+        &[("a.txt", b"a".as_slice()), ("b.txt", b"b".as_slice())],
+    );
+
+    let error = extract_7z_to_staging_with_limits(&archive_path, &staging_dir, 1, 1024)
+        .expect_err("文件数超限应被拒绝");
+
+    assert!(
+        extract_7z_error_is_safety_rejection(&error),
+        "unexpected 7z entry limit error: {error}"
+    );
+    assert!(!staging_dir.exists());
+}
+
+#[test]
+fn extract_7z_to_staging_enforces_actual_unpacked_size_limit() {
+    let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");
+    let archive_path = temp_dir.path().join("big.7z");
+    let staging_dir = temp_dir.path().join("staging");
+    write_7z(&archive_path, &[("big.bin", b"12345".as_slice())]);
+
+    let error = extract_7z_to_staging_with_limits(&archive_path, &staging_dir, 100, 4)
+        .expect_err("实际写入字节超限应被拒绝");
+
+    assert!(
+        extract_7z_error_is_safety_rejection(&error),
+        "unexpected 7z size limit error: {error}"
+    );
+    assert!(!staging_dir.join("big.bin").exists());
+    assert!(!staging_dir.exists());
+}
+
+#[test]
 fn extract_zip_to_staging_extracts_many_files_in_parallel() {
     // 100 个文件触发 Phase B 并行解压路径（>1 文件 → std::thread::scope）
     let temp_dir = tempfile::tempdir().expect("测试临时目录应创建成功");

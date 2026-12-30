@@ -121,3 +121,138 @@ fn migrate_legacy_database_snapshots_sqlite_once_without_overwriting_target() {
     assert_eq!(count, 2);
     assert!(before > 0);
 }
+
+#[test]
+fn update_policy_filters_skipped_pinned_and_notify_only() {
+    let base = crate::models::ClientUpdateCheck {
+        client_id: "qmclient".to_string(),
+        channel: "stable".to_string(),
+        current_version: Some("4.1".to_string()),
+        latest_version: "4.2".to_string(),
+        asset: crate::models::UpdateAsset {
+            platform: "windows-x86_64".to_string(),
+            asset_url: "https://example.test/QmClient-windows.7z".to_string(),
+            sha256: "a".repeat(64),
+            size: 1,
+        },
+        needs_update: true,
+        source_kind: crate::models::UpdateSourceKind::GithubRelease,
+        action: crate::models::UpdateAction::Download,
+        action_url: None,
+        message: None,
+        reason: crate::models::UpdateCheckReason::None,
+    };
+    let mut skipped = base.clone();
+    let policy = crate::models::ClientAutoUpdatePolicy {
+        skipped_version: Some("4.2".to_string()),
+        ..Default::default()
+    };
+    apply_client_update_policy(&mut skipped, &policy);
+    assert!(!skipped.needs_update);
+    assert_eq!(
+        skipped.reason,
+        crate::models::UpdateCheckReason::AutoUpdateDisabled
+    );
+
+    let mut pinned = base.clone();
+    let policy = crate::models::ClientAutoUpdatePolicy {
+        pinned_version: Some("4.1".to_string()),
+        ..Default::default()
+    };
+    apply_client_update_policy(&mut pinned, &policy);
+    assert!(!pinned.needs_update);
+
+    let mut notify_only = base.clone();
+    let policy = crate::models::ClientAutoUpdatePolicy {
+        install: crate::models::UpdateInstallPolicy::NotifyOnly,
+        ..Default::default()
+    };
+    apply_client_update_policy(&mut notify_only, &policy);
+    assert!(notify_only.needs_update);
+    assert_eq!(notify_only.action, crate::models::UpdateAction::None);
+
+    let mut automatic = base;
+    let default_policy = crate::models::ClientAutoUpdatePolicy::default();
+    apply_client_update_policy(&mut automatic, &default_policy);
+    assert_eq!(automatic.action, crate::models::UpdateAction::Download);
+}
+
+#[test]
+fn update_client_update_policy_persists_and_validates() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("打开后端");
+    let client_dir = make_client_dir(dir.path(), "PolicyClient");
+    let saved = backend
+        .upsert_client_installation(client_dir.to_str().expect("路径"), false, None)
+        .expect("保存客户端");
+    let policy = crate::models::ClientAutoUpdatePolicy {
+        check: crate::models::UpdateCheckPolicy::Manual,
+        download: crate::models::UpdateDownloadPolicy::Ask,
+        install: crate::models::UpdateInstallPolicy::NotifyOnly,
+        skipped_version: Some(" 1.2 ".to_string()),
+        pinned_version: None,
+    };
+    let updated = backend
+        .update_client_update_policy(&saved.id, policy.clone())
+        .expect("保存更新策略");
+    assert_eq!(
+        updated.auto_update_policy.skipped_version.as_deref(),
+        Some("1.2")
+    );
+    assert_eq!(updated.auto_update_policy.check, policy.check);
+    let reloaded = backend
+        .registry
+        .client_installation_by_id(&saved.id)
+        .expect("读取")
+        .expect("存在");
+    assert_eq!(reloaded.auto_update_policy.download, policy.download);
+    let invalid = crate::models::ClientAutoUpdatePolicy {
+        skipped_version: Some("1".to_string()),
+        pinned_version: Some("2".to_string()),
+        ..Default::default()
+    };
+    assert!(backend
+        .update_client_update_policy(&saved.id, invalid)
+        .is_err());
+}
+
+#[test]
+fn update_client_launch_options_persists_and_validates() {
+    let dir = tempfile::tempdir().expect("临时目录");
+    let backend = Backend::open(dir.path(), &dir.path().join("cache")).expect("打开后端");
+    let client_dir = make_client_dir(dir.path(), "LaunchOptionsClient");
+    let saved = backend
+        .upsert_client_installation(client_dir.to_str().expect("路径"), false, None)
+        .expect("保存客户端");
+    let script = dir.path().join("session.cfg");
+    std::fs::write(&script, b"player_name \"Temp\"\n").expect("写入脚本");
+    let options = crate::models::LaunchOptions {
+        arguments: vec!["connect".to_string(), "127.0.0.1:8303".to_string()],
+        environment: vec![crate::models::LaunchEnvVar {
+            key: "DDNET_TEST".to_string(),
+            value: "1".to_string(),
+        }],
+        working_dir: None,
+        session_config_script: Some(script.to_string_lossy().to_string()),
+        restore_snapshot_after_exit: false,
+    };
+    let updated = backend
+        .update_client_launch_options(&saved.id, options.clone())
+        .expect("保存启动设置");
+    assert_eq!(updated.launch_options, options);
+
+    let reloaded = backend
+        .registry
+        .client_installation_by_id(&saved.id)
+        .expect("读取记录")
+        .expect("记录存在");
+    assert_eq!(reloaded.launch_options, options);
+
+    let invalid = crate::models::LaunchOptions {
+        arguments: vec!["-f".to_string()],
+        ..Default::default()
+    };
+    assert!(backend
+        .update_client_launch_options(&saved.id, invalid)
+        .is_err());
+}

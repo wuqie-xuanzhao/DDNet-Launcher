@@ -99,6 +99,45 @@ pub(crate) fn is_host_trusted(host: &str, extra_hosts: &[String]) -> bool {
         .any(|h| h.trim().eq_ignore_ascii_case(host))
 }
 
+/// 校验目标 host 的 DNS 解析结果全部为公网地址；重定向每一跳都调用。
+pub(crate) async fn validate_download_url_resolved(
+    url: &str,
+    extra_hosts: &[String],
+) -> Result<(), ManagerError> {
+    validate_download_url(url, extra_hosts)?;
+    let parsed = Url::parse(url)
+        .map_err(|error| ManagerError::Internal(format!("invalid download url: {error}")))?;
+    let Some(host) = parsed.host_str() else {
+        return Ok(());
+    };
+    let scheme = parsed.scheme();
+    if local_smoke::allows_local_smoke_url(scheme, host) {
+        return Ok(());
+    }
+    let ip_host = host.trim_start_matches('[').trim_end_matches(']');
+    if ip_host.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved = tokio::time::timeout(DNS_RESOLVE_TIMEOUT, tokio::net::lookup_host((host, port)))
+        .await
+        .map_err(|_| ManagerError::Internal(format!("download host DNS lookup timed out: {host}")))?
+        .map_err(|error| {
+            ManagerError::Internal(format!("download host DNS lookup failed ({host}): {error}"))
+        })?;
+    let mut any = false;
+    for address in resolved {
+        any = true;
+        local_smoke::validate_public_ip(address.ip())?;
+    }
+    if !any {
+        return Err(ManagerError::Internal(format!(
+            "download host DNS lookup returned no addresses: {host}"
+        )));
+    }
+    Ok(())
+}
+
 /// 跟随 HTTP 重定向（上限 [`MAX_DOWNLOAD_REDIRECTS`]）并发起下载请求。
 ///
 /// `start_offset > 0` 时附加 `Range: bytes={start_offset}-` header，用于从竞速测速
@@ -118,9 +157,16 @@ pub(crate) async fn send_download_request(
         if start_offset > 0 {
             request = request.header(reqwest::header::RANGE, format!("bytes={start_offset}-"));
         }
-        let response = request.send().await.map_err(|error| {
-            ManagerError::Internal(format!("failed to download update asset: {error}"))
-        })?;
+        let response = tokio::time::timeout(DOWNLOAD_RESPONSE_TIMEOUT, request.send())
+            .await
+            .map_err(|_| {
+                ManagerError::Internal(
+                    "download request timed out waiting for response".to_string(),
+                )
+            })?
+            .map_err(|error| {
+                ManagerError::Internal(format!("failed to download update asset: {error}"))
+            })?;
 
         if response.status().is_redirection() {
             let location = response
@@ -256,14 +302,32 @@ where
         request.extra_hosts,
         start_offset,
     )
-    .await
-    .inspect_err(|_error| {
-        let _ = fs::remove_file(&part_path);
-    })?;
-
+    .await?;
     check_cancel_or_cleanup(cancel.as_ref(), &part_path)?;
-    validate_download_response(&response, start_offset, request.expected_size, &part_path)?;
-
+    // 416 说明本地 `.part` 与服务端当前文件不匹配：丢弃旧分片后无 Range 重下一次。
+    if start_offset > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        fs::File::create(&part_path).map_err(|error| {
+            ManagerError::Internal(format!("failed to reset partial download file: {error}"))
+        })?;
+        start_offset = 0;
+        response =
+            send_download_request(&download_client, &winner.url, request.extra_hosts, 0).await?;
+    }
+    if !response.status().is_success() {
+        return Err(ManagerError::Internal(format!(
+            "failed to download update asset: HTTP {}",
+            response.status()
+        )));
+    }
+    // 服务端忽略 Range 返回 200 时无法追加，丢弃 .part 并从 0 重新下载完整文件。
+    if start_offset > 0 && response.status() == reqwest::StatusCode::OK {
+        fs::File::create(&part_path).map_err(|error| {
+            ManagerError::Internal(format!("failed to reset partial download file: {error}"))
+        })?;
+        start_offset = 0;
+    } else {
+        validate_download_response(&response, start_offset, request.expected_size, &part_path)?;
+    }
     // 阶段5：流式写入 .part，完成后 rename 为最终缓存路径
     let mut control = DownloadControl {
         cancel: cancel.as_ref(),

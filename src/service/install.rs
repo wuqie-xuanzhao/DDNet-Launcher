@@ -196,6 +196,13 @@ fn run_install_blocking(
             })
             .and_then(|()| crate::download::find_staged_client_dir(&staging_dir))
             .and_then(|staged_client_dir| {
+                if crate::client_catalog::normalize_client_id(&client.client_id) == "qmclient"
+                    && crate::process::is_qmclient_install_blocked()
+                {
+                    return Err(ManagerError::ClientRunning(
+                        "QmClient、DDNet 或 QmClient 更新器正在运行，请先关闭后重试。".to_string(),
+                    ));
+                }
                 if crate::process::is_client_running(Path::new(&client.executable_path))? {
                     return Err(ManagerError::ClientRunning(
                         "target client is running; close it before install".to_string(),
@@ -217,6 +224,228 @@ fn run_install_blocking(
             finish_install_failure(&context, error, Some(&rollback_dir))
         }
     }
+}
+
+/// 校验并执行 Setup 静默安装事务；安装前复制一份可回滚的旧目录。
+fn run_setup_install_transaction(
+    context: &InstallContext,
+    client: &mut ClientInstallation,
+    cache_path: &Path,
+    rollback_dir: &Path,
+) -> Result<DownloadJob, ManagerError> {
+    if let Err(error) =
+        crate::download::verify_downloaded_file(cache_path, &context.job.sha256, context.job.size)
+    {
+        return finish_install_failure(context, error, None);
+    }
+    let install_dir = PathBuf::from(&client.install_dir);
+    if let Err(error) = backup_setup_install_dir(&install_dir, rollback_dir) {
+        return finish_install_failure(context, error, None);
+    }
+    let result = run_qmclient_setup_install(context, client, cache_path);
+    match result {
+        Ok(()) => match finish_setup_install_success(context, client, Some(rollback_dir)) {
+            Ok(job) => Ok(job),
+            Err(error) => restore_setup_failure(context, error, &install_dir, rollback_dir),
+        },
+        Err(error) => restore_setup_failure(context, error, &install_dir, rollback_dir),
+    }
+}
+
+/// Setup 失败或后置校验失败时恢复旧安装目录。
+fn restore_setup_failure(
+    context: &InstallContext,
+    error: ManagerError,
+    install_dir: &Path,
+    rollback_dir: &Path,
+) -> Result<DownloadJob, ManagerError> {
+    let message = if rollback_dir.exists() {
+        match crate::download::install::restore_rollback(install_dir, rollback_dir) {
+            Ok(()) => error.to_string(),
+            Err(rollback) => format!(
+                "{error}; rollback restore failed: {rollback} (backup: {})",
+                rollback_dir.display()
+            ),
+        }
+    } else {
+        error.to_string()
+    };
+    finish_install_failure(
+        context,
+        ManagerError::Internal(message),
+        rollback_dir.exists().then_some(rollback_dir),
+    )
+}
+
+/// 把 Setup 形态安装目录复制到回滚目录，保留旧版本供失败恢复或用户回滚。
+fn backup_setup_install_dir(install_dir: &Path, rollback_dir: &Path) -> Result<(), ManagerError> {
+    if rollback_dir.exists() {
+        return Err(ManagerError::Internal(format!(
+            "rollback directory already exists: {}",
+            rollback_dir.display()
+        )));
+    }
+    if !install_dir.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = rollback_dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            ManagerError::Internal(format!("failed to create rollback parent: {error}"))
+        })?;
+    }
+    for entry in walkdir::WalkDir::new(install_dir) {
+        let entry = entry.map_err(|error| {
+            ManagerError::Internal(format!("failed to read install dir for backup: {error}"))
+        })?;
+        let relative = entry.path().strip_prefix(install_dir).map_err(|error| {
+            ManagerError::Internal(format!("failed to resolve backup relative path: {error}"))
+        })?;
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let destination = rollback_dir.join(relative);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&destination).map_err(|error| {
+                ManagerError::Internal(format!("failed to create rollback directory: {error}"))
+            })?;
+        } else if entry.file_type().is_file() {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    ManagerError::Internal(format!("failed to create rollback directory: {error}"))
+                })?;
+            }
+            std::fs::copy(entry.path(), &destination).map_err(|error| {
+                ManagerError::Internal(format!("failed to copy file into rollback dir: {error}"))
+            })?;
+        } else {
+            return Err(ManagerError::Internal(format!(
+                "unsupported special file in install dir during backup: {}",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 使用 QmClient Setup 静默安装器更新 Setup 形态实例。
+fn run_qmclient_setup_install(
+    context: &InstallContext,
+    client: &ClientInstallation,
+    setup_path: &Path,
+) -> Result<(), ManagerError> {
+    if crate::client_catalog::normalize_client_id(&client.client_id) != "qmclient" {
+        return Err(ManagerError::Internal(
+            "QmClient Setup installer can only update QmClient installations".to_string(),
+        ));
+    }
+    let install_dir = Path::new(&client.install_dir);
+    if !install_dir.join("QmClient-Setup.ini").is_file() {
+        return Err(ManagerError::Internal(
+            "QmClient Setup 包只能用于 Setup 形态实例；受管 7z 实例请使用 QmClient-windows.7z。"
+                .to_string(),
+        ));
+    }
+    if crate::process::is_qmclient_install_blocked() {
+        return Err(ManagerError::ClientRunning(
+            "QmClient、DDNet 或 QmClient 更新器正在运行，请先关闭后重试。".to_string(),
+        ));
+    }
+    if !setup_path.is_file() {
+        return Err(ManagerError::NotFound(format!(
+            "QmClient Setup installer not found: {}",
+            setup_path.display()
+        )));
+    }
+    let storage_path = install_dir.join("storage.cfg");
+    let storage_backup = match std::fs::read(&storage_path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(ManagerError::Internal(format!(
+                "读取现有 storage.cfg 失败，拒绝继续安装：{error}"
+            )));
+        }
+    };
+    let mut command = std::process::Command::new(setup_path);
+    command
+        .current_dir(install_dir)
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS"])
+        .arg(format!("/DIR={}", install_dir.display()));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output_result = command.output();
+    if let Some(bytes) = storage_backup.as_ref() {
+        std::fs::write(&storage_path, bytes).map_err(|error| {
+            ManagerError::Internal(format!("恢复安装目录 storage.cfg 失败：{error}"))
+        })?;
+    }
+    let output = output_result.map_err(|error| {
+        ManagerError::Internal(format!(
+            "启动 QmClient Setup 安装器失败（job {}）: {error}",
+            context.job.id
+        ))
+    })?;
+    let code = output.status.code().unwrap_or(-1);
+    if !output.status.success() && code != 3010 {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(ManagerError::Internal(format!(
+            "QmClient Setup 静默安装失败（退出码 {code}）{}",
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!("：{detail}")
+            }
+        )));
+    }
+    Ok(())
+}
+
+/// Setup 静默安装成功后重新校验目录并写入记录。
+fn finish_setup_install_success(
+    context: &InstallContext,
+    client: &mut ClientInstallation,
+    rollback_dir: Option<&Path>,
+) -> Result<DownloadJob, ManagerError> {
+    let verified = crate::client_scan::validate_client_dir(Path::new(&client.install_dir))
+        .map_err(|error| {
+            ManagerError::Internal(format!("Setup 安装完成后校验客户端目录失败：{error}"))
+        })?;
+    if verified.health != ClientHealth::Ok {
+        return Err(ManagerError::Internal(format!(
+            "Setup 安装完成后客户端结构不完整：{:?}",
+            verified.health
+        )));
+    }
+    // 以安装器落盘后可读到的实际版本为准；读取不到时才回退到任务目标版本。
+    client.version = verified
+        .version
+        .clone()
+        .or_else(|| Some(context.job.version.clone()));
+    client.health = verified.health;
+    client.executable_path = verified.executable_path;
+    client.storage_cfg_path = verified.storage_cfg_path;
+    client.data_dir = verified.data_dir;
+    client.last_scanned_at = verified.last_scanned_at;
+    context.registry.upsert_client_installation(client)?;
+    let _ = record_fingerprint_after_install(context, client);
+    let job = complete_download_job_snapshot(&context.manager, &context.registry, &context.job_id)?;
+    let _ = context
+        .registry
+        .record_install_history(&install_history_record(InstallHistoryInput {
+            attempt_id: &context.attempt_id,
+            job: &context.job,
+            client,
+            rollback_dir: rollback_dir.filter(|path| path.exists()),
+            status: InstallHistoryStatus::Completed,
+            error: None,
+        }));
+    context.events.emit(AppEvent::InstallCompleted(job.clone()));
+    Ok(job)
 }
 
 /// 安装前读取并复检目标客户端。

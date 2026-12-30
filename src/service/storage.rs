@@ -505,6 +505,47 @@ impl Backend {
     }
 }
 
+/// 以临时目录 + 原子重命名恢复配置方案目录；失败时保留原目录。
+fn restore_config_profiles_dir(source: &Path, target: &Path) -> Result<(), ManagerError> {
+    let suffix = format!("restore-{}", std::process::id());
+    let staged = target.with_extension(&suffix);
+    let old = target.with_extension(format!("old-{}", std::process::id()));
+    if staged.exists() {
+        fs::remove_dir_all(&staged)
+            .map_err(|error| ManagerError::Internal(format!("清理旧恢复临时目录失败：{error}")))?;
+    }
+    copy_tree(source, &staged)?;
+    if old.exists() {
+        fs::remove_dir_all(&old)
+            .map_err(|error| ManagerError::Internal(format!("清理旧回滚目录失败：{error}")))?;
+    }
+    let had_target = target.exists();
+    if had_target {
+        fs::rename(target, &old).map_err(|error| {
+            ManagerError::Internal(format!("备份当前配置方案目录失败：{error}"))
+        })?;
+    }
+    if let Err(error) = fs::rename(&staged, target) {
+        let rollback_error = if had_target {
+            fs::rename(&old, target).err()
+        } else {
+            None
+        };
+        let _ = fs::remove_dir_all(&staged);
+        let detail = match rollback_error {
+            Some(rollback) => {
+                format!("安装恢复的配置方案目录失败：{error}；恢复旧配置方案目录也失败：{rollback}")
+            }
+            None => format!("安装恢复的配置方案目录失败：{error}"),
+        };
+        return Err(ManagerError::Internal(detail));
+    }
+    if old.exists() {
+        let _ = fs::remove_dir_all(&old);
+    }
+    Ok(())
+}
+
 /// 列出备份仓库中的备份目录标识（含元数据已损坏但留有备份文件的目录）。
 fn backup_candidates(backup_root: &Path) -> Result<Vec<String>, ManagerError> {
     let entries = match fs::read_dir(backup_root) {
