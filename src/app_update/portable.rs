@@ -139,6 +139,135 @@ fn extract_portable_zip(asset: &Path, extract_root: &Path) -> Result<PathBuf, Ma
     find_portable_launcher_exe(extract_root)
 }
 
+fn extract_portable_tar_xz(asset: &Path, extract_root: &Path) -> Result<PathBuf, ManagerError> {
+    let file = fs::File::open(asset).map_err(|error| {
+        ManagerError::Internal(format!(
+            "failed to open portable archive {}: {error}",
+            asset.display()
+        ))
+    })?;
+    let decoder = xz2::read::XzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    fs::create_dir_all(extract_root).map_err(|error| {
+        ManagerError::Internal(format!(
+            "failed to create extract dir {}: {error}",
+            extract_root.display()
+        ))
+    })?;
+    let entries = archive.entries().map_err(|error| {
+        ManagerError::Internal(format!("failed to read portable tar.xz: {error}"))
+    })?;
+    let mut unpacked_bytes = 0_u64;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| {
+            ManagerError::Internal(format!("failed to read tar entry: {error}"))
+        })?;
+        unpack_tar_entry(&mut entry, extract_root, &mut unpacked_bytes)?;
+    }
+    find_portable_launcher_exe(extract_root)
+}
+
+fn unpack_tar_entry<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    extract_root: &Path,
+    unpacked_bytes: &mut u64,
+) -> Result<(), ManagerError> {
+    let entry_path = entry
+        .path()
+        .map_err(|error| ManagerError::Internal(format!("failed to read tar entry path: {error}")))?
+        .into_owned();
+    validate_tar_entry_path(&entry_path)?;
+    let entry_type = entry.header().entry_type();
+    if entry_type.is_symlink() || entry_type.is_hard_link() {
+        return Err(ManagerError::Internal(format!(
+            "unsafe tar link entry: {}",
+            entry_path.display()
+        )));
+    }
+    let output_path = extract_root.join(&entry_path);
+    if !output_path.starts_with(extract_root) {
+        return Err(ManagerError::Internal(format!(
+            "unsafe tar entry path: {}",
+            entry_path.display()
+        )));
+    }
+    if entry_type.is_dir() {
+        fs::create_dir_all(&output_path).map_err(|error| {
+            ManagerError::Internal(format!("failed to create tar directory: {error}"))
+        })?;
+        return Ok(());
+    }
+    if !entry_type.is_file() {
+        return Err(ManagerError::Internal(format!(
+            "unsupported tar entry type: {}",
+            entry_path.display()
+        )));
+    }
+    let remaining = MAX_PORTABLE_UNPACKED_BYTES.saturating_sub(*unpacked_bytes);
+    if entry.header().size().unwrap_or(u64::MAX) > remaining {
+        return Err(ManagerError::Internal(format!(
+            "portable tar.xz unpacked size exceeds {MAX_PORTABLE_UNPACKED_BYTES} bytes"
+        )));
+    }
+    if let Some(parent) = output_path.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            ManagerError::Internal(format!("failed to create tar parent directory: {error}"))
+        })?;
+    }
+    let mut output = fs::File::create(&output_path).map_err(|error| {
+        ManagerError::Internal(format!("failed to create extracted file: {error}"))
+    })?;
+    #[cfg(unix)]
+    let tar_mode = entry.header().mode().ok();
+    let mut limited = entry.by_ref().take(remaining.saturating_add(1));
+    let written = std::io::copy(&mut limited, &mut output)
+        .map_err(|error| ManagerError::Internal(format!("failed to extract tar entry: {error}")))?;
+    if written > remaining {
+        return Err(ManagerError::Internal(format!(
+            "portable tar.xz unpacked size exceeds {MAX_PORTABLE_UNPACKED_BYTES} bytes"
+        )));
+    }
+    *unpacked_bytes = unpacked_bytes
+        .checked_add(written)
+        .ok_or_else(|| ManagerError::Internal("tar unpacked size overflow".to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = tar_mode.map(|mode| (mode & 0o777) | 0o600).unwrap_or(0o755);
+        fs::set_permissions(&output_path, fs::Permissions::from_mode(mode)).map_err(|error| {
+            ManagerError::Internal(format!("failed to set tar entry permissions: {error}"))
+        })?;
+    }
+    Ok(())
+}
+
+fn validate_tar_entry_path(path: &Path) -> Result<(), ManagerError> {
+    let text = path.to_string_lossy();
+    if text.is_empty() || text.contains('\\') || text.contains('\0') {
+        return Err(ManagerError::Internal(format!(
+            "unsafe tar entry path: {text}"
+        )));
+    }
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => {
+                let name = part.to_string_lossy();
+                if is_windows_reserved_device_name(&name) {
+                    return Err(ManagerError::Internal(format!(
+                        "unsafe tar reserved device name: {text}"
+                    )));
+                }
+            }
+            _ => {
+                return Err(ManagerError::Internal(format!(
+                    "unsafe tar entry path: {text}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 type PortableZipEntry<'a> = zip::read::ZipFile<'a, fs::File>;
 
 fn unpack_portable_entry(
@@ -203,6 +332,14 @@ fn unpack_portable_entry(
     *unpacked_bytes = unpacked_bytes
         .checked_add(written)
         .ok_or_else(|| ManagerError::Internal("zip unpacked size overflow".to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = zip_mode.map(|mode| (mode & 0o777) | 0o600).unwrap_or(0o755);
+        fs::set_permissions(&output_path, fs::Permissions::from_mode(mode)).map_err(|error| {
+            ManagerError::Internal(format!("failed to set zip entry permissions: {error}"))
+        })?;
+    }
     Ok(())
 }
 
@@ -260,10 +397,9 @@ fn find_portable_launcher_exe(extract_root: &Path) -> Result<PathBuf, ManagerErr
         if !entry.file_type().is_file() {
             continue;
         }
-        let is_launcher = entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case("ddnet-launcher.exe");
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let is_launcher =
+            file_name.eq_ignore_ascii_case("ddnet-launcher.exe") || file_name == "ddnet-launcher";
         if is_launcher {
             let path = entry.into_path();
             if !path.starts_with(extract_root) {

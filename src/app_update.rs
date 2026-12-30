@@ -469,7 +469,9 @@ pub fn select_launcher_asset(
     let matches_kind = |asset: &GitHubReleaseAsset| match kind {
         LauncherAssetKind::PortableZip => {
             asset.name.starts_with("ddnet-launcher-")
-                && asset.name.ends_with("-windows-x64-portable.zip")
+                && portable_suffix
+                    .as_ref()
+                    .is_some_and(|suffix| asset.name.ends_with(&format!("-{suffix}")))
         }
         LauncherAssetKind::SetupExe => {
             cfg!(windows)

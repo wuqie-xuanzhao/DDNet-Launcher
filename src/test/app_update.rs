@@ -221,32 +221,61 @@ fn update_transaction_rejects_download_overflow() {
 #[test]
 fn detects_install_mode_from_portable_marker() {
     assert_eq!(detect_install_mode(true), LaunchInstallMode::Portable);
-    assert_eq!(detect_install_mode(false), LaunchInstallMode::Installer);
+    if cfg!(windows) {
+        assert_eq!(detect_install_mode(false), LaunchInstallMode::Installer);
+    } else {
+        assert_eq!(detect_install_mode(false), LaunchInstallMode::Portable);
+    }
+}
+
+#[test]
+fn portable_asset_suffix_matches_supported_platform_architectures() {
+    assert_eq!(
+        super::portable::portable_asset_suffix_for_platform("windows", "x86_64"),
+        Some("windows-x64-portable.zip".to_string())
+    );
+    assert_eq!(
+        super::portable::portable_asset_suffix_for_platform("linux", "x86_64"),
+        Some("linux-x64-portable.tar.xz".to_string())
+    );
+    assert_eq!(
+        super::portable::portable_asset_suffix_for_platform("macos", "aarch64"),
+        Some("macos-arm64-portable.tar.xz".to_string())
+    );
+    assert_eq!(
+        super::portable::portable_asset_suffix_for_platform("linux", "riscv64"),
+        None
+    );
+    assert_eq!(
+        super::portable::portable_asset_suffix_for_platform("freebsd", "x86_64"),
+        None
+    );
 }
 
 #[test]
 fn selects_portable_and_setup_assets_with_digest() {
-    let release = release_with(vec![
-        asset(
-            "ddnet-launcher-1.2.3-windows-x64-setup.exe",
-            Some("sha256:aaaa"),
-        ),
-        asset(
+    let suffix = super::portable::portable_asset_suffix_for_platform(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .expect("当前平台应支持便携归档");
+    let portable_name = format!("ddnet-launcher-1.2.3-{suffix}");
+    let mut assets = vec![asset(
+        "ddnet-launcher-1.2.3-windows-x64-setup.exe",
+        Some("sha256:aaaa"),
+    )];
+    if cfg!(windows) {
+        assets.push(asset(
             "ddnet-launcher-1.2.3-windows-x64-setup.exe",
             Some(&format!("sha256:{DIGEST}")),
-        ),
-        asset(
-            "ddnet-launcher-1.2.3-windows-x64-portable.zip",
-            Some(DIGEST),
-        ),
-        asset("other-windows-x64-portable.zip", Some(DIGEST)),
-    ]);
+        ));
+    }
+    assets.push(asset(&portable_name, Some(DIGEST)));
+    assets.push(asset("other-portable.zip", Some(DIGEST)));
+    let release = release_with(assets);
 
     let portable = select_launcher_asset(&release, LaunchInstallMode::Portable).expect("便携资产");
-    assert_eq!(
-        portable.name,
-        "ddnet-launcher-1.2.3-windows-x64-portable.zip"
-    );
+    assert_eq!(portable.name, portable_name);
     assert_eq!(portable.version, "1.2.3");
     assert_eq!(portable.sha256, DIGEST);
     assert_eq!(portable.kind, LauncherAssetKind::PortableZip);
@@ -256,36 +285,43 @@ fn selects_portable_and_setup_assets_with_digest() {
         Some("https://example.test/releases/v1.2.3")
     );
 
-    let setup = select_launcher_asset(&release, LaunchInstallMode::Installer).expect("安装资产");
-    assert_eq!(setup.name, "ddnet-launcher-1.2.3-windows-x64-setup.exe");
-    assert_eq!(setup.sha256, DIGEST);
-    assert_eq!(setup.kind, LauncherAssetKind::SetupExe);
+    if cfg!(windows) {
+        let setup =
+            select_launcher_asset(&release, LaunchInstallMode::Installer).expect("安装资产");
+        assert_eq!(setup.name, "ddnet-launcher-1.2.3-windows-x64-setup.exe");
+        assert_eq!(setup.sha256, DIGEST);
+        assert_eq!(setup.kind, LauncherAssetKind::SetupExe);
+    } else {
+        let error = select_launcher_asset(&release, LaunchInstallMode::Installer)
+            .expect_err("非 Windows 不支持安装版自更新");
+        assert!(matches!(error, ManagerError::NotFound(_)));
+    }
 }
 
 #[test]
 fn asset_selection_fails_on_missing_digest_or_no_match() {
-    let no_digest = release_with(vec![asset(
-        "ddnet-launcher-1.2.3-windows-x64-portable.zip",
-        None,
-    )]);
+    let suffix = super::portable::portable_asset_suffix_for_platform(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .expect("当前平台应支持便携归档");
+    let portable_name = format!("ddnet-launcher-1.2.3-{suffix}");
+    let no_digest = release_with(vec![asset(&portable_name, None)]);
     let error = select_launcher_asset(&no_digest, LaunchInstallMode::Portable)
         .expect_err("缺 digest 应报错");
     assert!(matches!(error, ManagerError::Sha256Missing(_)));
 
-    let invalid_digest = release_with(vec![asset(
-        "ddnet-launcher-1.2.3-windows-x64-setup.exe",
-        Some("sha256:not-hex"),
-    )]);
-    let error = select_launcher_asset(&invalid_digest, LaunchInstallMode::Installer)
+    let invalid_digest = release_with(vec![asset(&portable_name, Some("sha256:not-hex"))]);
+    let error = select_launcher_asset(&invalid_digest, LaunchInstallMode::Portable)
         .expect_err("无效 digest 应报错");
     assert!(matches!(error, ManagerError::Sha256Missing(_)));
 
-    let only_linux = release_with(vec![asset(
-        "ddnet-launcher-1.2.3-linux-x64.tar.gz",
+    let only_other = release_with(vec![asset(
+        "ddnet-launcher-1.2.3-freebsd-x64-portable.tar.xz",
         Some(DIGEST),
     )]);
-    let error = select_launcher_asset(&only_linux, LaunchInstallMode::Portable)
-        .expect_err("无 Windows 资产应报错");
+    let error = select_launcher_asset(&only_other, LaunchInstallMode::Portable)
+        .expect_err("无当前平台资产应报错");
     assert!(matches!(error, ManagerError::NotFound(_)));
 }
 

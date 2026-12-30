@@ -15,6 +15,8 @@
 
 #[path = "e2e/download_e2e.rs"]
 mod download_e2e;
+#[path = "e2e/features_e2e.rs"]
+mod features_e2e;
 #[path = "e2e/launch_e2e.rs"]
 mod launch_e2e;
 #[path = "e2e/scan_e2e.rs"]
