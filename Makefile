@@ -1,7 +1,9 @@
-.PHONY: build build-release run dev check check-lint check-lint-fix fmt test rust-test rust-check clean version-show version-check bump-version deps-check deps-upgrade deps-bump installer portable package-windows
+.PHONY: build build-release run dev check check-lint check-lint-fix fmt test rust-test rust-check clean version-show version-check bump-version deps-check deps-upgrade deps-bump installer portable portable-unix package-windows
 
+ifeq ($(OS),Windows_NT)
 SHELL := pwsh.exe
 .SHELLFLAGS := -NoProfile -ExecutionPolicy Bypass -Command
+endif
 
 # 由 Make 环境安全导出给脚本，避免把用户输入直接拼进 PowerShell 命令文本。
 export TAG PKG VER
@@ -19,6 +21,11 @@ installer: build-release
 
 portable: build-release
 	pwsh.exe -NoProfile -File scripts/build_portable.ps1 $(if $(strip $(VERSION)),-Version '$(VERSION)',) $(if $(strip $(OUTPUT_DIR)),-OutputDir '$(OUTPUT_DIR)',); exit $$LASTEXITCODE
+
+# 注意：nsh 0.11 仅提供 Windows 平台运行时，Unix UI 适配完成前禁止生成不可用产物。
+portable-unix:
+	@echo "portable-unix 当前不可用：nsh 0.11 缺少 Linux/macOS 平台运行时。" >&2
+	@exit 1
 
 # 顺序产出便携 ZIP 与安装器；两者共享 build-release 前置目标，无并行时按声明顺序执行。
 package-windows: portable installer

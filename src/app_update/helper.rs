@@ -1,6 +1,5 @@
 //! 启动器自更新 apply helper：参数解析、等待父进程退出、安装版/便携版落盘。
 
-#[cfg(windows)]
 use super::portable::apply_portable_update;
 #[cfg(windows)]
 use super::CREATE_NO_WINDOW;
@@ -317,19 +316,20 @@ fn execute_helper(request: &HelperRequest) -> Result<(), ManagerError> {
             super::verify_update_asset_signature(&request.asset)?;
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = request;
-        return Err(ManagerError::Internal(
-            "launcher self-update apply helper is only supported on Windows".to_string(),
-        ));
-    }
-    #[cfg(windows)]
-    {
-        match request.kind {
-            LauncherAssetKind::SetupExe => apply_setup_update(request),
-            LauncherAssetKind::PortableZip => apply_portable_update(request),
+    match request.kind {
+        LauncherAssetKind::SetupExe => {
+            #[cfg(windows)]
+            {
+                apply_setup_update(request)
+            }
+            #[cfg(not(windows))]
+            {
+                Err(ManagerError::Internal(
+                    "launcher installer self-update is only supported on Windows".to_string(),
+                ))
+            }
         }
+        LauncherAssetKind::PortableZip => apply_portable_update(request),
     }
 }
 

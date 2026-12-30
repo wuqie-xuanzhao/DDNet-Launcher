@@ -1,15 +1,31 @@
 //! 启动器便携版自更新：安全解压、替换 exe 与失败回滚。
 
-#[cfg(windows)]
 use super::helper::launch_restart_exe;
 use super::{HelperRequest, MAX_PORTABLE_UNPACKED_BYTES};
 use crate::error::ManagerError;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-#[cfg(windows)]
+/// 返回指定操作系统与架构对应的便携归档后缀；不支持的平台返回空。
+pub(super) fn portable_asset_suffix_for_platform(os: &str, arch: &str) -> Option<String> {
+    let arch = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        _ => return None,
+    };
+    match os {
+        "windows" => Some(format!("windows-{arch}-portable.zip")),
+        "linux" | "macos" => Some(format!("{os}-{arch}-portable.tar.xz")),
+        _ => None,
+    }
+}
+
+pub(super) fn current_portable_asset_suffix() -> Option<String> {
+    portable_asset_suffix_for_platform(std::env::consts::OS, std::env::consts::ARCH)
+}
+
 pub(super) fn apply_portable_update(request: &HelperRequest) -> Result<(), ManagerError> {
     if !request.asset.is_file() {
         return Err(ManagerError::Internal(format!(
@@ -49,6 +65,8 @@ pub(super) fn apply_portable_update(request: &HelperRequest) -> Result<(), Manag
         let new_exe = extract_portable_archive(&request.asset, &extract_root)?;
         #[cfg(windows)]
         super::verify_update_asset_signature(&new_exe)?;
+        #[cfg(unix)]
+        make_executable(&new_exe)?;
         let old_path = swap_portable_executable(&new_exe, &request.restart_exe)?;
         if let Err(error) = launch_restart_exe(&request.restart_exe, &request.install_dir) {
             return match rollback_portable_swap(&new_exe, &request.restart_exe, &old_path) {
@@ -75,13 +93,26 @@ pub(super) fn apply_portable_update(request: &HelperRequest) -> Result<(), Manag
     Ok(())
 }
 
-/// 解压便携包到 `extract_root`，返回找到的 `ddnet-launcher.exe` 路径。
+/// 解压便携包到 `extract_root`，返回找到的启动器可执行文件路径。
 ///
-/// 只接受受控 zip entry：拒绝路径穿越、绝对路径、反斜杠路径、symlink、保留设备名与超限。
+/// Windows 使用 `.zip`，Linux/macOS 使用 `.tar.xz`；两种格式都拒绝路径穿越、
+/// 绝对路径、反斜杠路径、symlink/硬链接、保留设备名与解压总大小超限。
 pub(crate) fn extract_portable_archive(
     asset: &Path,
     extract_root: &Path,
 ) -> Result<PathBuf, ManagerError> {
+    let lower_name = asset
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if lower_name.ends_with(".tar.xz") {
+        extract_portable_tar_xz(asset, extract_root)
+    } else {
+        extract_portable_zip(asset, extract_root)
+    }
+}
+
+fn extract_portable_zip(asset: &Path, extract_root: &Path) -> Result<PathBuf, ManagerError> {
     let file = fs::File::open(asset).map_err(|error| {
         ManagerError::Internal(format!(
             "failed to open portable archive {}: {error}",
@@ -157,9 +188,11 @@ fn unpack_portable_entry(
         })?;
     }
     let mut output = fs::File::create(&output_path).map_err(|error| {
-        ManagerError::Internal(format!("failed to create extracted file: {error}"))
+        ManagerError::Internal(format!("failed to create zip extracted file: {error}"))
     })?;
-    let mut limited = entry.take(remaining.saturating_add(1));
+    #[cfg(unix)]
+    let zip_mode = entry.unix_mode();
+    let mut limited = entry.by_ref().take(remaining.saturating_add(1));
     let written = std::io::copy(&mut limited, &mut output)
         .map_err(|error| ManagerError::Internal(format!("failed to extract zip entry: {error}")))?;
     if written > remaining {
@@ -242,9 +275,20 @@ fn find_portable_launcher_exe(extract_root: &Path) -> Result<PathBuf, ManagerErr
         }
     }
     Err(ManagerError::Internal(format!(
-        "portable archive does not contain ddnet-launcher.exe under {}",
+        "portable archive does not contain ddnet-launcher.exe or ddnet-launcher under {}",
         extract_root.display()
     )))
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<(), ManagerError> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|error| {
+        ManagerError::Internal(format!(
+            "failed to mark launcher executable {}: {error}",
+            path.display()
+        ))
+    })
 }
 
 /// 将现有 exe 改名为 `.old`，再把新 exe 原子移动到位。

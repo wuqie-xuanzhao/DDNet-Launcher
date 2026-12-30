@@ -402,7 +402,7 @@ pub(super) fn apply_files_with_rollback(
         Ok(()) => Ok(()),
         Err(error) => {
             match replace_config_files(config_dir, client_id, current_files, &remove_target) {
-                Ok(()) => Err(error),
+                Ok(()) => Err(ManagerError::Internal(format!("{action}失败：{error}"))),
                 Err(rollback_error) => Err(ManagerError::Internal(format!(
                     "{action}失败：{error}；回滚当前配置也失败：{rollback_error}"
                 ))),

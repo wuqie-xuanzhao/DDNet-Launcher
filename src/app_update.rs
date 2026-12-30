@@ -428,10 +428,18 @@ pub(super) fn current_utc_rfc3339() -> String {
 
 /// 由便携标记决定安装形态；测试通过布尔注入避免访问真实文件系统。
 pub fn detect_install_mode(portable_marker: bool) -> LaunchInstallMode {
-    if portable_marker {
+    #[cfg(windows)]
+    {
+        if portable_marker {
+            LaunchInstallMode::Portable
+        } else {
+            LaunchInstallMode::Installer
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = portable_marker;
         LaunchInstallMode::Portable
-    } else {
-        LaunchInstallMode::Installer
     }
 }
 
@@ -449,19 +457,23 @@ pub struct LauncherUpdateAsset {
     pub release_notes: Option<String>,
 }
 
-/// 从 GitHub Release 中选出当前平台（Windows x64）对应形态的启动器资产。
+/// 从 GitHub Release 中选出当前平台对应形态的启动器资产。
+///
+/// Windows 便携版为 `.zip`，Linux/macOS 便携版为 `.tar.xz`；安装版仅 Windows 支持。
 pub fn select_launcher_asset(
     release: &GitHubReleaseResponse,
     mode: LaunchInstallMode,
 ) -> Result<LauncherUpdateAsset, ManagerError> {
     let kind: LauncherAssetKind = mode.into();
+    let portable_suffix = portable::current_portable_asset_suffix();
     let matches_kind = |asset: &GitHubReleaseAsset| match kind {
         LauncherAssetKind::PortableZip => {
             asset.name.starts_with("ddnet-launcher-")
                 && asset.name.ends_with("-windows-x64-portable.zip")
         }
         LauncherAssetKind::SetupExe => {
-            asset.name.starts_with("ddnet-launcher-")
+            cfg!(windows)
+                && asset.name.starts_with("ddnet-launcher-")
                 && asset.name.ends_with("-windows-x64-setup.exe")
         }
     };
