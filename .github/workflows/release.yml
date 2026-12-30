@@ -10,6 +10,7 @@ defaults:
     shell: pwsh
 
 jobs:
+  # 当前仅 Windows x64 实际发布；Linux / macOS 预留说明见文件底部注释。
   release:
     name: Build & Publish (Windows x64)
     environment: release
@@ -62,32 +63,95 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: make version-check
 
-      - name: Package Windows archive
+      - name: Resolve Windows signing certificate
+        id: signing
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
+            Write-Host '::warning::未配置 WINDOWS_CERT_PFX_BASE64 或 WINDOWS_CERT_PASSWORD，跳过 Authenticode 代码签名。'
+            "enabled=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'ddnet-launcher-signing.pfx'
+          [System.IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          "enabled=true" >> $env:GITHUB_OUTPUT
+          "pfx_path=$pfxPath" >> $env:GITHUB_OUTPUT
+
+      - name: Sign release binary
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          SIGN_PFX_PATH: ${{ steps.signing.outputs.pfx_path }}
+          SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw '未找到 signtool.exe，无法执行 Authenticode 签名'
+          }
+          $exe = 'target\release\ddnet-launcher.exe'
+          & $signtool sign /fd SHA256 /f $env:SIGN_PFX_PATH /p $env:SIGN_PFX_PASSWORD /tr 'http://timestamp.digicert.com' /td SHA256 $exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "二进制签名失败，退出码 $LASTEXITCODE"
+          }
+          & $signtool verify /pa $exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "二进制签名校验失败，退出码 $LASTEXITCODE"
+          }
+
+      - name: Build Windows portable and installer packages
+        run: make package-windows
+
+      - name: Sign Windows installer
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          SIGN_PFX_PATH: ${{ steps.signing.outputs.pfx_path }}
+          SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) {
+            throw '未找到 signtool.exe，无法执行 Authenticode 签名'
+          }
+          $setup = Get-ChildItem 'dist\ddnet-launcher-*-windows-x64-setup.exe' | Select-Object -First 1
+          if (-not $setup) {
+            throw '未找到生成的安装包，无法签名'
+          }
+          & $signtool sign /fd SHA256 /f $env:SIGN_PFX_PATH /p $env:SIGN_PFX_PASSWORD /tr 'http://timestamp.digicert.com' /td SHA256 $setup.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "安装包签名失败，退出码 $LASTEXITCODE"
+          }
+          & $signtool verify /pa $setup.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "安装包签名校验失败，退出码 $LASTEXITCODE"
+          }
+
+      - name: Collect release artifacts
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $tag = $env:RELEASE_TAG
-          $archive = "ddnet-launcher-$tag-windows-x64.zip"
-          Compress-Archive -Path 'target\release\ddnet-launcher.exe' -DestinationPath $archive -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
-          "$hash  $archive" | Set-Content "$archive.sha256" -Encoding ascii
-
-      - name: Build Windows installer
-        run: make installer
-
-      - name: Collect installer artifacts
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          $tag = $env:RELEASE_TAG
+          $portable = Get-ChildItem 'dist\ddnet-launcher-*-windows-x64-portable.zip' | Select-Object -First 1
+          if (-not $portable) {
+            throw '未找到生成的便携版压缩包'
+          }
           $setup = Get-ChildItem 'dist\ddnet-launcher-*-windows-x64-setup.exe' | Select-Object -First 1
           if (-not $setup) {
             throw '未找到生成的安装包'
           }
-          $target = "ddnet-launcher-$tag-windows-x64-setup.exe"
-          Copy-Item $setup.FullName $target -Force
-          $hash = (Get-FileHash -Algorithm SHA256 -Path $target).Hash.ToLowerInvariant()
-          "$hash  $target" | Set-Content "$target.sha256" -Encoding ascii
+          # 兼容打包脚本输出的版本号带或不带 v；发布资产统一使用 tag 命名。
+          $portableTarget = "ddnet-launcher-$tag-windows-x64-portable.zip"
+          $setupTarget = "ddnet-launcher-$tag-windows-x64-setup.exe"
+          Copy-Item $portable.FullName $portableTarget -Force
+          Copy-Item $setup.FullName $setupTarget -Force
+          # 安装包可能在打包后被签名，因此统一在最终产物上重新计算校验和。
+          foreach ($target in @($portableTarget, $setupTarget)) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $target).Hash.ToLowerInvariant()
+            "$hash  $target" | Set-Content "$target.sha256" -Encoding ascii
+          }
 
       - name: Publish GitHub Release
         env:
@@ -95,12 +159,33 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $tag = $env:RELEASE_TAG
-          $archive = "ddnet-launcher-$tag-windows-x64.zip"
-          $installer = "ddnet-launcher-$tag-windows-x64-setup.exe"
-          $files = @($archive, "$archive.sha256", $installer, "$installer.sha256")
+          $portable = "ddnet-launcher-$tag-windows-x64-portable.zip"
+          $setup = "ddnet-launcher-$tag-windows-x64-setup.exe"
+          $files = @($portable, "$portable.sha256", $setup, "$setup.sha256")
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --clobber
           } else {
             gh release create $tag @files --title "DDNet Launcher $tag" --generate-notes
           }
+
+  # 跨平台打包占位：阶段三启用前不执行，也不上传不可用产物。
+  release-linux:
+    if: ${{ false }}
+    name: Reserved Linux packaging (disabled)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Placeholder
+        run: echo 'Linux packaging (tar.xz / AppImage) is reserved for stage 3.'
+
+  release-macos:
+    if: ${{ false }}
+    name: Reserved macOS packaging (disabled)
+    runs-on: macos-latest
+    steps:
+      - name: Placeholder
+        run: echo 'macOS packaging (.app / dmg) is reserved for stage 3.'
+
+# Linux 后续在 ubuntu-latest 上产出 tar.xz / AppImage（格式待定），并补充自更新与校验流程。
+# macOS 后续在 macos-latest 上产出 .app / dmg，签名/公证与自更新按平台单独实现。
+# Windows x64 仍是当前唯一实际执行并发布的 job。
