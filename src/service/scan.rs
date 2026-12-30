@@ -231,7 +231,7 @@ fn validate_candidates(
         }
         if let Err(error) = upgrade_identity_with_registry_fingerprint(&mut installation, registry)
         {
-            eprintln!(
+            log::error!(
                 "[scan] fingerprint lookup failed for {}: {error}",
                 installation.install_dir
             );
@@ -239,7 +239,7 @@ fn validate_candidates(
         if let Err(error) =
             super::instances::classify_installation_instance(data_root, &mut installation)
         {
-            eprintln!(
+            log::error!(
                 "[scan] skip instance with inconsistent managed layout {}: {error}",
                 installation.install_dir
             );
@@ -331,7 +331,7 @@ fn upsert_scan_hit(
         .flatten();
     let to_upsert = merge_scan_hit(existing.as_ref(), installation);
     if let Err(error) = registry.upsert_client_installation(&to_upsert) {
-        eprintln!(
+        log::error!(
             "[scan] {label} upsert failed for {}: {error}",
             installation.install_dir
         );

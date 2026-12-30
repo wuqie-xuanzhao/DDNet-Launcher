@@ -280,6 +280,10 @@ pub(crate) enum BackendRequest {
         /// Steam 客户端安装目录。
         install_dir: String,
     },
+    /// 导出游玩统计 JSON 到数据目录 exports。
+    ExportPlaytimeStats,
+    /// 导出诊断 JSON（含脱敏日志尾部）到数据目录 exports。
+    ExportDiagnostics,
 }
 
 /// 后端送回 UI 的事件。

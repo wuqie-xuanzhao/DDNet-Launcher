@@ -682,7 +682,7 @@ fn apply_rollback_validation(
     if let Err(error) =
         registry.update_install_history_status(history_id, &InstallHistoryStatus::RolledBack)
     {
-        eprintln!("failed to mark install history {history_id} as RolledBack: {error}");
+        log::error!("failed to mark install history {history_id} as RolledBack: {error}");
     }
     Ok(updated)
 }

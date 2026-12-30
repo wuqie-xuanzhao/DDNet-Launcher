@@ -538,7 +538,7 @@ async fn finalize_package(
     if let Ok(client) = &registered {
         if matches!(context.progress_mode, InstallProgressMode::Official { .. }) {
             if let Err(error) = record_official_install_history(context.backend, package, client) {
-                eprintln!("failed to record official install history: {error}");
+                log::error!("failed to record official install history: {error}");
             }
         }
     }

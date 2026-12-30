@@ -18,6 +18,8 @@ pub mod error;
 pub mod github_release;
 /// 本地 smoke 验收辅助。
 pub mod local_smoke;
+/// 持久日志与诊断日志读取。
+pub mod logging;
 /// 更新 manifest 解析与校验。
 pub mod manifest;
 /// 镜像前缀与网络路由辅助。

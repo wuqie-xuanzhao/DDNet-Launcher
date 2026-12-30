@@ -352,7 +352,7 @@ impl Backend {
         };
         let client_id = profile_family_for_client(&installation.client_id);
         if let Err(error) = self.sync_active_config_profile(client_id) {
-            eprintln!("failed to sync active config profile after exit: {error}");
+            log::error!("failed to sync active config profile after exit: {error}");
         }
     }
 }

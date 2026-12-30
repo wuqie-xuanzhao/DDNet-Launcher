@@ -23,6 +23,8 @@ mod qmclient_setup;
 /// 客户端扫描服务。
 pub mod scan;
 mod startup;
+/// 游玩统计与诊断信息导出服务。
+mod stats;
 /// Steam 第三方客户端目录覆盖与备份恢复。
 pub mod steam_override;
 /// 存储与备份服务。
@@ -119,7 +121,7 @@ impl Backend {
             if autostart {
                 // 升级后二进制与自启项已改名，启动时主动刷新登录项，避免等待用户再次保存设置。
                 if let Err(error) = system::set_autostart_registry(true) {
-                    eprintln!("failed to migrate autostart registry entry on startup: {error}");
+                    log::error!("failed to migrate autostart registry entry on startup: {error}");
                 }
             } else {
                 system::cleanup_legacy_autostart_value();
@@ -127,7 +129,7 @@ impl Backend {
         }
         let manager = DownloadManager::default();
         if let Err(error) = manager.recover_from_registry(&registry) {
-            eprintln!("failed to recover download jobs from registry: {error}");
+            log::error!("failed to recover download jobs from registry: {error}");
         }
         let backend = Self {
             registry,
@@ -501,7 +503,7 @@ impl Backend {
                 })
         {
             // 探测结果写入失败不影响已经启动的客户端和后续退出监控。
-            eprintln!("failed to record launch probe result: {error}");
+            log::error!("failed to record launch probe result: {error}");
         }
         if probe.status == crate::registry::LaunchProbeStatus::Exited {
             let _ = self.clear_temp_session_snapshot(&client.id);

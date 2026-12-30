@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 pub(super) fn run_startup_cleanup(backend: &Backend) {
     if let Err(error) = download::install::cleanup_stale_staging(&backend.cache_dir.join("staging"))
     {
-        eprintln!("failed to cleanup stale staging: {error}");
+        log::error!("failed to cleanup stale staging: {error}");
     }
     cleanup_prepare_cache(&backend.cache_dir.join("prepare"));
     let downloads_dir = backend.cache_dir.join("downloads");
     if let Err(error) = download::cleanup_expired_cache_files(&downloads_dir, None) {
-        eprintln!("failed to cleanup expired download cache: {error}");
+        log::error!("failed to cleanup expired download cache: {error}");
     }
     cleanup_stale_install_artifacts(&backend.registry);
 }
@@ -39,7 +39,7 @@ fn cleanup_stale_install_artifacts(registry: &ClientRegistry) {
     let installations = match registry.list_client_installations() {
         Ok(list) => list,
         Err(error) => {
-            eprintln!("failed to list client installations for cleanup: {error}");
+            log::error!("failed to list client installations for cleanup: {error}");
             return;
         }
     };
@@ -51,7 +51,7 @@ fn cleanup_stale_install_artifacts(registry: &ClientRegistry) {
         }
         if let Some(rollback) = download::install::list_rollback_dirs_for(install_dir).first() {
             if download::install::restore_rollback(install_dir, rollback).is_ok() {
-                eprintln!(
+                log::error!(
                     "restored missing client install from rollback: {}",
                     rollback.display()
                 );
@@ -73,14 +73,14 @@ fn cleanup_stale_install_artifacts(registry: &ClientRegistry) {
                             restored.install_source = installation.install_source.clone();
                         }
                         if let Err(error) = registry.upsert_client_installation(&restored) {
-                            eprintln!(
+                            log::error!(
                                 "failed to refresh restored client {} in registry: {error}",
                                 installation.id
                             );
                         }
                     }
                     Err(error) => {
-                        eprintln!(
+                        log::error!(
                             "failed to revalidate restored client {}: {error}",
                             installation.id
                         );
@@ -98,13 +98,13 @@ fn cleanup_stale_install_artifacts(registry: &ClientRegistry) {
     }
     for parent_dir in parent_dirs {
         if parent_dir.parent().is_none() {
-            eprintln!("skip cleanup for root parent dir: {}", parent_dir.display());
+            log::error!("skip cleanup for root parent dir: {}", parent_dir.display());
             continue;
         }
         if let Err(error) =
             download::install::cleanup_stale_install_artifacts(&parent_dir, &protected_paths)
         {
-            eprintln!(
+            log::error!(
                 "failed to cleanup stale install artifacts at {}: {error}",
                 parent_dir.display()
             );

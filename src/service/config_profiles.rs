@@ -247,7 +247,7 @@ impl ConfigProfileStore {
                 let mut profile = match read_profile_manifest(&manifest) {
                     Ok(profile) => profile,
                     Err(error) => {
-                        eprintln!(
+                        log::error!(
                             "skipping invalid config profile manifest {}: {error}",
                             manifest.display()
                         );
@@ -255,7 +255,7 @@ impl ConfigProfileStore {
                     }
                 };
                 if let Err(error) = validate_profile_manifest(&profile) {
-                    eprintln!(
+                    log::error!(
                         "skipping invalid config profile manifest {}: {error}",
                         manifest.display()
                     );

@@ -73,11 +73,15 @@ pub(crate) fn playtime_history_from_registry(
     now_epoch: i64,
 ) -> Result<PlaytimeHistory, ManagerError> {
     let sessions = registry.list_play_sessions()?;
-    Ok(aggregate_playtime_history_with_offset(
-        &sessions,
-        now_epoch,
-        &local_offset_at,
-    ))
+    Ok(playtime_history_from_sessions(&sessions, now_epoch))
+}
+
+/// 用同一份会话快照聚合首页历史视图，供导出与快照刷新共用。
+pub(crate) fn playtime_history_from_sessions(
+    sessions: &[PlaySessionRecord],
+    now_epoch: i64,
+) -> PlaytimeHistory {
+    aggregate_playtime_history_with_offset(sessions, now_epoch, &local_offset_at)
 }
 
 /// 以可注入的时区函数聚合会话，便于测试跨日与跨时区场景。
@@ -277,7 +281,7 @@ impl Backend {
                 .max(session.started_at)
                 .min(now.max(session.started_at));
             if let Err(error) = self.registry.finish_play_session(session.id, ended_at) {
-                eprintln!("failed to settle stale play session: {error}");
+                log::error!("failed to settle stale play session: {error}");
             }
             if let Some(client_id) = session.client_installation_id.as_deref() {
                 self.finish_config_session_on_exit(client_id);
@@ -331,7 +335,7 @@ impl Backend {
                     .max(session.started_at)
                     .min(current_unix_timestamp().max(session.started_at));
                 if let Err(error) = self.registry.finish_play_session(session.id, ended_at) {
-                    eprintln!("failed to settle stale play session: {error}");
+                    log::error!("failed to settle stale play session: {error}");
                 }
                 if let Some(client_id) = session.client_installation_id.as_deref() {
                     self.finish_config_session_on_exit(client_id);
@@ -426,7 +430,7 @@ impl Backend {
             Ok(Some(id)) => Some(id),
             Ok(None) => None,
             Err(error) => {
-                eprintln!("failed to start play session: {error}");
+                log::error!("failed to start play session: {error}");
                 None
             }
         }
@@ -453,7 +457,7 @@ impl Backend {
                         .registry
                         .heartbeat_play_session(id, current_unix_timestamp())
                     {
-                        eprintln!("failed to heartbeat play session: {error}");
+                        log::error!("failed to heartbeat play session: {error}");
                     }
                 }
             }
@@ -479,7 +483,7 @@ impl Backend {
         match self.restore_temp_session_snapshot(installation_id) {
             Ok(_) => self.clear_temp_session_flag(installation_id),
             Err(error) => {
-                eprintln!("failed to restore temp session config snapshot: {error}");
+                log::error!("failed to restore temp session config snapshot: {error}");
             }
         }
     }
@@ -492,7 +496,7 @@ impl Backend {
         match self.restore_temp_session_snapshot(installation_id) {
             Ok(_) => self.clear_temp_session_flag(installation_id),
             Err(error) => {
-                eprintln!("failed to restore stale temp session config snapshot: {error}");
+                log::error!("failed to restore stale temp session config snapshot: {error}");
             }
         }
     }
@@ -546,7 +550,7 @@ impl Backend {
         };
         if let Some(parent) = path.parent() {
             if let Err(error) = std::fs::create_dir_all(parent) {
-                eprintln!("failed to create temp session flag dir: {error}");
+                log::error!("failed to create temp session flag dir: {error}");
                 return;
             }
         }
@@ -558,7 +562,7 @@ impl Backend {
         if let Err(error) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path))
         {
             let _ = std::fs::remove_file(&tmp);
-            eprintln!("failed to persist temp session flags: {error}");
+            log::error!("failed to persist temp session flags: {error}");
         }
     }
 
@@ -572,12 +576,12 @@ impl Backend {
             {
                 Ok(()) => return,
                 Err(error) if attempt < 5 => {
-                    eprintln!("failed to finish play session (attempt {attempt}): {error}");
+                    log::error!("failed to finish play session (attempt {attempt}): {error}");
                     tokio::time::sleep(wait).await;
                     wait = wait.saturating_mul(2).min(Duration::from_secs(30));
                 }
                 Err(error) => {
-                    eprintln!("failed to finish play session after retries: {error}");
+                    log::error!("failed to finish play session after retries: {error}");
                 }
             }
         }

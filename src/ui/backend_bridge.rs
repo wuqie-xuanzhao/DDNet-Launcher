@@ -723,6 +723,42 @@ fn dispatch(
                 send(&out, BackendEvent::StorageUpdated { result });
             });
         }
+        BackendRequest::ExportPlaytimeStats => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || match backend.export_playtime_stats(None) {
+                Ok(path) => send(
+                    &out,
+                    BackendEvent::OperationSucceeded {
+                        message: format!("游玩统计已导出：{path}"),
+                    },
+                ),
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("导出游玩统计失败：{}", error_text(&error)),
+                    },
+                ),
+            });
+        }
+        BackendRequest::ExportDiagnostics => {
+            let backend = backend.clone();
+            let out = out.clone();
+            runtime.spawn_blocking(move || match backend.export_diagnostics(None) {
+                Ok(path) => send(
+                    &out,
+                    BackendEvent::OperationSucceeded {
+                        message: format!("诊断信息已导出：{path}"),
+                    },
+                ),
+                Err(error) => send(
+                    &out,
+                    BackendEvent::OperationFailed {
+                        message: format!("导出诊断信息失败：{}", error_text(&error)),
+                    },
+                ),
+            });
+        }
         BackendRequest::ClearExpiredCache { backup_dir } => {
             let backend = backend.clone();
             let out = out.clone();

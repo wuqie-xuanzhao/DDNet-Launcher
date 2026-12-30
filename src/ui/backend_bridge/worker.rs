@@ -16,7 +16,7 @@ pub(crate) fn spawn_backend_worker() -> (Sender<BackendRequest>, Receiver<Backen
         .name("ddnet-backend".to_string())
         .spawn(move || run_worker(request_rx, event_tx));
     if let Err(error) = spawn_result {
-        eprintln!("failed to spawn backend worker thread: {error}");
+        log::error!("failed to spawn backend worker thread: {error}");
     }
     (request_tx, event_rx)
 }

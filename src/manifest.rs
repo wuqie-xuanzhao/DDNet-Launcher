@@ -98,7 +98,7 @@ pub async fn fetch_manifest_with_route(
             let manifest = parse_manifest(&text)?;
             if let Some(path) = &cache_path {
                 if let Err(error) = write_manifest_cache(path, &text) {
-                    eprintln!(
+                    log::error!(
                         "failed to write manifest cache at {}: {error}",
                         path.display()
                     );
@@ -110,7 +110,7 @@ pub async fn fetch_manifest_with_route(
             // 网络失败 → 回退到本地缓存。
             if let Some(path) = &cache_path {
                 if let Ok(cached_text) = std::fs::read_to_string(path) {
-                    eprintln!(
+                    log::error!(
                         "manifest fetch failed, falling back to cached manifest at {}: {network_error}",
                         path.display()
                     );
